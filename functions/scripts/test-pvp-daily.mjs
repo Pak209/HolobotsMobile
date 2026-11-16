@@ -80,15 +80,15 @@ test('validation: strict shapes like desktopTelemetry', () => {
     assert.throws(() => P.validatePvpCommand(bad), /invalid_request/, JSON.stringify(bad));
 });
 
-test('pvp-daily-fight-rules: issue takes a rules ask (duel-rules-6 / -7 / -8) beside duelInputs only; list and anything else refuse', () => {
-  for (const r of ['duel-rules-6', 'duel-rules-7', 'duel-rules-8'])
+test('pvp-daily-fight-rules: issue takes a rules ask (duel-rules-6 / -7 / -8 / -9) beside duelInputs only; list and anything else refuse', () => {
+  for (const r of ['duel-rules-6', 'duel-rules-7', 'duel-rules-8', 'duel-rules-9'])
     assert.deepEqual(P.validatePvpCommand({ schemaVersion: 'pvp-daily-1', operation: 'issue', opponentId: 'po_20261104_0', duelInputs: 'duel-inputs-2', fightRules: r }),
       { operation: 'issue', opponentId: 'po_20261104_0', duelInputs: 'duel-inputs-2', fightRules: r });
   assert.deepEqual(P.validatePvpCommand({ operation: 'issue', opponentId: 'po_20261104_0', duelInputs: 'duel-inputs-2' }), { operation: 'issue', opponentId: 'po_20261104_0', duelInputs: 'duel-inputs-2' }, 'no ask: today\'s command');
   for (const bad of [
     { operation: 'issue', opponentId: 'po_20261104_0', fightRules: 'duel-rules-8' },                                   // no duelInputs
     { operation: 'issue', opponentId: 'po_20261104_0', duelInputs: 'duel-inputs-2', fightRules: 'duel-rules-5' },       // not an ask value
-    { operation: 'issue', opponentId: 'po_20261104_0', duelInputs: 'duel-inputs-2', fightRules: 'duel-rules-9' },
+    { operation: 'issue', opponentId: 'po_20261104_0', duelInputs: 'duel-inputs-2', fightRules: 'duel-rules-10' },
     { operation: 'issue', opponentId: 'po_20261104_0', duelInputs: 'duel-inputs-2', fightRules: 8 },
     { operation: 'issue', opponentId: 'po_20261104_0', duelInputs: 'duel-inputs-2', fightRules: null },
     { operation: 'list', fightRules: 'duel-rules-8' },

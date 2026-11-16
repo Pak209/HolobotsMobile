@@ -3,9 +3,10 @@ import { readTravelSquad } from '../acquisition/captureOwnership';
 import { IssueReply, PVP_ASYNC_SOURCE, RivalBattleRecord, RivalError, tierForWins } from '../lib/rivalLadder';
 import { desktopPracticeCommands } from '../lib/desktopPracticeCommands';
 import {
-  buildPvpDaily, candidateFromProfile, PVP_CANDIDATE_QUERY_LIMIT, PVP_DAILY_SCHEMA, PVP_NEAR_TIER_BAND, PVP_WIDE_TIER_BAND,
+  buildPvpDaily, candidateFromProfile, pvpGhostSignatures, PVP_CANDIDATE_QUERY_LIMIT, PVP_DAILY_SCHEMA, PVP_NEAR_TIER_BAND, PVP_WIDE_TIER_BAND,
   PvpCandidate, PvpError, pvpDailyNeedsRefresh, pvpDailyView, pvpIssue, readPvpDaily, validatePvpCommand, winsRangeForBand,
 } from '../lib/pvpDaily';
+import type { SignatureMoveRow } from '../lib/signatureMoves';
 import { FIGHT_RULES_CAPABILITY_FIELD, pvpReplayMode, PvpReplayMode, transactRivalBattle } from '../rival/rivalBattleStore';
 
 /**
@@ -78,19 +79,24 @@ export async function transactPvpDaily(db: Firestore, uid: string, raw: unknown,
   // pvp-daily-fight-rules: the client's rules ask goes to the rival issue as sent (rivalBattleStore validates and pins it)
   if (command.fightRules !== undefined) rivalRequest[FIGHT_RULES_CAPABILITY_FIELD] = command.fightRules;
   let callsign = '';
+  let ghostMoves: Readonly<Record<string, SignatureMoveRow>> = {};
   const reply = await transactRivalBattle(db, uid, rivalRequest, nowMs, undefined, {
     pvp: {
       replay,
+      ghostSignatures: () => ghostMoves,
       bind: async (tx, r: { battle: RivalBattleRecord; reply: IssueReply }) => {
         const ruling = pvpIssue(readPvpDaily((await tx.get(pvpRef)).data()), command.opponentId, r.battle.battleId, nowMs);
         callsign = ruling.opponent.callsign;
-        r.battle.lineup = { opponentPilot: ruling.lineup.opponentPilot, opponentSquad: ruling.lineup.opponentSquad };
+        // Signature Specials: a real player's ghost keeps its owner's equipped moves for the issue only (server-only field stripped)
+        const ghost = pvpGhostSignatures(ruling.opponent.kind, ruling.lineup.opponentSquad);
+        ghostMoves = ghost.moves;
+        r.battle.lineup = { opponentPilot: ruling.lineup.opponentPilot, opponentSquad: ghost.squad };
         r.battle.source = PVP_ASYNC_SOURCE;
         r.battle.pvp = { opponentId: command.opponentId, day: ruling.doc.day };
         const fromPlayer = ruling.opponent.kind === 'player';
         r.reply.encounter = {
           ...r.reply.encounter, opponentPilot: { ...ruling.lineup.opponentPilot },
-          opponentSquad: ruling.lineup.opponentSquad.map(c => ({ ...c, commandRules: desktopPracticeCommands(c.holobotId), ...(fromPlayer ? { statSource: 'progression' as const } : {}) })),
+          opponentSquad: ghost.squad.map(c => ({ ...c, commandRules: desktopPracticeCommands(c.holobotId), ...(fromPlayer ? { statSource: 'progression' as const } : {}) })),
         };
         tx.set(pvpRef, ruling.doc);
       },

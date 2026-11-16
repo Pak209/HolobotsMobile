@@ -96,7 +96,7 @@ test('requests are strict: unknown spot / tier / fields, no live capability, unk
     { operation: 'issue', requestId: 'req_bad_0001', spotId: 'nowhere', tier: 'light', holobotId: 'ace', ...LIVE },
     { operation: 'issue', requestId: 'req_bad_0001', spotId: SPOT, tier: 'mega', holobotId: 'ace', ...LIVE },
     { operation: 'issue', requestId: 'req_bad_0001', spotId: SPOT, tier: 'light', holobotId: 'ace', fightRules: 'duel-rules-8' },
-    { operation: 'issue', requestId: 'req_bad_0001', spotId: SPOT, tier: 'light', holobotId: 'ace', ...LIVE, fightRules: 'duel-rules-9' },
+    { operation: 'issue', requestId: 'req_bad_0001', spotId: SPOT, tier: 'light', holobotId: 'ace', ...LIVE, fightRules: 'duel-rules-10' },
     { operation: 'issue', requestId: 'req_bad_0001', spotId: SPOT, tier: 'light', holobotId: 'ace', ...LIVE, chance01: 1 },
     { operation: 'settle', battleId: 'wd_x', inputLog: 'x' },
     { operation: 'forfeit', battleId: 'wd_' + '0'.repeat(32), leftBeforeFight: 'yes' },

@@ -15,7 +15,8 @@ import {
   buildPlayerCombatants, buildRivalLineup, CombatantSnapshot, getRivalTierRow, NpcPilotSnapshot, RIVAL_BATTLE_ID,
   RIVAL_LINEUP_SCALE_WOLF, rivalScaledCombatantStats, tierForWins, utcDay,
 } from "./rivalLadder";
-import { RULES_SCHEMA_6, RULES_SCHEMA_7, RULES_SCHEMA_8 } from "../sim/fight/rules";
+import { LIVE_FIGHT_RULES_ASKS } from "./rules9Issue";
+import { equippedSignatureFor, signatureMoveById, type SignatureMoveRow } from "./signatureMoves";
 
 export const PVP_DAILY_SCHEMA = "pvp-daily-1" as const;
 export const PVP_OPPONENTS_PER_DAY = 3;
@@ -37,7 +38,10 @@ export class PvpError extends Error {
 }
 
 /** The frozen squad member: the rival CombatantSnapshot plus the stats a rival-battle-3 reply carries. */
-export type PvpSquadMember = CombatantSnapshot & { speed: number; intelligence: number };
+export type PvpSquadMember = CombatantSnapshot & { speed: number; intelligence: number;
+  /** Signature Specials (server-only, never in a reply): the owner's equipped Signature move id at list time, present only when one
+   * is equipped. A duel-rules-9 issue gives this ghost Holobot its owner's move block (pvpGhostSignatures). */
+  signatureMoveId?: string };
 
 export type PvpOpponent = {
   opponentId: string;
@@ -72,7 +76,7 @@ export type PvpCommand =
   | { operation: "issue"; opponentId: string; duelInputs?: string; fightRules?: string };
 
 /** pvp-daily-fight-rules: the live-fight rules a client may ask for at issue (the rival issue's own ask, forwarded as sent). */
-export const PVP_FIGHT_RULES_ASKS: readonly string[] = [RULES_SCHEMA_6, RULES_SCHEMA_7, RULES_SCHEMA_8];
+export const PVP_FIGHT_RULES_ASKS: readonly string[] = LIVE_FIGHT_RULES_ASKS;
 
 /** Strict request validation (desktopTelemetry style): unknown operation, extra-long or malformed ids refuse. */
 export function validatePvpCommand(raw: unknown): PvpCommand {
@@ -87,7 +91,7 @@ export function validatePvpCommand(raw: unknown): PvpCommand {
   if (c.operation !== "issue") throw new PvpError("invalid_request");
   if (typeof c.opponentId !== "string" || !PVP_OPPONENT_ID.test(c.opponentId)) throw new PvpError("invalid_request");
   if (c.duelInputs !== undefined && (typeof c.duelInputs !== "string" || c.duelInputs.length > 32)) throw new PvpError("invalid_request");
-  // A rules ask (duel-rules-6 / -7 / -8) only makes sense on a live input-log issue, as on the rival issue itself; anything else
+  // A rules ask (duel-rules-6 / -7 / -8 / -9) only makes sense on a live input-log issue, as on the rival issue itself; anything else
   // is refused before any read or write (clients step down 8 -> 7 -> 6 -> no ask on invalid_request).
   if (c.fightRules !== undefined && (c.duelInputs === undefined || typeof c.fightRules !== "string" || !PVP_FIGHT_RULES_ASKS.includes(c.fightRules))) throw new PvpError("invalid_request");
   if (c.duelInputs === undefined) return { operation: "issue", opponentId: c.opponentId };
@@ -123,6 +127,8 @@ export function candidateFromProfile(uid: string, profile: Record<string, unknow
   let squad: PvpSquadMember[];
   try { squad = buildPlayerCombatants(profile, squadIds).map(squadMember); } catch { return null; }
   if (squad.length === 0 || squad.length > 3) return null;
+  // Signature Specials: the owner's equipped Signature, read from their stored profile (a PvP ghost carries its owner's move)
+  for (const m of squad) { const sig = equippedSignatureFor(profile, m.holobotId); if (sig) m.signatureMoveId = sig.moveId; }
   return { uid, tier: tierForWins(wins), callsign: callsignOf(uid, profile.username), squad };
 }
 
@@ -164,6 +170,22 @@ export function seededOpponent(callerTier: number, random: () => number): Omit<P
     kind: "seeded", sourceUid: null, callsign: name, tier: callerTier, tierLabel: getRivalTierRow(callerTier).label,
     squad: lineup.opponentSquad.map((c) => squadMember({ ...c, ...extra })),
   };
+}
+
+/**
+ * Signature Specials: the ghost moves of a pvp issue's frozen lineup and the lineup without them (the reply and the stored battle
+ * never carry the server-only field). Only a `kind: 'player'` opponent's members count, and only a move id that is that Holobot's
+ * own Signature; a seeded opponent (a CPU squad) never has one.
+ */
+export function pvpGhostSignatures(kind: PvpOpponent["kind"], squad: readonly PvpSquadMember[]): { moves: Record<string, SignatureMoveRow>; squad: PvpSquadMember[] } {
+  const moves: Record<string, SignatureMoveRow> = {};
+  const clean = squad.map((m) => {
+    const { signatureMoveId, ...rest } = m;
+    const row = kind === "player" ? signatureMoveById(signatureMoveId) : null;
+    if (row && row.bot === m.holobotId) moves[m.holobotId] = row;
+    return rest as PvpSquadMember;
+  });
+  return { moves, squad: clean };
 }
 
 export function opponentIdFor(day: string, slot: number): string {

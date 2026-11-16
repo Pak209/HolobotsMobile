@@ -26,6 +26,7 @@ import { scaledBeastStats } from "./holoZoneBeastStats";
 import { COURT_BEAST_ID } from "./holoZoneCourtDuel";
 import { ledgerHealthAfterFight, PartBoosts } from "./partStats";
 import type { LiveMoveRanks } from "./liveMoveRanks";
+import type { SignatureMoveRow } from "./signatureMoves";
 import type { PlayerCombatantSnapshot } from "./rivalLadder";
 import { rivalScalingEnabled } from "./rivalScaling";
 
@@ -51,15 +52,20 @@ export function courtLiveIssue(input: {
   chase: boolean; attrs: boolean; tempo: boolean; guardHold?: boolean; staminaWind?: boolean;
   /** live-move-ranks-1: the fielded Holobot's live-move ranks from the stored profile (lib/liveMoveRanks.liveMoveRanksFor). */
   moves?: LiveMoveRanks;
+  /** Signature Specials: the fielded Holobot's equipped Signature from the stored profile (lib/signatureMoves.equippedSignatureFor). */
+  signature?: SignatureMoveRow | null;
+  /** duel-rules-9 ask (lib/rules9Issue); with staminaWind. */
+  paceRules?: boolean;
 }): FightReplayIssueWire | null {
   const beast = scaledBeastStats(input.zoneId, input.tier, COURT_BEAST_ID, input.fighter.level, input.gear);
   if (!beast) return null;
   return buildFightReplayIssue({
     battleId: input.runId, seed: input.seed, tier: input.tier, mentor: false,
-    player: [inputLogCombatant(input.fighter, input.gear, input.tempo, input.moves)],
-    // Tier-curve numbers (no statSource 'progression'): the #72.80 fight-row delta is not applied to the beast.
+    player: [inputLogCombatant(input.fighter, input.gear, input.tempo, input.moves, input.signature)],
+    // Tier-curve numbers (no statSource 'progression'): the #72.80 fight-row delta is not applied to the beast. The Guild Court beast
+    // is a CPU: never a Signature move.
     opponent: [{ holobotId: COURT_BEAST_ID, level: beast.level, maxHealth: beast.maxHealth, currentHealth: beast.maxHealth, attack: beast.attack, defense: beast.defense, speed: beast.speed }],
-    chase: input.chase, attrs: input.attrs, tempo: input.tempo, live: true, guardHold: input.guardHold === true, staminaWind: input.staminaWind === true,
+    chase: input.chase, attrs: input.attrs, tempo: input.tempo, live: true, guardHold: input.guardHold === true, staminaWind: input.staminaWind === true, paceRules: input.paceRules === true,
     // rival-scaling-1: the beast keeps its host-built base (already at the fighter's level, with its parts); the player's other training is added
     ...(rivalScalingEnabled() ? { rivalScale: { exclude: { maxHealth: input.gear.hp, attack: input.gear.attack, defense: input.gear.defense, speed: input.gear.speed, special: input.gear.special } } } : {}),
   });

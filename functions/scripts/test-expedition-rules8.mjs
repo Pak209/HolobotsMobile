@@ -94,10 +94,10 @@ test('each ask (with the rules-5 flags) issues that rules version: rules id, tem
   }
 });
 
-test('validate: only duel-rules-6/-7/-8 are known; fightRules only on engage', () => {
+test('validate: only duel-rules-6/-7/-8/-9 are known; fightRules only on engage', () => {
   const base = { schemaVersion: 'zone-run-6', operation: 'engage', requestId: 'r1', runId: 'test_run', duelInputs: 'duel-inputs-2' };
-  for (const ask of ['duel-rules-6', 'duel-rules-7', 'duel-rules-8']) assert.equal(Z.validateExpeditionCommand({ ...base, fightRules: ask }).fightRules, ask);
-  for (const bad of ['duel-rules-5', 'duel-rules-9', '', null, 8, ['duel-rules-8']]) assert.throws(() => Z.validateExpeditionCommand({ ...base, fightRules: bad }), /invalid_request/, String(bad));
+  for (const ask of ['duel-rules-6', 'duel-rules-7', 'duel-rules-8', 'duel-rules-9']) assert.equal(Z.validateExpeditionCommand({ ...base, fightRules: ask }).fightRules, ask);
+  for (const bad of ['duel-rules-5', 'duel-rules-10', '', null, 8, ['duel-rules-8']]) assert.throws(() => Z.validateExpeditionCommand({ ...base, fightRules: bad }), /invalid_request/, String(bad));
   assert.throws(() => Z.validateExpeditionCommand({ schemaVersion: 'zone-run-6', operation: 'fight_settle', requestId: 'r', runId: 'test_run', fightId: 'f', inputLog: {}, fightRules: 'duel-rules-8' }), /invalid_request/);
   assert.throws(() => Z.validateExpeditionCommand({ schemaVersion: 'zone-run-6', operation: 'issue', requestId: 'r', repairKits: 0, carryExtractionCharge: false, duelInputs: 'duel-inputs-2', fightRules: 'duel-rules-8' }), /invalid_request/);
 });
@@ -127,7 +127,7 @@ const dump = db => JSON.stringify([...db.docs.entries()].sort(([a], [b]) => a.lo
 test('store: an unknown ask is refused invalid_request with nothing read or written; a known ask then engages', () => storeEnv(async () => {
   const { db, call, runId } = await storeRun();
   const before = dump(db);
-  for (const bad of ['duel-rules-9', 'duel-rules-5']) {
+  for (const bad of ['duel-rules-10', 'duel-rules-5']) {
     await assert.rejects(call({ schemaVersion: 'zone-run-6', operation: 'engage', requestId: 'e_bad', runId, duelInputs: 'duel-inputs-2', fightRules: bad }, T + 300), e => e.code === 'invalid_request');
   }
   assert.equal(dump(db), before, 'no run, request, energy or user write');
@@ -189,16 +189,35 @@ test('live-move ranks still apply to a rules-8 expedition issue (player side onl
   assert.deepEqual(strip(ranked), strip(before)); assert.equal(rid(ranked), 'duel-rules-8');
 });
 
-test('zone-run-6 schema: engage accepts the optional fightRules ask (6/7/8) and refuses any other value', async () => {
+test('zone-run-6 schema: engage accepts the optional fightRules ask (6/7/8/9) and refuses any other value', async () => {
   const { ajv2020 } = await import('./lib/ajv2020.mjs');
   const ajv = ajv2020();
   for (const n of ['duel-intents-1', 'duel-receipt-1', 'duel-receipt-2', 'zone-extract-1', 'zone-run-3', 'zone-run-6']) ajv.addSchema(JSON.parse(readFileSync(new URL(`../../Schemas/${n}.json`, import.meta.url))));
   const schema = ajv.getSchema('zone-run-6');
   const base = { schemaVersion: 'zone-run-6', operation: 'engage', requestId: 'req1', runId: 'run_1', duelInputs: 'duel-inputs-2' };
   assert.equal(schema(base), true);
-  for (const ask of ['duel-rules-6', 'duel-rules-7', 'duel-rules-8']) assert.equal(schema({ ...base, fightRules: ask }), true, JSON.stringify(schema.errors));
-  assert.equal(schema({ ...base, fightRules: 'duel-rules-9' }), false);
+  for (const ask of ['duel-rules-6', 'duel-rules-7', 'duel-rules-8', 'duel-rules-9']) assert.equal(schema({ ...base, fightRules: ask }), true, JSON.stringify(schema.errors));
+  assert.equal(schema({ ...base, fightRules: 'duel-rules-10' }), false);
   const { issue } = engage(FLAGS5, 'duel-rules-8');
   const s = entered(); withEnv(FLAGS5, () => step(s, 'engage', { duelInputs: 'duel-inputs-2', fightRules: 'duel-rules-8' }));
   assert.equal(schema(Z.advanceReply('zone-run-6', 'engage', s.r, { fightIssue: issue }, T + 1000)), true, JSON.stringify(schema.errors));
+});
+
+test('duel-rules-9 ask (rules9-pace-signature): accepted on engage; issued as the rules-8 issue until the rules-9 sim is copied; each squad bot carries its owner\'s equipped Signature, the beast never', () => {
+  const FI = require('../lib/rival/fightReplayIssue.js');
+  const sig = { ACE: { liveMoves: { schemaVersion: 'live-moves-1', ranks: { jab: 0, heavy: 0, guard: 0, dash: 0, special: 1 } }, syncMove: { unlocked: ['comet-cross'], equipped: 'comet-cross' } },
+    KUMA: { syncMove: { unlocked: ['bearwall-slam'], equipped: 'standard' } }, SHADOW: { syncMove: { unlocked: ['comet-cross'], equipped: 'comet-cross' } } };
+  const p = pilot(name => sig[name] ?? {});
+  const orig = FI.buildFightReplayIssue, calls = [];
+  FI.buildFightReplayIssue = input => { calls.push(input); return orig(input); };
+  let nine;
+  try { nine = engage(FLAGS5, 'duel-rules-9', p).issue; } finally { FI.buildFightReplayIssue = orig; }
+  const eight = engage(FLAGS5, 'duel-rules-8', p).issue;
+  assert.equal(JSON.stringify(nine), JSON.stringify(eight));
+  assert.equal(rid(nine), 'duel-rules-8');
+  const input = calls[0];
+  assert.equal(input.paceRules, true);
+  assert.deepEqual(input.player.map(b => [b.holobotId, b.signatureMove?.moveId ?? null]), [['ace', 'comet-cross'], ['kuma', null], ['shadow', null]],
+    'ACE equipped; KUMA owns it but SPECIAL I is standard; SHADOW\'s stored foreign id never fights');
+  assert.ok(input.opponent.every(o => !o.signatureMove), 'expedition beast: none');
 });
