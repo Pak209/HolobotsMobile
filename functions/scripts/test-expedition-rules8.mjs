@@ -203,7 +203,7 @@ test('zone-run-6 schema: engage accepts the optional fightRules ask (6/7/8/9) an
   assert.equal(schema(Z.advanceReply('zone-run-6', 'engage', s.r, { fightIssue: issue }, T + 1000)), true, JSON.stringify(schema.errors));
 });
 
-test('duel-rules-9 ask (rules9-pace-signature): accepted on engage; issued as the rules-8 issue until the rules-9 sim is copied; each squad bot carries its owner\'s equipped Signature, the beast never', () => {
+test('duel-rules-9 ask (rules9-pace-signature): engage issues duel-rules-9 (pace + phase + jump); each squad bot carries its owner\'s equipped Signature, the beast never', () => {
   const FI = require('../lib/rival/fightReplayIssue.js');
   const sig = { ACE: { liveMoves: { schemaVersion: 'live-moves-1', ranks: { jab: 0, heavy: 0, guard: 0, dash: 0, special: 1 } }, syncMove: { unlocked: ['comet-cross'], equipped: 'comet-cross' } },
     KUMA: { syncMove: { unlocked: ['bearwall-slam'], equipped: 'standard' } }, SHADOW: { syncMove: { unlocked: ['comet-cross'], equipped: 'comet-cross' } } };
@@ -213,8 +213,11 @@ test('duel-rules-9 ask (rules9-pace-signature): accepted on engage; issued as th
   let nine;
   try { nine = engage(FLAGS5, 'duel-rules-9', p).issue; } finally { FI.buildFightReplayIssue = orig; }
   const eight = engage(FLAGS5, 'duel-rules-8', p).issue;
-  assert.equal(JSON.stringify(nine), JSON.stringify(eight));
-  assert.equal(rid(nine), 'duel-rules-8');
+  assert.equal(rid(nine), 'duel-rules-9'); assert.equal(rid(eight), 'duel-rules-8');
+  for (const k of ['pace', 'phase', 'jump']) assert.ok(nine.rules[k], k);
+  assert.deepEqual(nine.rules.sig.moves.map(m => m && m.trait), [2, null, null, null], 'ACE Comet Cross only; the WOLF beast null');
+  for (const k of ['fighters', 'chase', 'attrs', 'tempo', 'guard', 'stamina']) assert.deepEqual(nine.rules[k], eight.rules[k], k);
+  assert.deepEqual(nine.encounter, eight.encounter); assert.deepEqual(nine.cpu, eight.cpu);
   const input = calls[0];
   assert.equal(input.paceRules, true);
   assert.deepEqual(input.player.map(b => [b.holobotId, b.signatureMove?.moveId ?? null]), [['ace', 'comet-cross'], ['kuma', null], ['shadow', null]],

@@ -33,22 +33,22 @@ export interface FightBrainDriver {
 
 // ---------------------------------------------------------------- FightAiSeam
 
-const Phase = { Out: 0, Edge: 1, Exchange: 2, Close: 3 } as const;
-const Act = { Free: 0, Telegraph: 1, Recovery: 2, Step: 3, Burst: 4, Shove: 5, Stagger: 6, FeintRecovery: 7, Escape: 8 } as const;
+export const Phase = { Out: 0, Edge: 1, Exchange: 2, Close: 3 } as const;
+export const Act = { Free: 0, Telegraph: 1, Recovery: 2, Step: 3, Burst: 4, Shove: 5, Stagger: 6, FeintRecovery: 7, Escape: 8 } as const;
 const Strike = { None: 0, Light: 1, Heavy: 2, Special: 3, Charge: 4 } as const;
 /** r3: Escape goes to the core as the double-tap (code 8) away from the rival; a ShoulderCharge is Step (sideways) then Strike. */
-const AiPress = { None: 0, Strike: 1, Heavy: 2, Finisher: 3, Feint: 4, Step: 5, Shove: 6, Disengage: 7, Escape: 8 } as const;
+export const AiPress = { None: 0, Strike: 1, Heavy: 2, Finisher: 3, Feint: 4, Step: 5, Shove: 6, Disengage: 7, Escape: 8 } as const;
 
-type AiView = {
+export type AiView = {
   x: number; z: number; hp: number; maxHp: number; stamina: number; sync: number; act: number; strike: number;
   actStartTick: number; contactTick: number; actEndTick: number; guardHeld: boolean; guardUp: boolean;
   punishable: boolean; punishableUntilTick: number; breaking: boolean; counterUntilTick: number;
 };
-type AiKit = { runMmPerTick: number; primaryReachMm: number; contactReachMm: number; lightLungeMm: number; heavyLungeMm: number; specialLungeMm: number;
+export type AiKit = { runMmPerTick: number; primaryReachMm: number; contactReachMm: number; lightLungeMm: number; heavyLungeMm: number; specialLungeMm: number;
   chargeReachMm: number; chargeLungeMm: number };
 const lungeOf = (k: AiKit, s: number) => (s === Strike.Heavy ? k.heavyLungeMm : s === Strike.Special ? k.specialLungeMm : s === Strike.Charge ? k.chargeLungeMm : k.lightLungeMm);
 const threat = (k: AiKit, s: number) => (s === Strike.Charge ? k.chargeReachMm : k.contactReachMm) + lungeOf(k, s);
-type AiRules = {
+export type AiRules = {
   lightCost: number; heavyCost: number; specialCost: number; feintCost: number; stepCost: number; burstCost: number; shoveCost: number;
   openerTelegraphTicks: number; chainTelegraphTicks: number; feintWindowTicks: number; guardRaiseTicks: number; perfectGuardTicks: number;
   breakLine: number; closeRangeMm: number; edgeBandMm: number; minGapMm: number; stepMm: number; burstMm: number;
@@ -60,7 +60,7 @@ type AiRules = {
   regenOut?: number; regenEdge?: number; regenExchange?: number; regenClose?: number;
 };
 const costOf = (r: AiRules, s: number) => (s === Strike.Heavy ? r.heavyCost : s === Strike.Special ? r.specialCost : r.lightCost);
-type AiObs = {
+export type AiObs = {
   tick: number; side: number; self: AiView; opponent: AiView; selfKit: AiKit; opponentKit: AiKit; phase: number;
   exchangeTicks: number; pairReachMm: number; ringRadiusMm: number; selfTagged: boolean;
   /** duel-rules-5 (#72.78): the SYNC spend policy is on (the core runs the attrs block). False/absent on duel-rules-3/-4, where the
@@ -72,7 +72,7 @@ type AiObs = {
 };
 /** cpu-stamina-8: the fighter's own winded state and the issued winded rule (x100 units: windRegen per second, windExit). */
 type AiEcon = { winded: boolean; windRegen: number; windExit: number };
-type AiIntent = { moveX: number; moveZ: number; guard: boolean; press: number; stepX: number; stepZ: number };
+export type AiIntent = { moveX: number; moveZ: number; guard: boolean; press: number; stepX: number; stepZ: number };
 
 // ---------------------------------------------------------------- FightBrain
 
@@ -537,7 +537,7 @@ export class FightBrain {
 
 // ---------------------------------------------------------------- FightCoreBrain (the seam onto the core)
 
-function kitOf(d: FightFighterDef, r: FightRules): AiKit {
+export function kitOf(d: FightFighterDef, r: FightRules): AiKit {
   return {
     runMmPerTick: div(d.runMmPerSec, TICK_HZ), primaryReachMm: d.primaryReachMm, contactReachMm: d.reachLightMm,
     lightLungeMm: d.reachLightMm <= r.closeKitReachMm ? r.closeKitLungeMm : r.lungeLightMm,
@@ -547,7 +547,7 @@ function kitOf(d: FightFighterDef, r: FightRules): AiKit {
   };
 }
 
-function mapView(v: FightFighterView): AiView {
+export function mapView(v: FightFighterView): AiView {
   let act: number;
   switch (v.action) {
     case Action.Telegraph: act = Act.Telegraph; break;
@@ -569,7 +569,7 @@ function mapView(v: FightFighterView): AiView {
   };
 }
 
-const axis = (v: number) => (v < -127 ? -127 : v > 127 ? 127 : v);
+export const axis = (v: number) => (v < -127 ? -127 : v > 127 ? 127 : v);
 
 /** The shipped CPU on the core seam: the issued profile's id selects the row; the issued fields win (FightCoreBrain). */
 export class FightCoreBrain implements FightBrainDriver {

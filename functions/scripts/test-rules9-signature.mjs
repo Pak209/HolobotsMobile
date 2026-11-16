@@ -218,18 +218,56 @@ test('E: the ask: duel-rules-9 is a live ask and implies -8 / -7 / -6; anything 
   assert.deepEqual(R9.rulesAskFlags(undefined), { rules9: false, rules8: false, rules7: false, rules6: false });
   for (const bad of ['duel-rules-5', 'duel-rules-10', '', 9, null]) assert.equal(R9.isLiveFightRulesAsk(bad), false, String(bad));
   assert.deepEqual([9, 8, 7, 6, null].map(l => R9.rulesAskLevel(R9.rulesAskForLevel(l).rules9 ? 'duel-rules-9' : R9.rulesAskForLevel(l).rules8 ? 'duel-rules-8' : R9.rulesAskForLevel(l).rules7 ? 'duel-rules-7' : R9.rulesAskForLevel(l).rules6 ? 'duel-rules-6' : undefined)), [9, 8, 7, 6, null]);
-  assert.equal(F.RULES_SCHEMA_9, undefined, 'the server sim has no rules-9 yet (copied at the Lite sim freeze)');
-  assert.equal(R9.RULES_9_SIM_READY, false);
+  assert.equal(F.RULES_SCHEMA_9, 'duel-rules-9', 'the copied sim (rules9.ts)');
+  assert.equal(R9.RULES_SCHEMA_9_ID, F.RULES_SCHEMA_9);
+  assert.equal(R9.RULES_9_SIM_READY, true);
+  assert.deepEqual([...F.SIG_MOVE_KEYS], [...S.SIGNATURE_BLOCK_KEYS], 'the move block keys are the sim\'s');
+  assert.deepEqual({ ...F.SigTrait }, { Rush: S.SIG_TRAIT.RUSH, Double: S.SIG_TRAIT.DOUBLE, Armor: S.SIG_TRAIT.ARMOR, Crush: S.SIG_TRAIT.CRUSH, Slip: S.SIG_TRAIT.SLIP });
 });
+
+/**
+ * A rules-9 issue against the rules-8 issue of the same inputs: rulesId / schema / simVersion say rules-9; pace, phase and jump are
+ * the sim defaults (all three always); the sig block's traits are `traits` per fighter (null = no move; all null = no sig block);
+ * hpScaleLights is the rules-8 value x the rank's pace per mille; every other number, fighter, CPU row and the seed are unchanged;
+ * the stored issue passes the host's readIssue (hash + shape).
+ */
+const { readIssue } = require('../lib/sim/fight/replay.js');
+function assertRules9Of(nine, eight, traits, rank) {
+  assert.match(nine.rulesId, /^duel-rules-9:/); assert.match(eight.rulesId, /^duel-rules-8:/);
+  const n = nine.rules, e = eight.rules;
+  assert.equal(n.schemaVersion, 'duel-rules-9'); assert.equal(n.simVersion, 'duel-sim-8');
+  assert.deepEqual(n.pace, F.PACE_DEFAULTS); assert.deepEqual(n.phase, F.PHASE_DEFAULTS); assert.deepEqual(n.jump, F.JUMP_DEFAULTS);
+  if (traits.every(t => t === null)) assert.equal('sig' in n, false, 'no move anywhere: no sig block');
+  else assert.deepEqual(n.sig.moves.map(m => m && m.trait), traits, 'sig block per fighter');
+  // the issued CPU rank decides the pace per mille (rank names: 'champion' etc. in the issued skill row)
+  assert.equal(eight.cpu.rank.rank, String(rank).toLowerCase(), 'expected rank');
+  assert.equal(n.rules.hpScaleLights, R9.rules9HpScaleLights(e.rules.hpScaleLights, rank), 'rules-9 fight length');
+  assert.deepEqual({ ...n.rules, hpScaleLights: 0 }, { ...e.rules, hpScaleLights: 0 });
+  for (const k of ['fighters', 'chase', 'attrs', 'tempo', 'guard', 'stamina']) assert.deepEqual(n[k], e[k], k);
+  assert.deepEqual(nine.cpu, eight.cpu); assert.deepEqual(nine.player, eight.player); assert.equal(nine.seed, eight.seed);
+  assert.ok(readIssue(nine));
+}
+const T = S.SIG_TRAIT;
 
 const issueArgs = { battleId: 'rb_r9', seed: SEED, tier: 4, mentor: false, chase: true, attrs: true, tempo: true, live: true, guardHold: true, staminaWind: true };
 const pc = (extra = {}) => ({ ...combatant('ace', 480, 90, 200), speed: 60, intelligence: 50, level: 5, ...extra });
 
-test('E: buildFightReplayIssue: a rules-9 ask with an equipped Signature is the rules-8 issue, byte for byte (the 9 -> 8 fallback)', () => {
+test('E: buildFightReplayIssue: a rules-9 ask issues duel-rules-9 (pace + phase + jump always, the player\'s Signature in the sig block, CPU null)', () => {
   const eight = FI.buildFightReplayIssue({ ...issueArgs, player: [pc()], opponent: [combatant('wolf', 450, 85, 40)] });
   const nine = FI.buildFightReplayIssue({ ...issueArgs, paceRules: true, player: [FI.withSignatureMove(pc(), S.signatureMoveForBot('ace'))], opponent: [combatant('wolf', 450, 85, 40)] });
-  assert.equal(JSON.stringify(nine), JSON.stringify(eight));
-  assert.match(nine.rulesId, /^duel-rules-8:/);
+  assertRules9Of(nine, eight, [T.DOUBLE, null], 'Champion');
+  assert.deepEqual(nine.rules.sig.moves[0], S.signatureMoveBlock(S.signatureMoveForBot('ace'), eight.rules.fighters[0], eight.rules.rules));
+  // no Signature equipped: rules-9 without a sig block
+  assertRules9Of(FI.buildFightReplayIssue({ ...issueArgs, paceRules: true, player: [pc()], opponent: [combatant('wolf', 450, 85, 40)] }), eight, [null, null], 'Champion');
+  // the mentor issue is Rookie
+  const m8 = FI.buildFightReplayIssue({ ...issueArgs, mentor: true, player: [pc()], opponent: [combatant('wolf', 450, 85, 40)] });
+  assertRules9Of(FI.buildFightReplayIssue({ ...issueArgs, mentor: true, paceRules: true, player: [pc()], opponent: [combatant('wolf', 450, 85, 40)] }), m8, [null, null], 'Rookie');
+  // the ask falls back exactly as the older asks do: without the stamina block (no rules-8 issue) it changes nothing
+  for (const extra of [{ staminaWind: false }, { guardHold: false, staminaWind: false }, { live: false }, { tempo: false }, { attrs: false }]) {
+    const a = FI.buildFightReplayIssue({ ...issueArgs, ...extra, player: [pc()], opponent: [combatant('wolf', 450, 85, 40)] });
+    const b = FI.buildFightReplayIssue({ ...issueArgs, ...extra, paceRules: true, player: [FI.withSignatureMove(pc(), S.signatureMoveForBot('ace'))], opponent: [combatant('wolf', 450, 85, 40)] });
+    assert.equal(JSON.stringify(b), JSON.stringify(a), JSON.stringify(extra));
+  }
   // a Signature on any older issue changes nothing either
   for (const extra of [{}, { staminaWind: false }, { guardHold: false, staminaWind: false }, { tempo: false, guardHold: false, staminaWind: false }]) {
     const a = FI.buildFightReplayIssue({ ...issueArgs, ...extra, player: [pc()], opponent: [combatant('wolf', 450, 85, 40)] });
@@ -241,7 +279,7 @@ test('E: buildFightReplayIssue: a rules-9 ask with an equipped Signature is the 
 
 const sigBot = (name, level, extra = {}) => bot(name, level, { liveMoves: ranks(1), syncMove: owned(S.signatureMoveForBot(name).moveId), ...extra });
 
-test('E: rival host: the rules-9 ask is accepted, issues the rules-8 bytes, the player carries its stored Signature, the CPU never does', async () => {
+test('E: rival host: the rules-9 ask issues duel-rules-9; the player carries its stored Signature, the CPU never does; the fight settles verified', async () => {
   const opts = { fightReplay: true, issueLegacy: false, allowLegacySettlement: false, fightChase: true, fightAttrs: true, fightSeed: () => SEED };
   const issueRival = async (holobot, fightRules) => {
     const rdb = fakeDb({ now: T0 }), uid = 'r9_rival';
@@ -251,8 +289,7 @@ test('E: rival host: the rules-9 ask is accepted, issues the rules-8 bytes, the 
     return { duel: reply.duel, input: calls[0] };
   };
   const eight = await issueRival(sigBot('ACE', 20), 'duel-rules-8'), nine = await issueRival(sigBot('ACE', 20), 'duel-rules-9');
-  sameIssue(nine.duel, eight.duel, 'fallback: rules-8 bytes');
-  assert.match(nine.duel.rulesId, /^duel-rules-8:/);
+  assertRules9Of(nine.duel, eight.duel, [T.DOUBLE, null], 'Rookie');   // a new pilot's town rival (tier 0)
   assert.equal(nine.input.paceRules, true); assert.equal(eight.input.paceRules, false);
   assert.equal(nine.input.player[0].signatureMove.moveId, 'comet-cross', 'read from the stored profile');
   assert.ok(nine.input.opponent.every(c => !c.signatureMove), 'the town rival CPU never carries one');
@@ -260,9 +297,21 @@ test('E: rival host: the rules-9 ask is accepted, issues the rules-8 bytes, the 
   const plain = await issueRival(bot('ACE', 20, { liveMoves: ranks(1) }), 'duel-rules-9');
   assert.equal(plain.input.player[0].signatureMove, undefined, 'nothing bought: no move');
   await assert.rejects(issueRival(sigBot('ACE', 20), 'duel-rules-10'), /invalid_request/);
+  // end to end: issue -> a smart player's log -> the rival settle verifies it with the rules-9 core + rules-9 CPU brain
+  const { recordFightLog, smartPlayer, verifyFightReplay } = await import('./lib/fight-replay-helpers.mjs');
+  const rdb = fakeDb({ now: T0 }), uid = 'r9_rival_settle';
+  rdb.put(`users/${uid}`, { holobots: [sigBot('ACE', 30)], holosTokens: 0, buddyUnits: { light: 0, medium: 0, heavy: 0 }, travelSquad: { schemaVersion: 'travel-squad-1', revision: 1, holobotIds: ['ace'] } });
+  const call = (c, t) => transactRivalBattle(rdb, uid, { schemaVersion: 'rival-battle-3', ...c }, t, () => 0.4, opts);
+  const issue = await call({ operation: 'issue', duelInputs: 'duel-inputs-2', fightRules: 'duel-rules-9' }, T0);
+  assert.match(issue.duel.rulesId, /^duel-rules-9:/);
+  const log = recordFightLog(issue.duel, smartPlayer(issue.duel, 'ace', 'Legendary')).wire;
+  const expected = verifyFightReplay(issue.duel, log, { battleId: issue.battleId });
+  const settled = await call({ operation: 'settle', battleId: issue.battleId, inputLog: log }, T0 + 120_000);
+  assert.equal(settled.didWin, expected.receipt.winner === 'player');
+  assert.deepEqual(settled.fightReceipt, expected.receipt, 'the host settled from its own rules-9 replay');
 });
 
-test('E: Arena host: rules-9 ask accepted (never on a cup), rules-8 bytes, player Signature from storage, Arena CPU none', async () => {
+test('E: Arena host: rules-9 ask issues duel-rules-9 (never on a cup), player Signature from storage, Arena CPU none', async () => {
   const issueArena = async (holobot, fightRules, extra = {}) => {
     const adb = fakeDb({ now: T0 }), uid = 'r9_arena';
     await adb.doc(`users/${uid}`).set({ holobots: [holobot], arenaPassses: 5, holosTokens: 1000, syncPoints: 0, wins: 0, losses: 0, buddyUnits: { light: 0, medium: 0, heavy: 0 }, storyFlags: { arenaGatheringSeen: true, tournamentsWon: 0, arenaArcBuilt: false, holoZonesArcBuilt: false } });
@@ -272,14 +321,14 @@ test('E: Arena host: rules-9 ask accepted (never on a cup), rules-8 bytes, playe
     return { duel: reply.duel, input: calls[0] };
   };
   const eight = await issueArena(sigBot('ACE', 4), 'duel-rules-8'), nine = await issueArena(sigBot('ACE', 4), 'duel-rules-9');
-  sameIssue(nine.duel, eight.duel);
+  assertRules9Of(nine.duel, eight.duel, [T.DOUBLE, null], FI.fightRankForTier(A.ARENA_FIGHT_RANK_TIER[0]));
   assert.equal(nine.input.paceRules, true);
   assert.equal(nine.input.player[0].signatureMove.moveId, 'comet-cross');
   assert.ok(nine.input.opponent.every(c => !c.signatureMove));
   await assert.rejects(issueArena(sigBot('ACE', 4), 'duel-rules-9', { tournamentId: 'starter', duelSchema: undefined, duelInputs: undefined }), /invalid_request/);
 });
 
-test('E: Guild Court: the rules-9 ask reaches the court issue; the beast never carries a Signature; rules-8 bytes', async () => {
+test('E: Guild Court: the rules-9 ask issues duel-rules-9 for the court; the beast never carries a Signature', async () => {
   const c = HZ.validateHoloZoneCommand({ operation: 'issue', zoneId: 'guild_court', holobotId: 'ace', duelInputs: 'duel-inputs-2', fightRules: 'duel-rules-9' });
   assert.deepEqual(c.live, { rules6: true, liveOnly: true, rules7: true, rules8: true, rules9: true });
   const fighter = { ...pc(), holobotId: 'ace', currentHealth: 480 };
@@ -288,13 +337,13 @@ test('E: Guild Court: the rules-9 ask reaches the court issue; the beast never c
   const calls = await capturing(async () => { k9 = courtLiveIssue({ ...base, paceRules: true, signature: S.signatureMoveForBot('ace') }); });
   const k8 = courtLiveIssue(base);
   assert.ok(k8, 'court issue expressible');
-  assert.equal(JSON.stringify(k9), JSON.stringify(k8));
+  assertRules9Of(k9, k8, [T.DOUBLE, null], 'Rookie');
   assert.equal(calls[0].paceRules, true);
   assert.equal(calls[0].player[0].signatureMove.moveId, 'comet-cross');
   assert.ok(calls[0].opponent.every(o => !o.signatureMove), 'court beast: none');
 });
 
-test('E: wild duel host: the rules-9 ask is accepted, rules-8 bytes, the player carries its Signature, the wild Holobot never does', async () => {
+test('E: wild duel host: the rules-9 ask issues duel-rules-9; the player carries its Signature, the wild Holobot never does', async () => {
   const Host = require('../lib/city/wildDuelHost.js');
   const City = require('../lib/city/cityEncounterHost.js');
   const issueWild = async (fightRules) => {
@@ -308,7 +357,8 @@ test('E: wild duel host: the rules-9 ask is accepted, rules-8 bytes, the player 
     return { duel: reply.duel, input: calls[0] };
   };
   const eight = await issueWild('duel-rules-8'), nine = await issueWild('duel-rules-9');
-  assert.equal(JSON.stringify(nine.duel), JSON.stringify(eight.duel));
+  const W = require('../lib/lib/wildDuel.js');
+  assertRules9Of(nine.duel, eight.duel, [T.DOUBLE, null], FI.fightRankForTier(W.WILD_DUEL_RANK_TIER));
   assert.equal(nine.input.paceRules, true);
   assert.equal(nine.input.player[0].signatureMove.moveId, 'comet-cross');
   assert.ok(nine.input.opponent.every(c => !c.signatureMove), 'wild CPU: none');
@@ -347,7 +397,8 @@ test('E: PvP daily store: the issue gives the ghost its owner\'s Signature, the 
     let issued;
     const calls = await capturing(async () => { issued = await transactPvpDaily(db, 'me', { operation: 'issue', opponentId: target.opponentId, duelInputs: 'duel-inputs-2', fightRules: 'duel-rules-9' }, T0, 'gate'); });
     assert.equal(issued.duel.mode, 'input-log');
-    assert.match(issued.duel.rulesId, /^duel-rules-8:/, 'fallback until the rules-9 sim is copied');
+    assert.match(issued.duel.rulesId, /^duel-rules-9:/);
+    for (const k of ['pace', 'phase', 'jump']) assert.ok(issued.duel.rules[k], k);
     const input = calls[0];
     assert.equal(input.paceRules, true);
     assert.equal(input.ghostSignatures, true);
@@ -356,9 +407,9 @@ test('E: PvP daily store: the issue gives the ghost its owner\'s Signature, the 
     assert.equal(input.rivalScale, undefined, 'a PvP ghost is never rival-scaled');
     assert.ok(!JSON.stringify(issued).includes('signatureMoveId'), 'reply');
     assert.ok(!JSON.stringify(db.read(`rivalBattles/me/battles/${issued.battleId}`)).includes('signatureMoveId'), 'stored battle');
-    // the blocks this issue will carry once rules-9 issues: side 0 = LUNAR RUSH, side 1 = COMET CROSS
-    const blocks = R9.issuedSignatureBlocks({ rules: F.rulesDocFromJson(issued.duel.rules).rules, fighters: F.rulesDocFromJson(issued.duel.rules).rules.fighters, player: input.player, opponent: input.opponent, ghostOwners: input.ghostSignatures });
-    assert.deepEqual(blocks.map(b => b && b.trait), [S.SIG_TRAIT.RUSH, S.SIG_TRAIT.DOUBLE]);
+    // the issued sig block: side 0 = LUNAR RUSH (the player's), side 1 = COMET CROSS (the ghost owner's)
+    assert.deepEqual(issued.duel.rules.sig.moves.map(b => b && b.trait), [S.SIG_TRAIT.RUSH, S.SIG_TRAIT.DOUBLE]);
+    assert.ok(readIssue(issued.duel));
   } finally {
     for (const [k, v] of [['HOLOCITY_FIGHT_CHASE', saved.c], ['HOLOCITY_FIGHT_ATTRS', saved.a]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }

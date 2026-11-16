@@ -12,10 +12,11 @@
  *    player, which carries its owner's block;
  *  - the rules-9 fight length (rules9HpScaleLights, the Lite practice PRACTICE_PACE_LIGHTS_PM table).
  *
- * What waits for the Lite sim freeze (RULES_9_SIM_READY): the server sim copy (rules.ts pace / phase / sig blocks, hash and JSON;
- * core.ts; the rules-9 CPU brain paceBrain.ts), the pinned rules-9 brain fingerprint (scripts/test-rules-brain-guard.mjs and the
- * phone's rulesBrainGuard.test.ts) and the rules-9 goldens. Until then a rules-9 ask is issued as rules-8, byte for byte (the
- * fallback), so nothing can be issued under 'duel-rules-9' that the server cannot replay.
+ * The sim: the Lite rules-9 sim, frozen 2026-11-17, is copied byte for byte into src/sim/fight (rules.ts, core.ts, contracts.ts,
+ * inputLog.ts, brain.ts, paceBrain.ts, ...; the server-only names and the issue-shape check live in src/sim/fight/rules9.ts). The
+ * host replays a rules-9 fight with the rules-9 CPU brain (paceBrain.cpuBrainFor). Pinned: the rules-9 brain fingerprint
+ * (scripts/test-rules-brain-guard.mjs, same value as the phone) and the four Lite goldens (scripts/test-rules9-goldens.mjs).
+ * A rules-9 issue always carries pace + phase + jump (sim defaults) and, when a fighter has an equipped Signature, the sig block.
  *
  * Pure module: no firebase imports.
  */
@@ -26,11 +27,8 @@ import { SignatureMoveBlock, signatureMoveBlock, signatureMoveById, SignatureMov
 /** The new rules id (the sim's RULES_SCHEMA_9 once copied; a parity test pins them equal then). */
 export const RULES_SCHEMA_9_ID = "duel-rules-9";
 
-/**
- * False until the Lite rules-9 sim is frozen and copied byte for byte into src/sim/fight (and the rules-9 brain fingerprint is
- * pinned). While false, buildFightReplayIssue issues a rules-9 ask as rules-8 (identical bytes to a rules-8 ask).
- */
-export const RULES_9_SIM_READY = false;
+/** True since the frozen Lite rules-9 sim was copied (2026-11-17). False would issue a rules-9 ask as rules-8, byte for byte. */
+export const RULES_9_SIM_READY = true;
 
 /** Every live-duel rules ask a host accepts (`fightRules`), oldest first. */
 export const LIVE_FIGHT_RULES_ASKS: readonly string[] = Object.freeze([RULES_SCHEMA_6, RULES_SCHEMA_7, RULES_SCHEMA_8, RULES_SCHEMA_9_ID]);

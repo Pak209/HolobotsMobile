@@ -10,6 +10,9 @@ import { FightInputs } from './runner';
  *            additive: codes 1-7 byte-identical, 9-15 refused) · bits6-7 zero; a double-tap's direction is never 0,0.
  *            [deploy:u8 if bit6] [target:u8 if bit7]
  * Levels (move, guard) start at (0,0) / guard false and persist; a press or pick lasts its tick.
+ * duel-rules-9 TEST BED (Lite offline practice only, pokken-pace S1+S2): a log whose rulesId names duel-rules-9 also takes codes 9
+ * (Dash, with a direction that may be 0,0 = the homing dash) and 10 (Jump, with its drift direction, 0,0 = straight up); every other
+ * log refuses them as before.
  */
 export const INPUTS_SCHEMA = 'duel-inputs-2';
 export const INPUTS_SIM_VERSION = 'duel-sim-3';
@@ -30,10 +33,14 @@ export type FightTickRecord = {
 export function idleRecord(): FightTickRecord {
   return { moveX: 0, moveZ: 0, guard: false, press: Press.None, stepX: 0, stepZ: 0, specialTier: 0, deploy: NO_PICK, target: NO_PICK };
 }
-/** FightTickRecord.Check. */
-export function checkRecord(r: FightTickRecord): void {
+/** duel-rules-9 test bed: the highest press code a log of this rules id may carry (Jump on duel-rules-9, else DoubleTap). */
+export function maxPressFor(rulesId: string | null | undefined): number {
+  return typeof rulesId === 'string' && (rulesId === 'duel-rules-9' || rulesId.startsWith('duel-rules-9:')) ? Press.Jump : Press.DoubleTap;
+}
+/** FightTickRecord.Check (maxPress: DoubleTap, or Jump for a duel-rules-9 test-bed log). */
+export function checkRecord(r: FightTickRecord, maxPress: number = Press.DoubleTap): void {
   if (r.moveX === -128 || r.moveZ === -128 || r.stepX === -128 || r.stepZ === -128) fail('fight_input_axis');
-  if (r.press > Press.DoubleTap) fail('fight_input_press');
+  if (r.press > maxPress) fail('fight_input_press');
   if (!hasDirection(r.press) && (r.stepX !== 0 || r.stepZ !== 0)) fail('fight_input_step');
   if (r.press === Press.DoubleTap && r.stepX === 0 && r.stepZ === 0) fail('fight_input_step');
   if (r.press === Press.Special ? r.specialTier !== 1 && r.specialTier !== 2 : r.specialTier !== 0) fail('fight_input_tier');
@@ -72,18 +79,18 @@ const HEX64 = /^[0-9a-f]{64}(?![\s\S])/, ID = /^[a-z0-9_-]{1,64}(?![\s\S])/, RUL
 const HASHES = /^(?:[0-9a-f]{16})*(?![\s\S])/, B64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?(?![\s\S])/;
 const i8 = (v: number) => v & 0xff;
 
-/** FightTickRecord.HasDirection: step and the double-tap carry a direction. */
-export function hasDirection(press: number): boolean { return press === Press.Step || press === Press.DoubleTap; }
+/** FightTickRecord.HasDirection: step and the double-tap carry a direction (rules-9: the dash and the jump too). */
+export function hasDirection(press: number): boolean { return press === Press.Step || press === Press.DoubleTap || press === Press.Dash || press === Press.Jump; }
 /** FightInputLog.PressByte: the code's low 3 bits, the tier in bits 3-4 (Special only), the code's bit 3 in bit 5. */
 export function pressByte(code: number, tier: number): number {
   return (code & 7) | (((code >> 3) & 1) << 5) | (code === Press.Special ? tier << 3 : 0);
 }
 
-export function encodeStream(ticks: FightTickRecord[]): Buffer {
+export function encodeStream(ticks: FightTickRecord[], maxPress: number = Press.DoubleTap): Buffer {
   const out: number[] = [];
   let mx = 0, mz = 0, guard = false, prev = -1;
   for (let t = 0; t < ticks.length; t++) {
-    const r = ticks[t]; checkRecord(r);
+    const r = ticks[t]; checkRecord(r, maxPress);
     const move = r.moveX !== mx || r.moveZ !== mz, g = r.guard !== guard, press = r.press !== Press.None;
     const deploy = r.deploy !== NO_PICK, target = r.target !== NO_PICK;
     if (!move && !g && !press && !deploy && !target) continue;
@@ -102,7 +109,7 @@ export function encodeStream(ticks: FightTickRecord[]): Buffer {
   return Buffer.from(out);
 }
 
-export function decodeStream(bytes: Uint8Array, tickCount: number, ownRoster: number, opponentRoster: number): FightTickRecord[] {
+export function decodeStream(bytes: Uint8Array, tickCount: number, ownRoster: number, opponentRoster: number, maxPress: number = Press.DoubleTap): FightTickRecord[] {
   if (tickCount < 1 || tickCount > INPUTS_MAX_TICKS) fail('invalid_tick_count');
   const ticks: FightTickRecord[] = Array.from({ length: tickCount }, idleRecord);
   let at = 0, prev = -1, mx = 0, mz = 0, guard = false, filled = 0;
@@ -133,7 +140,7 @@ export function decodeStream(bytes: Uint8Array, tickCount: number, ownRoster: nu
     r.moveX = mx; r.moveZ = mz; r.guard = guard;
     if ((header & 32) !== 0) {
       const p = next(), code = (p & 7) | (((p >> 5) & 1) << 3), tier = (p >> 3) & 3;
-      if (code === 0 || code > Press.DoubleTap || (p & 0xc0) !== 0) fail('stream_press');
+      if (code === 0 || code > maxPress || (p & 0xc0) !== 0) fail('stream_press');
       if (code === Press.Special ? tier !== 1 && tier !== 2 : tier !== 0) fail('stream_tier');
       r.press = code; r.specialTier = tier;
       if (hasDirection(code)) { r.stepX = axis(); r.stepZ = axis(); }
@@ -190,8 +197,9 @@ export function checkLog(log: FightInputLog): void {
     if (s.ticks == null || s.ticks.length !== log.tickCount) fail('invalid_ticks');
   }
   if (log.sides[0].source === 'cpu' && log.sides[1].source === 'cpu') fail('no_player_side');
+  const maxPress = maxPressFor(log.rulesId);
   for (let i = 0; i < 2; i++) for (const r of log.sides[i].ticks) {
-    checkRecord(r);
+    checkRecord(r, maxPress);
     if (r.deploy !== NO_PICK && r.deploy >= log.sides[i].roster.length) fail('invalid_deploy');
     if (r.target !== NO_PICK && r.target >= log.sides[1 - i].roster.length) fail('invalid_target');
   }
@@ -226,7 +234,7 @@ export function parseInputLog(j: unknown): FightInputLog {
   for (let i = 0; i < 2; i++) {
     const bytes = Buffer.from(raw[i], 'base64');
     if (bytes.toString('base64') !== raw[i]) fail('invalid_stream');
-    sides[i].ticks = decodeStream(bytes, tickCount, sides[i].roster.length, sides[1 - i].roster.length);
+    sides[i].ticks = decodeStream(bytes, tickCount, sides[i].roster.length, sides[1 - i].roster.length, maxPressFor(rulesId));
   }
   const log: FightInputLog = { rulesId, rulesHash, seed, tickCount, hashEvery, hashes, finalHash, sides: sides as [FightLogSide, FightLogSide] };
   checkLog(log);
@@ -239,7 +247,7 @@ export function inputLogToWire(log: FightInputLog): DuelInputs2Wire {
   return {
     schemaVersion: INPUTS_SCHEMA, simVersion: INPUTS_SIM_VERSION, rulesId: log.rulesId, rulesHash: log.rulesHash, seed: log.seed,
     tickHz: INPUTS_TICK_HZ, tickCount: log.tickCount,
-    sides: log.sides.map(s => ({ side: s.side, source: s.source, rank: s.rank, roster: s.roster.map(e => ({ id: e.id, profile: e.profile })), stream: encodeStream(s.ticks).toString('base64') })),
+    sides: log.sides.map(s => ({ side: s.side, source: s.source, rank: s.rank, roster: s.roster.map(e => ({ id: e.id, profile: e.profile })), stream: encodeStream(s.ticks, maxPressFor(log.rulesId)).toString('base64') })),
     hashEvery: log.hashEvery, hashes: log.hashes.join(''), finalHash: log.finalHash,
   };
 }
