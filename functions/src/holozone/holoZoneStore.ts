@@ -4,7 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { Firestore, Transaction } from 'firebase-admin/firestore';
 import { readTravelSquad } from '../acquisition/captureOwnership';
 import { closeCourtRunNoPay, CourtLivePre, courtSettleCommand, isCityCourtZone, HOLOZONE_COOLDOWN_MS, HOLOZONE_LAST_SETTLED_FIELD, HOLOZONE_RECORD_SCHEMA, holoZoneLastSettledAfterExpiry, holoZoneLastSettledAfterSettle, HoloZoneRunRecord, readHoloZoneLastSettled, requireHoloZoneOffCooldown, HoloZoneError, holoZoneStatus, issueHoloZoneRun, readHoloZoneRuns, settleHoloZoneRun, validateHoloZoneCommand } from '../lib/holoZoneRuns';
-import { readStoryFlags, StoryError } from '../story/storyFlags';
+import { holoZonesArcBuiltFor, readStoryFlags, StoryError } from '../story/storyFlags';
 import { holoZoneIssueReplyForVersion, holoZoneSettleReplyForVersion, holoZoneStatusReplyForVersion } from '../lib/holoZoneWire';
 import { FIGHT_ATTRS_FLAG, FIGHT_CHASE_FLAG, FIGHT_RECEIPT_FIELD, FIGHT_REPLAY_MODE, FightReplayIssueWire } from '../shared/fightReplayContract';
 import { FightReplayError, verifyFightReplay } from '../sim/fight/replay';
@@ -50,11 +50,14 @@ async function requireLeaseFree(tx: Transaction, db: Firestore, uid: string): Pr
   if (holder === 'arena') throw new HoloZoneError('activity_conflict');
   if (holder === 'duel') throw new HoloZoneError('unavailable');
 }
-/** Malformed story flags fail closed as unavailable (the snapshot's rule); a well-formed false is zone_locked. */
+/**
+ * Malformed story flags fail closed as unavailable (the snapshot's rule); a well-formed false is zone_locked, unless the
+ * HoloZones are open for every pilot (STORY_HOLOZONES, story/storyFlags.ts; Pak 2026-11-28).
+ */
 export function requireHoloZonesArcBuilt(profile: Record<string, unknown>): void {
   let built: boolean;
   try {
-    built = readStoryFlags(profile.storyFlags).holoZonesArcBuilt;
+    built = holoZonesArcBuiltFor(readStoryFlags(profile.storyFlags));
   } catch (error) {
     if (error instanceof StoryError) throw new HoloZoneError('unavailable');
     throw error;
@@ -138,7 +141,8 @@ export async function transactHoloZoneRun(db: Firestore, uid: string, raw: unkno
     if (command.operation === 'status') return holoZoneStatusReplyForVersion(holoZoneStatus(runs, nowMs), command.schemaVersion);
     if (command.operation === 'issue') {
       // The HoloZones portal gate is host-owned: no run is issued (nothing written, no open run closed) until
-      // storyFlags.holoZonesArcBuilt. QA accounts get the flag per-uid via scripts/admin/story-flags.mjs.
+      // storyFlags.holoZonesArcBuilt. QA accounts get the flag per-uid via scripts/admin/story-flags.mjs; while
+      // STORY_HOLOZONES.openForAll (Pak 2026-11-28) every pilot passes.
       // LITE CITY: the Guild Court is a city court, not a portal zone (lib/holoZoneRuns.ts).
       if (!isCityCourtZone(command.zoneId)) requireHoloZonesArcBuilt(profile);
       // Arena and every zone issue (including health flag-off clients) share this transaction read.

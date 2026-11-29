@@ -16,7 +16,7 @@ import { tournamentUnlocks } from '../story/tournamentUnlocks';
  *                 (TrainingScreen): floor(base x levelBonus) + boost, no x10, no sync, no parts.
  * buddyUnits is the {light, medium, heavy} map from v2 on.
  */
-import { readStoryFlagsTolerant } from '../story/storyFlags';
+import { readStoryFlagsTolerant, storyFlagsForReply } from '../story/storyFlags';
 import { readPilotRank } from '../account/pilotRank';
 import { readTravelSquad } from '../acquisition/captureOwnership';
 import { BuddyInventory, totalBuddyUnits } from '../lib/buddyUnits';
@@ -42,6 +42,23 @@ export function desktopAccountVersionOf(data: unknown): DesktopAccountVersion | 
   if (requested === DESKTOP_ACCOUNT_V2) return DESKTOP_ACCOUNT_V2;
   if (requested === DESKTOP_ACCOUNT_V3) return DESKTOP_ACCOUNT_V3;
   return null;
+}
+
+/** phone-parity C1: the most scene names a request `zoneScenes` may list, and the longest name. */
+export const DESKTOP_ZONE_SCENES_MAX = 16;
+export const DESKTOP_ZONE_SCENE_NAME_MAX = 64;
+/**
+ * phone-parity C1: optional request `zoneScenes`, the scene names this client can travel to (Unity
+ * DesktopDashboardFields.SceneNames). Absent → undefined (an installed build: Tide Hollow / Sky Reach rows stay the
+ * closed literal); an array of at most 16 non-empty strings of at most 64 chars → that set; anything else → null
+ * (the callable answers invalid_request). Only ever compared, never echoed.
+ */
+export function desktopZoneScenesOf(data: unknown): ReadonlySet<string> | undefined | null {
+  const raw = data && typeof data === 'object' ? (data as Record<string, unknown>).zoneScenes : undefined;
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length > DESKTOP_ZONE_SCENES_MAX
+    || !raw.every(s => typeof s === 'string' && s.length > 0 && s.length <= DESKTOP_ZONE_SCENE_NAME_MAX)) return null;
+  return new Set(raw as string[]);
 }
 
 export type HolobotBattleStatsView = { attack: number; defense: number; maxHP: number; speed: number; intelligence: number };
@@ -73,7 +90,7 @@ export function desktopHolobotV3(raw: Record<string, unknown>): Record<string, u
  * All versions also add onboarding (onboarding-host-1, DECISIONS #72.3–#72.5, additive; Schemas/onboarding-1.json):
  * the host-owned onboarding step; a profile without the field reads as returning (step 7, skipped).
  */
-export function buildDesktopAccountReply(profile: Record<string, unknown>, uid: string, version: DesktopAccountVersion, units: BuddyInventory, nowMs: number = Date.now()): Record<string, unknown> {
+export function buildDesktopAccountReply(profile: Record<string, unknown>, uid: string, version: DesktopAccountVersion, units: BuddyInventory, nowMs: number = Date.now(), zoneScenes?: ReadonlySet<string>): Record<string, unknown> {
   const stored: unknown[] = Array.isArray(profile.holobots) ? profile.holobots : [];
   const story = readStoryFlagsTolerant(profile.storyFlags);
   const holobots = version === DESKTOP_ACCOUNT_V3
@@ -83,8 +100,11 @@ export function buildDesktopAccountReply(profile: Record<string, unknown>, uid: 
     schemaVersion: version,
     ...(version === DESKTOP_ACCOUNT_V3 ? {battlefieldMovement: battlefieldMovementCatalog()} : {}),
     uid,
-    ...desktopDashboardFields(profile),
-    storyFlags: story.flags,
+    // phone-parity C1: zoneScenes (desktopZoneScenesOf) decides whether Tide Hollow / Sky Reach rows may open.
+    ...desktopDashboardFields(profile, zoneScenes),
+    // STORY_HOLOZONES (Pak 2026-11-28): an exact record reports holoZonesArcBuilt as the zone gate sees it, so Unity's
+    // gate agrees with the host; the callable persists only the stored read, never this. A display fallback stays as read.
+    storyFlags: story.exact ? storyFlagsForReply(story.flags) : story.flags,
     pilotRank: readPilotRank(profile.pilotRank),
     // A non-exact (display fallback) story read never announces a tournament unlock.
     tournamentUnlocks: story.exact ? tournamentUnlocks(profile) : [],

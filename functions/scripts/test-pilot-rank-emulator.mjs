@@ -39,7 +39,8 @@ test('known-bad control first: desktop replies must expose numeric pilotRank bes
   for(const version of ['desktop-account-1','desktop-account-2','desktop-account-3']) {
     const reply=await snapshot(uid,version);
     assert.equal(reply.pilotRank,0,'legacy rivalWins and syncRank are not a backfill');
-    assert.deepEqual(reply.storyFlags,defaults);
+    // STORY_HOLOZONES (Pak 2026-11-28): the reply reports the HoloZones open while the switch is on; nothing stored changes.
+    assert.deepEqual(reply.storyFlags,{...defaults,holoZonesArcBuilt:require('../lib/story/storyFlags.js').STORY_HOLOZONES.openForAll});
   }
   assert.equal((await profile(uid)).pilotRank,0);
   const before=await db.doc(`users/${uid}`).get();
