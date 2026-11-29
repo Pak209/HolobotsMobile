@@ -16,6 +16,8 @@ const { desktopAccountSnapshot } = require('../lib/desktop/desktopAccountSnapsho
 const { calculateExperience } = require('../lib/lib/progression.js');
 const { HOLOBOT_NAMES } = require('../lib/lib/economy.js');
 const defaults = {arenaGatheringSeen:false,tournamentsWon:0,arenaArcBuilt:false,holoZonesArcBuilt:false};
+// phone-parity C19: gathering / tournament replies report holoZonesArcBuilt as the zone gate sees it (STORY_HOLOZONES); stored flags never change.
+const ZONES_OPEN = require('../lib/story/storyFlags.js').STORY_HOLOZONES.openForAll;
 const T0=Date.UTC(2026,9,14,20), G='arena-gathering-1', T='arena-tournament-1';
 let serial=0;
 const bot=level=>({name:'ACE',level,experience:0,nextLevelExp:calculateExperience(level+1),attributePoints:0,boostedAttributes:{}});
@@ -59,7 +61,8 @@ test('desktop versions lazily backfill defaults and return the identical four st
  const uid=await setup();
  for(const schemaVersion of ['desktop-account-1','desktop-account-2','desktop-account-3']) {
   const r=await desktopAccountSnapshot.run({auth:{uid},data:{schemaVersion}});
-  assert.deepEqual(r.storyFlags,defaults);
+  // STORY_HOLOZONES (Pak 2026-11-28): the reply reports the HoloZones open while the switch is on; the stored defaults below never change.
+  assert.deepEqual(r.storyFlags,{...defaults,holoZonesArcBuilt:require('../lib/story/storyFlags.js').STORY_HOLOZONES.openForAll});
  }
  assert.deepEqual((await profile(uid)).storyFlags,defaults);
 });
@@ -104,7 +107,8 @@ test('malformed story state fails closed for writers; partial absent fields defa
  assert.deepEqual(snap.tournamentUnlocks,[]);assert.deepEqual((await profile(uid)).storyFlags,storyFlags);
  }
  const uid=await setup(21,{storyFlags:{arenaGatheringSeen:true}});
- assert.deepEqual((await gather(uid)).storyFlags,{...defaults,arenaGatheringSeen:true});
+ assert.deepEqual((await gather(uid)).storyFlags,{...defaults,arenaGatheringSeen:true,holoZonesArcBuilt:ZONES_OPEN});
+ assert.deepEqual((await profile(uid)).storyFlags,{...defaults,arenaGatheringSeen:true});
 });
 
 const rival=(uid,fields,now=T0)=>transactRivalBattle(db,uid,{schemaVersion:'rival-battle-3',...fields},now,()=>0,{issueLegacy:true}); // #80 historical didWin compatibility fixture.
@@ -161,16 +165,16 @@ test('three historical tagged terminal wins at exact boundaries flip only Arena;
   assert.equal(calls.filter(r=>r.status==='fulfilled').length,1);
   assert.equal(calls.find(r=>r.status==='rejected').reason.code,'already_won');
   const reply=calls.find(r=>r.status==='fulfilled').value;
-  assert.deepEqual(reply,{schemaVersion:T,tournamentId:id,matchId:receipt.matchId,storyFlags:{...defaults,arenaGatheringSeen:true,tournamentsWon:index+1,arenaArcBuilt:index===2}});
+  assert.deepEqual(reply,{schemaVersion:T,tournamentId:id,matchId:receipt.matchId,storyFlags:{...defaults,arenaGatheringSeen:true,tournamentsWon:index+1,arenaArcBuilt:index===2,holoZonesArcBuilt:ZONES_OPEN}});
   // cup-prize-1: the first win pays the cup's prize and nothing else; the reply stays byte-identical without prizeSchema.
   const prize=require('../lib/lib/cupRewards.js').CUP_PRIZES[id],bp=before.blueprints??{},entrantId=(await db.doc(`arenaMatches/${uid}/matches/${receipt.matchId}`).get()).data().entrant.holobotId;
-  assert.deepEqual(await profile(uid),{...before,storyFlags:reply.storyFlags,holosTokens:before.holosTokens+prize.holos,blueprints:{...bp,[entrantId]:(bp[entrantId]??0)+prize.blueprints},...(prize.heavyBuddyUnits?{buddyUnits:{...before.buddyUnits,heavy:before.buddyUnits.heavy+prize.heavyBuddyUnits}}:{})},'the result adds only the cup prize');
+  assert.deepEqual(await profile(uid),{...before,storyFlags:{...reply.storyFlags,holoZonesArcBuilt:false},holosTokens:before.holosTokens+prize.holos,blueprints:{...bp,[entrantId]:(bp[entrantId]??0)+prize.blueprints},...(prize.heavyBuddyUnits?{buddyUnits:{...before.buddyUnits,heavy:before.buddyUnits.heavy+prize.heavyBuddyUnits}}:{})},'the result adds only the cup prize');
   await refused(uid,()=>result(uid,id,receipt.matchId),'already_won');
   await refused(uid,()=>issue(uid,id,T0+index*10000+3000),'already_won');
-  assert.equal((await gather(uid)).storyFlags.holoZonesArcBuilt,false);
+  assert.equal((await gather(uid)).storyFlags.holoZonesArcBuilt,ZONES_OPEN);assert.equal((await profile(uid)).storyFlags.holoZonesArcBuilt,false);
  }
  const desktop=await desktopAccountSnapshot.run({auth:{uid},data:{schemaVersion:'desktop-account-3'}});
- assert.equal(desktop.storyFlags.arenaArcBuilt,true);assert.equal(desktop.storyFlags.holoZonesArcBuilt,false);
+ assert.equal(desktop.storyFlags.arenaArcBuilt,true);assert.equal(desktop.storyFlags.holoZonesArcBuilt,ZONES_OPEN);
 });
 
 test('foreign, ordinary practice, wrong tournament and unfinished receipts cannot qualify',async()=>{

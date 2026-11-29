@@ -53,6 +53,65 @@ test('producer defaults: the Neon Forest at tier 0 fields three Scraplings (8 s,
   for (const id of [...p.beasts.map(b => b.beastId), p.boss.bossId]) assert.match(id, P.HOLOZONE_BEAST_ID);
 });
 
+// Pak 2026-11-28: the two promoted zones, the 2026-10-11 producer defaults moved verbatim from the drafts module.
+const timer = (delaySeconds, maxRespawns) => ({ kind: 'timer', delaySeconds, maxRespawns });
+const TIDE_HOLLOW_T1 = {
+  zoneId: 'tide_hollow', tier: 1,
+  beasts: [{ beastId: 'cacheback', count: 3, respawn: timer(8, 14) }, { beastId: 'nullstalker', count: 2, respawn: timer(12, 6) }],
+  boss: null, spawnCount: 5, maxKillsCredited: 25,
+};
+const SKY_REACH_T2 = {
+  zoneId: 'sky_reach', tier: 2,
+  beasts: [{ beastId: 'nullstalker', count: 3, respawn: timer(8, 12) }, { beastId: 'wyrm', count: 2, respawn: timer(15, 8) }],
+  boss: null, spawnCount: 5, maxKillsCredited: 25,
+};
+// The issue / status replies for the promoted zones, written out by hand (same run id and times as PINNED_V1).
+const RUN_JSON = (zoneId, tier) => `"runId":"0b9f3c1e-1d2a-4c3b-9a8f-000000000001","zoneId":"${zoneId}","tier":${tier},"squad":["ace","kuma"],"issuedAtMs":1791309580000,"expiresAtMs":1791316780000`;
+const TIDE_POP_JSON = '{"zoneId":"tide_hollow","tier":1,"beasts":[{"beastId":"cacheback","count":3,"respawn":{"kind":"timer","delaySeconds":8,"maxRespawns":14}},{"beastId":"nullstalker","count":2,"respawn":{"kind":"timer","delaySeconds":12,"maxRespawns":6}}],"boss":null,"spawnCount":5,"maxKillsCredited":25}';
+const SKY_POP_JSON = '{"zoneId":"sky_reach","tier":2,"beasts":[{"beastId":"nullstalker","count":3,"respawn":{"kind":"timer","delaySeconds":8,"maxRespawns":12}},{"beastId":"wyrm","count":2,"respawn":{"kind":"timer","delaySeconds":15,"maxRespawns":8}}],"boss":null,"spawnCount":5,"maxKillsCredited":25}';
+const PINNED_PROMOTED = {
+  tide_hollow: {
+    v1Issue: `{"schemaVersion":"holozone-run-1",${RUN_JSON('tide_hollow', 1)}}`,
+    v2Issue: `{"schemaVersion":"holozone-run-2",${RUN_JSON('tide_hollow', 1)},"population":${TIDE_POP_JSON}}`,
+    v2Status: `{"schemaVersion":"holozone-run-2","run":{${RUN_JSON('tide_hollow', 1)}},"population":${TIDE_POP_JSON}}`,
+  },
+  sky_reach: {
+    v1Issue: `{"schemaVersion":"holozone-run-1",${RUN_JSON('sky_reach', 2)}}`,
+    v2Issue: `{"schemaVersion":"holozone-run-2",${RUN_JSON('sky_reach', 2)},"population":${SKY_POP_JSON}}`,
+    v2Status: `{"schemaVersion":"holozone-run-2","run":{${RUN_JSON('sky_reach', 2)}},"population":${SKY_POP_JSON}}`,
+  },
+};
+
+test('promoted zones (Pak 2026-11-28): tide_hollow tier 1 and sky_reach tier 2 serve the producer-default rosters, 5 bodies + 20 returns = the 25 credited kills, no boss named', () => {
+  assert.deepEqual(P.holoZonePopulation('tide_hollow', 1), TIDE_HOLLOW_T1);
+  assert.deepEqual(P.holoZonePopulation('sky_reach', 2), SKY_REACH_T2);
+  for (const p of [TIDE_HOLLOW_T1, SKY_REACH_T2]) {
+    assert.equal(p.spawnCount + p.beasts.reduce((n, b) => n + (b.respawn.kind === 'timer' ? b.respawn.maxRespawns : 0), 0), B.MAX_PERFORMANCE_EVENTS, p.zoneId);
+    // Only the four Unity BeastSnapshot ids (the scenes field stand-ins on the Neon Forest rigs).
+    for (const b of p.beasts) assert.ok(['scrapling', 'nullstalker', 'cacheback', 'wyrm'].includes(b.beastId), `${p.zoneId}: ${b.beastId}`);
+  }
+  // Only the zone's own tier has a row; the coverage pin above covers both.
+  for (const [z, t] of [['tide_hollow', 0], ['tide_hollow', 2], ['sky_reach', 1], ['sky_reach', 0]]) assert.equal(P.holoZonePopulation(z, t), null, `${z}@${t}`);
+  assert.deepEqual(P.holoZonePopulationCoverage(), [
+    { zoneId: 'neonforest', tier: 0, covered: true }, { zoneId: 'tide_hollow', tier: 1, covered: true }, { zoneId: 'sky_reach', tier: 2, covered: true }]);
+  // Known-bad: a one-value edit is not the producer default.
+  assert.notDeepEqual(P.holoZonePopulation('sky_reach', 2), { ...SKY_REACH_T2, beasts: [SKY_REACH_T2.beasts[0], { ...SKY_REACH_T2.beasts[1], respawn: timer(15, 9) }] });
+});
+
+test('promoted zones: v1 / v2 issue and v2 status bytes are the hand-written pins; v1 never carries a population; the Neon Forest pins are unchanged beside them', () => {
+  for (const [zoneId, pin] of Object.entries(PINNED_PROMOTED)) {
+    const i = Z.issueHoloZoneRun([], zoneId, ['ace', 'kuma'], ID, T0 - Z.HOLOZONE_MIN_XP_MS);
+    assert.equal(JSON.stringify(W.holoZoneIssueReplyForVersion(i.reply, V1)), pin.v1Issue, zoneId);
+    assert.equal(JSON.stringify(W.holoZoneIssueReplyForVersion(i.reply, V2)), pin.v2Issue, zoneId);
+    assert.equal(JSON.stringify(W.holoZoneStatusReplyForVersion(Z.holoZoneStatus(i.doc.runs, T0), V2)), pin.v2Status, zoneId);
+    assert.equal('population' in W.holoZoneIssueReplyForVersion(i.reply, V1), false);
+  }
+  assert.equal(JSON.stringify(W.holoZoneIssueReplyForVersion(issue().reply, V1)), PINNED_V1.issue);
+  // Known-bad: the pin with the tier changed is not what the host serves.
+  const i = Z.issueHoloZoneRun([], 'sky_reach', ['ace', 'kuma'], ID, T0 - Z.HOLOZONE_MIN_XP_MS);
+  assert.notEqual(JSON.stringify(W.holoZoneIssueReplyForVersion(i.reply, V2)), PINNED_PROMOTED.sky_reach.v2Issue.replace('"tier":2', '"tier":1'));
+});
+
 test('lookup: a fresh copy each call (mutating a reply never touches the table); unknown zone / tier → null', () => {
   const a = P.holoZonePopulation('neonforest', 0);
   a.beasts[0].count = 99; a.beasts[0].respawn.delaySeconds = 0; a.boss.count = 5; a.beasts.push({ beastId: 'wyrm', count: 1, respawn: { kind: 'none' } });

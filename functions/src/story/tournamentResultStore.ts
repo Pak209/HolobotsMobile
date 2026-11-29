@@ -1,7 +1,7 @@
 import { Firestore } from 'firebase-admin/firestore';
 import { ArenaError, readArenaMatchRecord } from '../arena/arenaMatchStore';
 import { ARENA_TOURNAMENT_SCHEMA, requireNextTournament, tournamentIndex, tournamentLevel } from './arenaTournament';
-import { StoryError } from './storyFlags';
+import { StoryError, storyFlagsForReply } from './storyFlags';
 import { BATTLE_PROGRESSION_SCHEMA } from '../lib/battleProgression';
 import { applyCupPrize, CUP_PRIZE_SCHEMA, CupId, cupPrizeView, readCupPrizeLedger } from '../lib/cupRewards';
 
@@ -48,7 +48,8 @@ export async function transactTournamentResult(db: Firestore, uid: string, raw: 
     if (!paid && !fresh) throw new StoryError('unavailable');
     tx.update(userRef,{storyFlags,...(fresh?.userUpdates ?? {})});
     if (fresh) tx.set(ledgerRef,{schemaVersion:ledger.schemaVersion,prizes:{...ledger.prizes,[cupId]:fresh.receipt}});
-    return {schemaVersion:ARENA_TOURNAMENT_SCHEMA,tournamentId:c.tournamentId,matchId,storyFlags,
+    // phone-parity C19: the reply reports holoZonesArcBuilt as the zone gate sees it; tx.update above persists the stored flags.
+    return {schemaVersion:ARENA_TOURNAMENT_SCHEMA,tournamentId:c.tournamentId,matchId,storyFlags:storyFlagsForReply(storyFlags),
       ...(c.prizeSchema === CUP_PRIZE_SCHEMA ? {cupPrize:cupPrizeView(paid ?? fresh!.receipt,!!paid)} : {}),
       ...(c.progressionSchema === BATTLE_PROGRESSION_SCHEMA ? {progression:m.progression ?? []} : {})};
   });

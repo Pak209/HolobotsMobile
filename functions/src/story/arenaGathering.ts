@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Firestore } from 'firebase-admin/firestore';
-import { readStoryFlags, StoryError } from './storyFlags';
+import { readStoryFlags, StoryError, storyFlagsForReply } from './storyFlags';
 
 export const ARENA_GATHERING_SCHEMA = 'arena-gathering-1';
 /** Exact scene instance ids from HoloCity_Main, CV1_Population (15 CitizenWander bodies). */
@@ -52,6 +52,7 @@ export async function transactArenaGathering(db: Firestore, uid: string, raw: un
     const previous = readStoryFlags(snap.data()!.storyFlags);
     const storyFlags = {...previous,arenaGatheringSeen:true};
     if (JSON.stringify(snap.data()!.storyFlags) !== JSON.stringify(storyFlags)) tx.update(ref,{storyFlags});
-    return {schemaVersion:ARENA_GATHERING_SCHEMA,roster,storyFlags};
+    // phone-parity C19: the reply reports holoZonesArcBuilt as the zone gate sees it (STORY_HOLOZONES); the stored flags above stay as read.
+    return {schemaVersion:ARENA_GATHERING_SCHEMA,roster,storyFlags:storyFlagsForReply(storyFlags)};
   });
 }

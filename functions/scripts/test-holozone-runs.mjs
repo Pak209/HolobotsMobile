@@ -35,11 +35,31 @@ test('requests: status / issue{zoneId} / settle{runId, kills, bossDefeated, fiel
   }
 });
 
-test('zone → tier table is server data: neonforest = 0; an unlisted zone is unknown_zone', () => {
-  assert.deepEqual({ ...Z.HOLOZONE_ZONE_TIERS }, { neonforest: 0 });
-  assert.equal(Z.holoZoneTier('neonforest'), 0); assert.equal(Z.holoZoneTier('toString'), null); assert.equal(Z.holoZoneTier('crystalcaves'), null);
+test('zone → tier table is server data: neonforest = 0, tide_hollow = 1, sky_reach = 2 (Pak 2026-11-28); an unlisted zone is unknown_zone', () => {
+  assert.deepEqual({ ...Z.HOLOZONE_ZONE_TIERS }, { neonforest: 0, tide_hollow: 1, sky_reach: 2 });
+  assert.equal(Z.holoZoneTier('neonforest'), 0); assert.equal(Z.holoZoneTier('tide_hollow'), 1); assert.equal(Z.holoZoneTier('sky_reach'), 2);
+  assert.equal(Z.holoZoneTier('toString'), null); assert.equal(Z.holoZoneTier('crystalcaves'), null);
+  // The ids are Unity's exact zone ids (HoloZoneRunSchema / dashboard), not the scene or display spellings.
+  for (const near of ['skyreach', 'sky-reach', 'tidehollow', 'Tide_Hollow', 'neon_forest']) assert.equal(Z.holoZoneTier(near), null, near);
   assert.throws(() => issue([], ['ace'], T0, 'crystalcaves'), /unknown_zone/);
   assert.ok(Object.isFrozen(Z.HOLOZONE_ZONE_TIERS));
+});
+
+test('promoted zones issue and settle on the one battle table at their own tier (tide_hollow 1, sky_reach 2); a higher tier pays more for the same run', () => {
+  const paid = {};
+  for (const [zoneId, tier] of [['neonforest', 0], ['tide_hollow', 1], ['sky_reach', 2]]) {
+    const p = profile();
+    const i = issue([], ['ace', 'kuma'], T0 - Z.HOLOZONE_MIN_XP_MS, zoneId);
+    assert.equal(i.reply.zoneId, zoneId); assert.equal(i.reply.tier, tier);
+    assert.deepEqual(Z.holoZoneStatus(i.doc.runs, T0).run.tier, tier);
+    const s = settle(p, i.doc.runs, i.reply.runId, 3, false, ['ace', 'kuma']);
+    assert.equal(s.reply.settlement.zoneId, zoneId); assert.equal(s.reply.settlement.tier, tier);
+    assert.equal(s.reply.settlement.tableExp, B.computeBattleSettlement(Z.beastSettlementInput(tier, 3, false)).exp, zoneId);
+    assert.equal(s.reply.settlement.expPerHolobot, s.reply.settlement.tableExp, `${zoneId}: no booster`);
+    paid[zoneId] = s.reply.settlement.tableExp;
+  }
+  assert.equal(paid.neonforest, 123, 'the tier 0 pin above');
+  assert.ok(paid.neonforest < paid.tide_hollow && paid.tide_hollow < paid.sky_reach, JSON.stringify(paid));
 });
 
 test('mappings: didWin = kills >= 1 || boss; combos = min(kills, 25); perfectDefenses = boss ? 5 : 0; the one battle table', () => {

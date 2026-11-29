@@ -87,6 +87,8 @@
             "enum": [
               "HoloCity_Main",
               "HoloZone_NeonForest",
+              "HoloZone_SkyReach",
+              "HoloZone_TideHollow",
               null
             ]
           }

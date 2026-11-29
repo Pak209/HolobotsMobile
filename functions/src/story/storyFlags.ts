@@ -15,6 +15,20 @@ export class StoryError extends Error {
  */
 export const STORY_CUPS = { legendsLive: false };
 export const maxTournamentsWon = () => (STORY_CUPS.legendsLive ? 4 : 3);
+/**
+ * HoloZones open for every pilot (Pak's ruling, 2026-11-28; local emulator test lane, a production deploy needs Pak's word).
+ * While `openForAll` is true the zone-run issue gate (holozone/holoZoneStore requireHoloZonesArcBuilt) and the desktop
+ * snapshot (zone rows and the reported storyFlags) treat storyFlags.holoZonesArcBuilt as true for every pilot. It is never
+ * written: readStoryFlags / readStoryFlagsTolerant still return the STORED flag, which is what every writer persists, so
+ * setting this back to false closes the zones again for every pilot whose stored flag is false. Malformed flags still fail
+ * closed (unavailable / closed rows). Zone expeditions (holozone/expedition.ts) keep reading the stored flag. Not an env
+ * flag; tests are the only other writer.
+ */
+export const STORY_HOLOZONES = { openForAll: true };
+/** The HoloZones arc as the zone gate and the snapshot see it: built when stored, or for everyone while STORY_HOLOZONES.openForAll. */
+export const holoZonesArcBuiltFor = (flags: StoryFlags): boolean => STORY_HOLOZONES.openForAll || flags.holoZonesArcBuilt;
+/** The storyFlags a reply reports (same keys, same order); never persist this, persist the stored read. */
+export const storyFlagsForReply = (flags: StoryFlags): StoryFlags => ({ ...flags, holoZonesArcBuilt: holoZonesArcBuiltFor(flags) });
 export function readStoryFlags(raw: unknown): StoryFlags {
   if (raw !== undefined && (!raw || typeof raw !== 'object' || Array.isArray(raw))) throw new StoryError('unavailable');
   const s = raw as Partial<StoryFlags> | undefined;
