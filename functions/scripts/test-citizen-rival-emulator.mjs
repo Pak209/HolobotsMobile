@@ -28,18 +28,23 @@ test('known-bad first: real callable gathering issue matches Unity projection, s
  delete process.env.HOLOCITY_RIVAL_ISSUE_RESOLVER;
  const uid=await setup(), {roster}=await gather(uid), row=roster[0];
  const r=await issue(uid,row);
- assert.equal(Object.hasOwn(r,'playerCombatants'),false,'Unity citizen projection must omit playerCombatants');
+ // citizen-realtime-1: a real-time (legacy) citizen reply keeps the player rows (its duel block carries no player)
+ assert.deepEqual(r.playerCombatants.map(c=>c.holobotId),['ace'],'real-time citizen projection carries playerCombatants');
+ assert.ok(r.playerCombatants[0].commandRules,'with the host command rules');
  assert.equal(r.schemaVersion,V);
- assert.deepEqual(Object.keys(r).sort(),['schemaVersion','battleId','expiresAtMs','tier','encounter','status','duel','battlefieldMovement'].sort());
+ assert.deepEqual(Object.keys(r).sort(),['schemaVersion','battleId','expiresAtMs','tier','encounter','status','duel','battlefieldMovement','playerCombatants'].sort());
  assert.deepEqual(r.encounter.opponentPilot,{pilotId:row.citizenId,displayName:row.pilotName,tier:'Rookie'});
  assert.equal(r.encounter.opponentSquad[0].holobotId,row.holobotId);
  assert.equal(r.duel.mode,'legacy');
  const pinned=(await record(uid,r.battleId).get()).data();
  assert.equal(pinned.healthSchema,'rival-health-1');assert.ok(pinned.issuedVitals.ace);
+ assert.equal(r.playerCombatants[0].currentHealth,pinned.issuedVitals.ace.currentHealth,'the issued HP the settle rows stay under');
  await age(uid,r.battleId);
- const command={operation:'settle',battleId:r.battleId,didWin:true,fielded:['ace'],healthSchema:'rival-health-1',health:[{holobotId:'ace',currentHealth:1}]};
+ // ko-return-25: a bot under 25 % is refused admission (holobot_ko) before the cooldown is read, so the row stays above it
+ const hp=Math.floor(pinned.issuedVitals.ace.currentHealth/2);
+ const command={operation:'settle',battleId:r.battleId,didWin:true,fielded:['ace'],healthSchema:'rival-health-1',health:[{holobotId:'ace',currentHealth:hp}]};
  const settled=await call(uid,command);assert.equal(settled.holosGranted,100);
- const before=await profile(uid);assert.equal(before.holobotVitals.ace.currentHealth,1);
+ const before=await profile(uid);assert.equal(before.holobotVitals.ace.currentHealth,hp);
  assert.equal((await call(uid,command)).alreadyProcessed,true);assert.deepEqual(await profile(uid),before);
  await assert.rejects(()=>issue(uid,row),e=>e.code==='failed-precondition'&&e.details.rejectionCode==='rival_cooldown'&&e.details.retryAfterMs>0&&e.details.retryAfterMs<=300000);
  assert.deepEqual(await profile(uid),before);
@@ -51,7 +56,7 @@ test('all roster pilots retain assigned opponent and ordinary rivals retain play
  const {roster}=await gather(uid);
  for(const row of roster){
   const r=await issue(uid,row);
-  assert.equal(Object.hasOwn(r,'playerCombatants'),false);
+  assert.deepEqual(r.playerCombatants.map(c=>c.holobotId),['ace']);
   assert.deepEqual(r.encounter.opponentPilot,{pilotId:row.citizenId,displayName:row.pilotName,tier:'Rookie'});
   const b=(await record(uid,r.battleId).get()).data();
   assert.ok(b.tier>0,'fixture exercises difficulty beyond Rookie');

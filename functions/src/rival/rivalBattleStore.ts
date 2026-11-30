@@ -269,7 +269,11 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       // the optional wire snapshot, after vitals and resolver fighters are pinned.
       const issueReply = rivalReplyForVersion(r.reply, command.schemaVersion);
       if (command.schemaVersion === 'rival-battle-3') issueReply.battlefieldMovement = battlefieldIssueMovement(r.reply);
-      if (citizenId !== undefined) delete (issueReply as {playerCombatants?: unknown}).playerCombatants;
+      // citizen-realtime-1 (Pak 2026-11-30, citizen duels open for phone accounts): a REAL-TIME (legacy) citizen issue keeps the
+      // player snapshot. Its duel block is {mode:'legacy'} and carries no player, so playerCombatants (each fighter's commandRules
+      // and issued currentHealth) is the only place the client reads who fights, on which rules, and the HP its settle rows stay
+      // under. Resolver and input-log citizen replies still omit it: their duel block carries the player (desktop / Lite unchanged).
+      if (citizenId !== undefined && r.battle.duel.mode !== 'legacy') delete (issueReply as {playerCombatants?: unknown}).playerCombatants;
       return withStory({...issueReply,duel:r.battle.duel.mode === 'resolver'
         ? {mode:'resolver',schemaVersion:DUEL_RECEIPT_SCHEMA,maxRounds:DUEL_MAX_ROUNDS,
           player:r.battle.duel.input.player,opponent:r.battle.duel.input.opponent}
