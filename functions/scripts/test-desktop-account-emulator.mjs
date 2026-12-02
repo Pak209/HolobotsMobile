@@ -16,6 +16,11 @@ const { db } = require('../lib/admin.js');
 const { desktopAccountSnapshot } = require('../lib/desktop/desktopAccountSnapshot.js');
 const E = require('../lib/lib/progressionEconomy.js');
 const P = require('../lib/lib/progression.js');
+const SF = require('../lib/story/storyFlags.js');
+/** Run fn with the HoloZones open-for-all switch (STORY_HOLOZONES, Pak 2026-11-28) set to `open`, restored after. */
+const withHoloZones = async (open, fn) => { const was = SF.STORY_HOLOZONES.openForAll; SF.STORY_HOLOZONES.openForAll = open; try { return await fn(); } finally { SF.STORY_HOLOZONES.openForAll = was; } };
+/** phone-parity C1: the request zoneScenes a current Unity build sends (DesktopDashboardFields.SceneNames). */
+const ZONE_SCENES = ['HoloCity_Main', 'HoloZone_NeonForest', 'HoloZone_SkyReach', 'HoloZone_TideHollow'];
 let serial = 0;
 const ace = () => ({ name: 'ACE', level: 4, experience: 1700, nextLevelExp: 2500, rank: 'Starter', attributePoints: 1, boostedAttributes: { attack: 3, health: 20 }, syncStats: { power: 10, guard: 20, tempo: 5, focus: 30, bond: 0 } });
 const setup = async (fields = {}) => { const uid = `desk_${Date.now()}_${serial++}`; await db.doc(`users/${uid}`).set({ holobots: [ace(), { name: 'KUMA', level: 1 }], ...fields }); return uid; };
@@ -48,7 +53,7 @@ test('v1 / v2 keep the stored records verbatim; an unknown version is invalid-ar
   await assert.rejects(() => desktopAccountSnapshot.run({ data: { schemaVersion: 'desktop-account-3' } }), e => e.code === 'unauthenticated');
 });
 
-test('dashboard projection ignores request overrides and preserves stored account fields', async () => {
+test('dashboard projection ignores request overrides and preserves stored account fields (switch closed: the per-pilot gate)', () => withHoloZones(false, async () => {
   const uid=await setup({username:'Throwaway Pilot',syncPoints:37,privateSentinel:{keep:true}});
   for(const schemaVersion of ['desktop-account-1','desktop-account-2','desktop-account-3']) {
     const r=await desktopAccountSnapshot.run({auth:{uid},data:{schemaVersion,username:'Spoof',syncPoints:999,zones:[{zoneId:'sky_reach',isOpen:true}]}});
@@ -61,16 +66,19 @@ test('dashboard projection ignores request overrides and preserves stored accoun
   const stored=(await db.doc(`users/${uid}`).get()).data();
   assert.equal(stored.username,'Throwaway Pilot');assert.equal(stored.syncPoints,37);
   assert.deepEqual(stored.privateSentinel,{keep:true});assert.equal(stored.zones,undefined);
-});
+}));
 
-test('HoloZones arc gate through the real callable: closed until storyFlags.holoZonesArcBuilt, then open with its scene; malformed flags fail closed', async () => {
+// Validating an OPEN row needs HoloZone_SkyReach / HoloZone_TideHollow in Schemas/desktop-account-dashboard-fields.json.
+test('HoloZones arc gate through the real callable (switch closed): closed until storyFlags.holoZonesArcBuilt, then all three zones open with their scenes; malformed flags fail closed', () => withHoloZones(false, async () => {
   const flags=built=>({arenaGatheringSeen:true,tournamentsWon:3,arenaArcBuilt:true,holoZonesArcBuilt:built});
+  const scenes={neonforest:'HoloZone_NeonForest',tide_hollow:'HoloZone_TideHollow',sky_reach:'HoloZone_SkyReach'};
   for(const [storyFlags,open] of [[flags(false),false],[flags(true),true]]){
     const uid=await setup({storyFlags});
     for(const schemaVersion of ['desktop-account-1','desktop-account-2','desktop-account-3']){
-      const r=await desktopAccountSnapshot.run({auth:{uid},data:{schemaVersion}});
+      const r=await desktopAccountSnapshot.run({auth:{uid},data:{schemaVersion,zoneScenes:ZONE_SCENES}});
       assert.equal(validateDashboard(r),true,JSON.stringify(validateDashboard.errors));
       assert.deepEqual(r.zones[1],{zoneId:'neonforest',displayName:'Neon Forest',statusLabel:open?'OPEN':'NOT YET AVAILABLE',isOpen:open,cardImageId:'neonforest',sceneName:open?'HoloZone_NeonForest':null});
+      assert.deepEqual(r.zones.slice(1).map(z=>[z.zoneId,z.isOpen,z.sceneName]),Object.entries(scenes).map(([id,scene])=>[id,open,open?scene:null]));
       assert.equal(r.storyFlags.holoZonesArcBuilt,open);
     }
   }
@@ -79,7 +87,55 @@ test('HoloZones arc gate through the real callable: closed until storyFlags.holo
   const r=await desktopAccountSnapshot.run({auth:{uid:bad},data:{schemaVersion:'desktop-account-3'}});
   assert.equal(r.zones[1].isOpen,false);assert.equal(r.storyFlags.holoZonesArcBuilt,false);
   assert.deepEqual((await db.doc(`users/${bad}`).get()).data().storyFlags,{holoZonesArcBuilt:'true'});
-});
+}));
+
+test('HoloZones open for every pilot (STORY_HOLOZONES on, Pak 2026-11-28) through the real callable: a locked pilot reads holoZonesArcBuilt true and all three zones open; the stored flag is never written; malformed flags still fail closed', () => withHoloZones(true, async () => {
+  const locked={arenaGatheringSeen:false,tournamentsWon:0,arenaArcBuilt:false,holoZonesArcBuilt:false};
+  for(const storyFlags of [undefined,locked]){
+    const uid=await setup(storyFlags?{storyFlags}:{});
+    for(const schemaVersion of ['desktop-account-1','desktop-account-2','desktop-account-3']){
+      const r=await desktopAccountSnapshot.run({auth:{uid},data:{schemaVersion,zoneScenes:ZONE_SCENES}});
+      assert.equal(validateDashboard(r),true,JSON.stringify(validateDashboard.errors));
+      assert.deepEqual(r.storyFlags,{...locked,holoZonesArcBuilt:true});
+      assert.deepEqual(r.zones.map(z=>[z.isOpen,z.sceneName]),[[true,'HoloCity_Main'],[true,'HoloZone_NeonForest'],[true,'HoloZone_TideHollow'],[true,'HoloZone_SkyReach']]);
+    }
+    // The snapshot backfills the STORED defaults (a missing record) and never the reported true.
+    assert.deepEqual((await db.doc(`users/${uid}`).get()).data().storyFlags,locked);
+  }
+  const bad=await setup({storyFlags:{holoZonesArcBuilt:'true'}});
+  const r=await desktopAccountSnapshot.run({auth:{uid:bad},data:{schemaVersion:'desktop-account-3'}});
+  assert.deepEqual(r.zones.map(z=>z.isOpen),[true,false,false,false]);assert.equal(r.storyFlags.holoZonesArcBuilt,false);
+  assert.deepEqual((await db.doc(`users/${bad}`).get()).data().storyFlags,{holoZonesArcBuilt:'true'});
+}));
+
+// phone-parity C1: installed Unity builds send only schemaVersion and refuse the whole snapshot on an unknown sceneName.
+test('phone-parity C1 through the real callable: without zoneScenes Tide Hollow / Sky Reach are the old closed rows (zones open); with zoneScenes they open; malformed zoneScenes is invalid_request on every operation; ack operations accept it', () => withHoloZones(true, async () => {
+  const closed=(zoneId,displayName)=>({zoneId,displayName,statusLabel:'NOT YET AVAILABLE',isOpen:false,cardImageId:zoneId,sceneName:null});
+  const uid=await setup();
+  for(const schemaVersion of ['desktop-account-1','desktop-account-2','desktop-account-3']){
+    const old=await desktopAccountSnapshot.run({auth:{uid},data:{schemaVersion}});
+    assert.equal(validateDashboard(old),true,JSON.stringify(validateDashboard.errors));
+    // Control: the unfixed callable sends HoloZone_TideHollow / HoloZone_SkyReach here.
+    assert.deepEqual(old.zones.slice(2),[closed('tide_hollow','Tide Hollow'),closed('sky_reach','Sky Reach')]);
+    for(const z of old.zones) if(z.sceneName!==null) assert.ok(['HoloCity_Main','HoloZone_NeonForest'].includes(z.sceneName),z.sceneName);
+    assert.equal(old.storyFlags.holoZonesArcBuilt,true);
+    const now=await desktopAccountSnapshot.run({auth:{uid},data:{schemaVersion,zoneScenes:ZONE_SCENES}});
+    assert.deepEqual(now.zones.map(z=>z.sceneName),['HoloCity_Main','HoloZone_NeonForest','HoloZone_TideHollow','HoloZone_SkyReach']);
+    const sky=await desktopAccountSnapshot.run({auth:{uid},data:{schemaVersion,zoneScenes:['HoloCity_Main','HoloZone_NeonForest','HoloZone_SkyReach']}});
+    assert.deepEqual(sky.zones.map(z=>z.sceneName),['HoloCity_Main','HoloZone_NeonForest',null,'HoloZone_SkyReach']);
+  }
+  const before=(await db.doc(`users/${uid}`).get()).data();
+  for(const zoneScenes of [null,'HoloZone_TideHollow',[1],[''],['x'.repeat(65)],Array.from({length:17},(_,i)=>`S${i}`)])
+    for(const extra of [{},{operation:'snapshot'},{operation:'ackTournamentUnlock',tournamentId:'starter'},{operation:'ackOnboarding',onboarding:{skip:true}}])
+      await assert.rejects(()=>desktopAccountSnapshot.run({auth:{uid},data:{schemaVersion:'desktop-account-3',...extra,zoneScenes}}),e=>e.code==='invalid-argument'&&e.details.rejectionCode==='invalid_request',JSON.stringify([zoneScenes,extra]));
+  assert.deepEqual((await db.doc(`users/${uid}`).get()).data(),before,'a refused request writes nothing');
+  // The ack operations' allowed keys include zoneScenes: the refusal (if any) is the ack's own, never invalid_request for the key.
+  const ackT=await desktopAccountSnapshot.run({auth:{uid},data:{schemaVersion:'desktop-account-3',operation:'ackTournamentUnlock',tournamentId:'starter',zoneScenes:ZONE_SCENES}}).catch(e=>e);
+  assert.notEqual(ackT?.details?.rejectionCode,'invalid_request',String(ackT?.message));
+  const ackO=await desktopAccountSnapshot.run({auth:{uid},data:{schemaVersion:'desktop-account-3',operation:'ackOnboarding',onboarding:{skip:true},zoneScenes:ZONE_SCENES}}).catch(e=>e);
+  assert.notEqual(ackO?.details?.rejectionCode,'invalid_request',String(ackO?.message));
+  if(ackO?.zones) assert.deepEqual(ackO.zones.map(z=>z.sceneName),['HoloCity_Main','HoloZone_NeonForest','HoloZone_TideHollow','HoloZone_SkyReach']);
+}));
 
 // rules5-progression-gate-1: the #72.78 progression changes are live only with the duel-rules-5 host flag (read at call time).
 const withRules5 = fn => withFlagsAsync({ HOLOCITY_FIGHT_ATTRS: '1' }, fn);

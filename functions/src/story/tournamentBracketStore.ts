@@ -12,7 +12,7 @@ import { ARENA_TOURNAMENT_SCHEMA, tournamentAdmission } from './arenaTournament'
 import { applyPartBoosts, EMPTY_PART_BOOSTS, ledgerHealthAfterFight } from '../lib/partStats';
 import { ARENA_BRACKET_SCHEMA, ArenaBracket, BracketEntrant, createArenaBracket, advanceArenaBracket, readArenaBracket } from './arenaBracket';
 import { gatheringRoster } from './arenaGathering';
-import { readStoryFlags, StoryError } from './storyFlags';
+import { readStoryFlags, StoryError, storyFlagsForReply } from './storyFlags';
 import { transactTournamentResult } from './tournamentResultStore';
 import { BATTLE_PROGRESSION_SCHEMA } from '../lib/battleProgression';
 import { CUP_PRIZE_SCHEMA, CupId, cupPrizeView, readCupPrizeLedger } from '../lib/cupRewards';
@@ -129,7 +129,8 @@ export async function transactTournamentBracket(db:Firestore,uid:string,raw:unkn
       return await finish({...reply,storyFlags:progress.storyFlags,...('cupPrize' in progress?{cupPrize:progress.cupPrize}:{})});
     } catch(e) {
       if (!(e instanceof StoryError) || e.code!=='already_won') throw e;
-      const storyFlags=readStoryFlags((await db.doc(`users/${uid}`).get()).data()?.storyFlags);
+      // phone-parity C19: reported as the zone gate sees it (the win path's progress.storyFlags already is); never persisted.
+      const storyFlags=storyFlagsForReply(readStoryFlags((await db.doc(`users/${uid}`).get()).data()?.storyFlags));
       if (!c.prizeSchema) return await finish({...reply,storyFlags});
       // A resume / replay after the win shows the receipt; a cup won before prizes existed has none (null).
       const ledger=readCupPrizeLedger((await db.doc(`cupPrizes/${uid}`).get()).data());

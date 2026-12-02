@@ -1,14 +1,27 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { buildDesktopAccountReply } from '../../../../../functions/src/desktop/desktopAccountReply';
+import { STORY_HOLOZONES } from '../../../../../functions/src/story/storyFlags';
 import { readDesktopStoryState, readHostOnboarding, readHostStoryFlags, readRivalRetryAfterMs, remainingCooldownMs } from '../readers';
 const defaults = { arenaGatheringSeen: false, tournamentsWon: 0, arenaArcBuilt: false, holoZonesArcBuilt: false };
+const shippedOpenForAll = STORY_HOLOZONES.openForAll;
 describe('desktop host progress reader', () => {
+  afterEach(() => { STORY_HOLOZONES.openForAll = shippedOpenForAll; });
   it.each(['desktop-account-1', 'desktop-account-2', 'desktop-account-3'] as const)('consumes real %s host replies at every tournament stage', schema => {
+    STORY_HOLOZONES.openForAll = false;
     for (const wins of [0, 1, 2, 3]) {
       const flags = { ...defaults, arenaGatheringSeen: true, tournamentsWon: wins, arenaArcBuilt: wins === 3 };
       const raw = buildDesktopAccountReply({ storyFlags: flags }, 'demo-reader', schema, { light: 1, medium: 0, heavy: 0 });
       expect(readDesktopStoryState(raw, 'demo-reader')).toEqual({ uid: 'demo-reader', schemaVersion: schema, storyFlags: flags, pilotRank: 0,
         onboarding: { step: 7, stepId: 'done', skipped: true, stepAt: null } });
+    }
+  });
+  it.each(['desktop-account-1', 'desktop-account-2', 'desktop-account-3'] as const)('reads %s replies as zones open while STORY_HOLOZONES.openForAll, stored flags untouched', schema => {
+    STORY_HOLOZONES.openForAll = true;
+    for (const wins of [0, 1, 2, 3]) {
+      const flags = { ...defaults, arenaGatheringSeen: true, tournamentsWon: wins, arenaArcBuilt: wins === 3 };
+      const raw = buildDesktopAccountReply({ storyFlags: flags }, 'demo-reader', schema, { light: 1, medium: 0, heavy: 0 });
+      expect(readDesktopStoryState(raw, 'demo-reader').storyFlags).toEqual({ ...flags, holoZonesArcBuilt: true });
+      expect(flags.holoZonesArcBuilt).toBe(false);
     }
   });
   it('defaults old accounts without claiming a gate, preserving false and zero', () => {

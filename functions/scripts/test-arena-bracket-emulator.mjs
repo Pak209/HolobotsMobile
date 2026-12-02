@@ -14,6 +14,8 @@ const {calculateExperience}=require('../lib/lib/progression.js');
 const {readArenaBracket,advanceArenaBracket}=require('../lib/story/arenaBracket.js');
 const S='arena-bracket-1',T0=Date.UTC(2026,9,15,7);let serial=0;
 const flags={arenaGatheringSeen:true,tournamentsWon:0,arenaArcBuilt:false,holoZonesArcBuilt:false};
+// phone-parity C19: bracket replies report holoZonesArcBuilt as the zone gate sees it (STORY_HOLOZONES); stored flags never change.
+const ZONES_OPEN=require('../lib/story/storyFlags.js').STORY_HOLOZONES.openForAll;
 const bot=(level=99,strong=true)=>({name:'ACE',level,experience:0,nextLevelExp:calculateExperience(level+1),attributePoints:0,boostedAttributes:strong?{attack:1000,defense:1000,health:1000,speed:1000}:{}});
 async function setup(level=99,extra={},strong=true){const uid=`bracket_throwaway_${Date.now()}_${serial++}`;await db.doc(`users/${uid}`).set({holobots:[bot(level,strong)],storyFlags:flags,arenaPassses:10,holosTokens:1000,syncPoints:0,wins:0,losses:0,...extra});return uid;}
 const user=async uid=>(await db.doc(`users/${uid}`).get()).data();
@@ -157,7 +159,7 @@ test('three complete tournament brackets feed unchanged progression and flip onl
   const now=T0+index*10000,a=await issue(uid,tournamentId,now);
   await call(uid,'start',a.matchId,{},now);
   let r;for(let round=0;round<4;round++)r=await call(uid,'advance',a.matchId,{expectedRound:round},now+1000+round);
-  assert.equal(r.storyFlags.tournamentsWon,index+1);assert.equal(r.storyFlags.arenaArcBuilt,index===2);assert.equal(r.storyFlags.holoZonesArcBuilt,false);
+  assert.equal(r.storyFlags.tournamentsWon,index+1);assert.equal(r.storyFlags.arenaArcBuilt,index===2);assert.equal(r.storyFlags.holoZonesArcBuilt,ZONES_OPEN);assert.equal((await user(uid)).storyFlags.holoZonesArcBuilt,false);
   const before=await user(uid);await call(uid,'resume',a.matchId,{},now+2000);assert.deepEqual(await user(uid),before);
  }
  assert.equal((await user(uid)).wins,3);assert.equal((await user(uid)).arenaPassses,7);
@@ -167,7 +169,7 @@ test('resume recovers progression after final receipt persisted, without duplica
  // Controlled admin fixture models interruption between the two committed transactions.
  await db.doc(`users/${uid}`).update({storyFlags:flags});const before=await user(uid);
  const recovered=await call(uid,'resume',id);assert.equal(recovered.storyFlags.tournamentsWon,1);
- assert.deepEqual(await user(uid),{...before,storyFlags:recovered.storyFlags});await call(uid,'resume',id);assert.equal((await user(uid)).storyFlags.tournamentsWon,1);
+ assert.deepEqual(await user(uid),{...before,storyFlags:{...recovered.storyFlags,holoZonesArcBuilt:false}});await call(uid,'resume',id);assert.equal((await user(uid)).storyFlags.tournamentsWon,1);
 });
 test('player elimination closes lease with host damage, loss once, and refuses player_eliminated',async()=>{
  const {uid,id}=await begin(2,{holobotVitals:{ace:{currentHealth:1,maxHealth:1000}}},false);let r;

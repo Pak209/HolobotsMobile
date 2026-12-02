@@ -72,8 +72,12 @@ export const HOLOZONE_RECORD_SCHEMA = "holozone-runs-1";
  */
 export const HOLOZONE_ZONE_TIERS: Readonly<Record<string, number>> = Object.freeze({
   neonforest: 0,
-  // Phase 2 zones go here when they ship (lowercase stable zone id → tier), e.g. the next
-  // HoloZone after Neon Forest at tier 1. A zone that is not listed cannot be issued (unknown_zone).
+  // Pak 2026-11-28 (HoloZones open for every pilot, Tide Hollow comes in now): the two future zones promoted from
+  // lib/holoZonePopulationDrafts.ts with their draft tiers (producer defaults 2026-10-11, not yet tuned by Pak), each
+  // next to its HOLOZONE_POPULATION_TABLE row. Ids match Unity's HoloZoneRunSchema / dashboard zone ids.
+  tide_hollow: 1,
+  sky_reach: 2,
+  // Later zones go here when they ship (lowercase stable zone id → tier). A zone that is not listed cannot be issued (unknown_zone).
 });
 
 /**
@@ -120,7 +124,7 @@ export const HOLOZONE_RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9
 /** A fielded Holobot id: the travel-squad id rule. */
 export const HOLOZONE_FIELDED_ID = /^[a-z][a-z0-9_]{0,127}$/;
 
-/** zone_locked: issue refused while storyFlags.holoZonesArcBuilt is false (holoZoneStore; critic review 2026-10-17 #1). */
+/** zone_locked: issue refused while storyFlags.holoZonesArcBuilt is false and the zones are not open for all (holoZoneStore, STORY_HOLOZONES; critic review 2026-10-17 #1). */
 /** court-live-1: live_unavailable (a live-only court issue that cannot be live; nothing written) and replay_mismatch (the run is closed). */
 export type HoloZoneErrorCode = "invalid_request" | "unknown_zone" | "unknown_run" | "run_expired" | "run_closed" | "holobot_ko" | "activity_conflict" | "zone_cooldown" | "zone_locked" | "too_fast" | "unavailable" | "live_unavailable" | "replay_mismatch";
 export class HoloZoneError extends Error {

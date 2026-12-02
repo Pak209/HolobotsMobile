@@ -75,7 +75,31 @@ export const HOLOZONE_POPULATION_TABLE: Readonly<Record<string, Readonly<Record<
       boss: { bossId: "root_nexus", count: 1, respawn: { kind: "none" as const } },
     },
   }),
-  // Phase 2 zones go here when they ship (lowercase stable zone id → tier → roster), next to their HOLOZONE_ZONE_TIERS entry.
+  // Pak 2026-11-28: moved verbatim from lib/holoZonePopulationDrafts.ts (producer defaults 2026-10-11, not yet tuned by
+  // Pak), next to their HOLOZONE_ZONE_TIERS entries. Same ceiling rule as the Neon Forest: 5 bodies + 20 returns = 25.
+  // Beast ids stay the four Unity BeastSnapshot ids (the scenes field stand-ins on Neon Forest rigs); no boss is named
+  // yet (boss null), and a boss kill still settles through bossDefeated.
+  // 5 bodies + 14 + 6 returns = 25.
+  tide_hollow: Object.freeze({
+    1: {
+      beasts: [
+        { beastId: "cacheback", count: 3, respawn: { kind: "timer" as const, delaySeconds: 8, maxRespawns: 14 } },
+        { beastId: "nullstalker", count: 2, respawn: { kind: "timer" as const, delaySeconds: 12, maxRespawns: 6 } },
+      ],
+      boss: null,
+    },
+  }),
+  // 5 bodies + 12 + 8 returns = 25.
+  sky_reach: Object.freeze({
+    2: {
+      beasts: [
+        { beastId: "nullstalker", count: 3, respawn: { kind: "timer" as const, delaySeconds: 8, maxRespawns: 12 } },
+        { beastId: "wyrm", count: 2, respawn: { kind: "timer" as const, delaySeconds: 15, maxRespawns: 8 } },
+      ],
+      boss: null,
+    },
+  }),
+  // Later zones go here when they ship (lowercase stable zone id → tier → roster), next to their HOLOZONE_ZONE_TIERS entry.
 });
 
 function cloneRule(r: HoloZoneRespawnRule): HoloZoneRespawnRule {

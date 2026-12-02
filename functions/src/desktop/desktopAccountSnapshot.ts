@@ -9,7 +9,7 @@ import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { db } from '../admin';
 import { projectFirstTravelHolobot } from '../acquisition/captureOwnership';
 import { readBuddyInventory } from '../lib/buddyUnits';
-import { buildDesktopAccountReply, DESKTOP_ACCOUNT_V1, DESKTOP_ACCOUNT_V2, DESKTOP_ACCOUNT_V3, desktopAccountVersionOf } from './desktopAccountReply';
+import { buildDesktopAccountReply, DESKTOP_ACCOUNT_V1, DESKTOP_ACCOUNT_V2, DESKTOP_ACCOUNT_V3, desktopAccountVersionOf, desktopZoneScenesOf } from './desktopAccountReply';
 
 export { DESKTOP_ACCOUNT_V1, DESKTOP_ACCOUNT_V2, DESKTOP_ACCOUNT_V3 };
 
@@ -37,11 +37,14 @@ export const desktopAccountSnapshot = onCall(async request => {
   const ackOnboarding = data?.operation === 'ackOnboarding';
   if (data?.operation !== undefined && data.operation !== 'snapshot' && !ack && !ackOnboarding)
     throw new HttpsError('invalid-argument','invalid_request',{rejectionCode:'invalid_request'});
-  if (ack && Object.keys(data!).some(k => !['schemaVersion','operation','tournamentId'].includes(k)))
+  // phone-parity C1: optional zoneScenes (the scenes the client can travel to) on every operation; malformed is refused.
+  const zoneScenes = desktopZoneScenesOf(data);
+  if (zoneScenes === null) throw new HttpsError('invalid-argument','invalid_request',{rejectionCode:'invalid_request'});
+  if (ack && Object.keys(data!).some(k => !['schemaVersion','operation','tournamentId','zoneScenes'].includes(k)))
     throw new HttpsError('invalid-argument','invalid_request',{rejectionCode:'invalid_request'});
   let onboardingIntent: OnboardingIntent | undefined;
   if (ackOnboarding) {
-    if (Object.keys(data!).some(k => !['schemaVersion','operation','onboarding'].includes(k)))
+    if (Object.keys(data!).some(k => !['schemaVersion','operation','onboarding','zoneScenes'].includes(k)))
       throw new HttpsError('invalid-argument','invalid_request',{rejectionCode:'invalid_request'});
     try { onboardingIntent = validateOnboardingIntent(data!.onboarding); }
     catch (e) { if (e instanceof OnboardingError) throw new HttpsError('invalid-argument','invalid_request',{rejectionCode:'invalid_request'}); throw e; }
@@ -96,6 +99,6 @@ export const desktopAccountSnapshot = onCall(async request => {
       ...(story.exact && JSON.stringify(profile.storyFlags) !== JSON.stringify(storyFlags) ? {storyFlags} : {}) };
     if (Object.keys(updates).length) tx.update(userRef, updates);
     recordAccountRepair(db, tx, uid, 'desktopAccountSnapshot', [...economy.changes, ...levels.changes], nowMs);
-    return buildDesktopAccountReply({ ...profile, ...updates }, uid, version, inv.units);
+    return buildDesktopAccountReply({ ...profile, ...updates }, uid, version, inv.units, Date.now(), zoneScenes);
   });
 });

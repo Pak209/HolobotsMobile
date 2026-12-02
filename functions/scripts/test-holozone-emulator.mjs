@@ -12,6 +12,9 @@ const { holoZoneHost } = require('../lib/holozone/holoZoneHost.js');
 const Z = require('../lib/lib/holoZoneRuns.js');
 const POP = require('../lib/lib/holoZonePopulation.js');
 const P = require('../lib/lib/progression.js');
+const SF = require('../lib/story/storyFlags.js');
+/** Run fn with the HoloZones open-for-all switch (STORY_HOLOZONES, Pak 2026-11-28) set to `open`, restored after. */
+const withHoloZones = async (open, fn) => { const was = SF.STORY_HOLOZONES.openForAll; SF.STORY_HOLOZONES.openForAll = open; try { return await fn(); } finally { SF.STORY_HOLOZONES.openForAll = was; } };
 const T0 = Date.UTC(2026, 9, 6, 18, 0, 0);
 let serial = 0;
 const bots = () => [
@@ -143,7 +146,7 @@ test('holozone-run-2: issue / status carry the population by zone and tier; v1 r
   assert.deepEqual(await runsDoc(uid), before);
 });
 
-test('HoloZones arc gate (critic review 2026-10-17 #1): issue refuses zone_locked (failed-precondition) for v1 and v2 with nothing written; an open run still settles; malformed flags are unavailable', async () => {
+test('HoloZones arc gate (critic review 2026-10-17 #1), switch closed: issue refuses zone_locked (failed-precondition) for v1 and v2 with nothing written; an open run still settles; malformed flags are unavailable', () => withHoloZones(false, async () => {
   const locked = { arenaGatheringSeen: false, tournamentsWon: 0, arenaArcBuilt: false, holoZonesArcBuilt: false };
   for (const storyFlags of [undefined, locked]) {
     const uid = await setup(storyFlags ? { storyFlags } : {});
@@ -168,4 +171,26 @@ test('HoloZones arc gate (critic review 2026-10-17 #1): issue refuses zone_locke
   const bad = await setup({ storyFlags: { holoZonesArcBuilt: 'yes' } });
   await assert.rejects(() => holoZoneHost.run({ auth: { uid: bad }, data: { schemaVersion: 'holozone-run-1', operation: 'issue', zoneId: 'neonforest' } }),
     e => e.code === 'unavailable' && e.details.rejectionCode === 'unavailable');
-});
+}));
+
+test('HoloZones open for every pilot (STORY_HOLOZONES on, Pak 2026-11-28): a locked pilot issues neonforest / tide_hollow / sky_reach through the callable at their tiers with their populations; the account is never written; malformed flags stay unavailable', () => withHoloZones(true, async () => {
+  const locked = { arenaGatheringSeen: false, tournamentsWon: 0, arenaArcBuilt: false, holoZonesArcBuilt: false };
+  for (const [zoneId, tier] of [['neonforest', 0], ['tide_hollow', 1], ['sky_reach', 2]]) {
+    for (const storyFlags of [undefined, locked]) {
+      const uid = await setup(storyFlags ? { storyFlags } : {});
+      if (!storyFlags) await db.doc(`users/${uid}`).update({ storyFlags: require('firebase-admin/firestore').FieldValue.delete() });
+      const before = await user(uid);
+      const issued = await holoZoneHost.run({ auth: { uid }, data: { schemaVersion: 'holozone-run-2', operation: 'issue', zoneId } });
+      assert.equal(issued.zoneId, zoneId); assert.equal(issued.tier, tier);
+      assert.deepEqual(issued.population, POP.holoZonePopulation(zoneId, tier));
+      assert.deepEqual(await user(uid), before, `${zoneId}: issue writes nothing on users/{uid} (the stored flag stays as it was)`);
+      // The callable runs on the real clock, so this settle lands inside the 20 s window: it settles with the EXP withheld.
+      const settled = await holoZoneHost.run({ auth: { uid }, data: { schemaVersion: 'holozone-run-2', operation: 'settle', runId: issued.runId, kills: 2, bossDefeated: false, fielded: ['ace'] } });
+      assert.equal(settled.alreadyProcessed, false); assert.equal(settled.settlement.zoneId, zoneId); assert.equal(settled.settlement.tier, tier);
+      assert.deepEqual((await user(uid)).storyFlags, before.storyFlags, `${zoneId}: settle never writes the flag`);
+    }
+  }
+  const bad = await setup({ storyFlags: { holoZonesArcBuilt: 'yes' } });
+  await assert.rejects(() => holoZoneHost.run({ auth: { uid: bad }, data: { schemaVersion: 'holozone-run-2', operation: 'issue', zoneId: 'tide_hollow' } }),
+    e => e.code === 'unavailable' && e.details.rejectionCode === 'unavailable');
+}));
