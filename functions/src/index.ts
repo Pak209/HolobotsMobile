@@ -35,6 +35,8 @@ export { syncFitnessActivity } from "./fitness/syncFitnessActivity";
 export { syncWatchWorkoutRewards } from "./fitness/syncWatchWorkoutRewards";
 export { upgradeHolobotRank } from "./progression/upgradeHolobotRank";
 export { upgradeHolobotMove } from "./progression/upgradeHolobotMove";
+// Signature Specials (Pak 2026-11-14 / 2026-11-17): Move Lab SPECIAL slot purchase (750 SP) and the SPECIAL I toggle.
+export { unlockSyncMove, equipSyncMove } from "./progression/syncMoveCallables";
 export { upgradeSyncStat } from "./progression/upgradeSyncStat";
 export { useEnergyRefill } from "./economy/useEnergyRefill";
 export { refreshEnergy } from "./energy/refreshEnergy";

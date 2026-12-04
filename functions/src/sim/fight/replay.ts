@@ -2,7 +2,8 @@ import {
   FIGHT_LOG_MAX_BYTES, FIGHT_RECEIPT_SCHEMA, FIGHT_SIM_VERSION, FightFinalWire, FightReceiptWire, FightReplayIssueWire, FightReplayMismatchDetail,
   FightReplayRejectReason,
 } from '../../shared/fightReplayContract';
-import { FightCoreBrain } from './brain';
+import { cpuBrainFor } from './paceBrain';
+import { rules9IssueShape } from './rules9';
 import { EventKind, FIGHT_PROFILE_KEYS, FIGHT_SKILL_KEYS, FightInput, FightProfile, FightSkill } from './contracts';
 import { FightCore, townHp } from './core';
 import { FightInputLog, FightInputLogError, firstDivergentSample, inputLogToWire, logInputs, parseInputLog, recordEquals, sampleTick, toRecord } from './inputLog';
@@ -48,6 +49,8 @@ export function readIssue(issue: unknown): { issue: FightReplayIssueWire; rules:
     // the hash is that document's
     const { rules, chase, attrs, tempo } = rulesDocFromJson(i.rules);   // + duel-rules-6 (the issued tempo block)
     if (rulesHash(rules, chase, attrs, tempo) !== i.rulesHash) throw 0;
+    // duel-rules-9 (rules9.ts): the rulesId names rules-9 exactly when the document runs the pace block, which carries phase + jump
+    if (!rules9IssueShape(i.rulesId, tempo)) throw 0;
     if (!/^[0-9a-f]{64}$/.test(i.seed) || !i.cpu || i.cpu.side !== 1) throw 0;
     for (const k of FIGHT_PROFILE_KEYS) if (!(k in i.cpu.profile)) throw 0;
     for (const k of FIGHT_SKILL_KEYS) if (!(k in i.cpu.rank)) throw 0;
@@ -108,7 +111,7 @@ export function verifyFightReplay(storedIssue: unknown, rawLog: unknown, opts: V
   const profile = issue.cpu.profile as FightProfile, skill = issue.cpu.rank as FightSkill;
   let result: ReturnType<typeof runFight>;
   try {
-    result = runFight(rules, issue.seed, { inputs: logInputs(log, 0) }, { brain: new FightCoreBrain(), profile, skill }, {
+    result = runFight(rules, issue.seed, { inputs: logInputs(log, 0) }, { brain: cpuBrainFor(!!tempo?.pace), profile, skill }, {
       hashAt: t => samples.has(t) || t === last, maxTicks: log.tickCount, recordEvents: true, chase, attrs, tempo,
       onTick: (t: number, inputs: [FightInput, FightInput]) => {
         if (cpuDivergence < 0 && (t >= cpuTicks.length || !recordEquals(cpuTicks[t], toRecord(inputs[1])))) cpuDivergence = t;

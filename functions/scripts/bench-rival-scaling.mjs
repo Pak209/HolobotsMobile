@@ -10,6 +10,7 @@
 //
 // Usage (after npm run build):
 //   node scripts/bench-rival-scaling.mjs [--n 12] [--player new|mid|qa|all] [--mode before|after|both] [--styles balanced,...]
+//   node scripts/bench-rival-scaling.mjs --signature [--n 3]   (Signature Specials: never copied to a scaled CPU)
 //   before = today's issue (tier WOLF curve, no scaling); after = rivalScale on (HOLOCITY_RIVAL_SCALING).
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
@@ -42,9 +43,38 @@ export function townRival(rivalId, tier) {
   const t = rivalTierBattleStats(tier);
   return { holobotId: rivalId, level: t.level, maxHealth: t.maxHealth, currentHealth: t.maxHealth, attack: t.attack, defense: t.defense, speed: t.speed, intelligence: t.intelligence };
 }
-export function benchIssue({ player, rivalId, tier, seed, scaled }) {
+export function benchIssue({ player, rivalId, tier, seed, scaled, paceRules }) {
   return buildFightReplayIssue({ battleId: 'rb_bench', seed, tier, mentor: false, player: [player], opponent: [townRival(rivalId, tier)],
-    chase: true, attrs: true, tempo: true, live: true, guardHold: true, staminaWind: true, ...(scaled ? { rivalScale: {} } : {}) });
+    chase: true, attrs: true, tempo: true, live: true, guardHold: true, staminaWind: true, ...(paceRules ? { paceRules: true } : {}), ...(scaled ? { rivalScale: {} } : {}) });
+}
+
+/**
+ * Signature Specials (Pak 2026-11-14: rival scaling must NOT copy them): for every player profile, rank and rival, the scaled issue
+ * built with the player's equipped Signature (the rival host's inputs: withSignatureMove + the duel-rules-9 ask) against the same
+ * issue without it. Counts CPU move-block entries (lib/rules9Issue.issuedSignatureBlocks over the issued fighters; once the rules-9
+ * sim issues, also the issued `sig` block's CPU entries), CPU fighters whose scaled numbers differ, and player entries.
+ */
+export function signatureCopyCheck({ n = 3 } = {}) {
+  const { withSignatureMove } = require('../lib/rival/fightReplayIssue.js');
+  const { signatureMoveForBot } = require('../lib/lib/signatureMoves.js');
+  const { issuedSignatureBlocks } = require('../lib/lib/rules9Issue.js');
+  let fights = 0, cpuBlocks = 0, cpuStatDiffs = 0, playerBlocks = 0;
+  for (const pk of Object.keys(PLAYERS)) for (const rank of Object.keys(RANK_TIER)) for (const rivalId of RIVALS) for (let i = 0; i < n; i++) {
+    const base = playerCombatantFor(PLAYERS[pk]), sig = signatureMoveForBot(base.holobotId);
+    const seed = createHash('sha256').update(`sig:${pk}:${rank}:${rivalId}:${i}`).digest('hex');
+    const withSig = withSignatureMove(base, sig), opponent = [townRival(rivalId, RANK_TIER[rank])];
+    const a = benchIssue({ player: withSig, rivalId, tier: RANK_TIER[rank], seed, scaled: true, paceRules: true });
+    const b = benchIssue({ player: base, rivalId, tier: RANK_TIER[rank], seed, scaled: true, paceRules: true });
+    const doc = F.rulesDocFromJson(a.rules), cpuIdx = doc.rules.fighters.map((f, k) => (f.side === 1 ? k : -1)).filter(k => k >= 0);
+    const blocks = issuedSignatureBlocks({ rules: doc.rules, fighters: doc.rules.fighters, player: [withSig], opponent }) ?? [];
+    const issuedSig = doc.tempo && doc.tempo.sig ? doc.tempo.sig.moves : [];
+    for (const k of cpuIdx) { if (blocks[k]) cpuBlocks++; if (issuedSig[k]) cpuBlocks++; }
+    if (blocks[0]) playerBlocks++;
+    const fb = F.rulesDocFromJson(b.rules).rules.fighters;
+    for (const k of cpuIdx) if (JSON.stringify(doc.rules.fighters[k]) !== JSON.stringify(fb[k])) cpuStatDiffs++;
+    fights++;
+  }
+  return { fights, cpuBlocks, cpuStatDiffs, playerBlocks };
 }
 
 const REACT = 8;
@@ -105,7 +135,10 @@ const med = xs => { const s = [...xs].sort((x, y) => x - y); return s[Math.floor
 const pct = (rs, f) => `${Math.round(100 * rs.filter(f).length / rs.length)}%`.padStart(4);
 const mean = (xs) => (xs.reduce((x, y) => x + y, 0) / Math.max(1, xs.length));
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === `file://${process.argv[1]}` && argv.includes('--signature')) {
+  const r = signatureCopyCheck({ n: N });
+  console.log(`## Signature copy check (rival scaling on, duel-rules-9 ask): ${r.fights} issues, CPU move entries ${r.cpuBlocks}, CPU fighters changed by the player's Signature ${r.cpuStatDiffs}, player entries ${r.playerBlocks}`);
+} else if (import.meta.url === `file://${process.argv[1]}`) {
   for (const pk of players) {
     const p = PLAYERS[pk], player = playerCombatantFor(p);
     console.log(`\n## ${pk}: ${p.botId.toUpperCase()} LV${p.level} ${JSON.stringify(p.boosts)} · town rival at the rank's tier · duel-rules-8 · ${N} fights per cell`);

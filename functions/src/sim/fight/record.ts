@@ -1,5 +1,5 @@
 import { FightReplayIssueWire } from '../../shared/fightReplayContract';
-import { FightCoreBrain } from './brain';
+import { cpuBrainFor } from './paceBrain';
 import { FightProfile, FightSkill } from './contracts';
 import { DuelInputs2Wire, FightTickRecord, inputLogToWire, toRecord } from './inputLog';
 import { rulesDocFromJson } from './rules';
@@ -14,7 +14,7 @@ import { FightInputs, runFight } from './runner';
 export function recordFightLog(issue: FightReplayIssueWire, playerInputs: FightInputs, hashEvery = 30): { wire: DuelInputs2Wire; endTick: number; winner: number } {
   const { rules, chase, attrs, tempo } = rulesDocFromJson(issue.rules);   // duel-rules-3, -4 (the issued chase block) or -5 (+ the attrs block)
   const rec: [FightTickRecord[], FightTickRecord[]] = [[], []];
-  const res = runFight(rules, issue.seed, { inputs: playerInputs }, { brain: new FightCoreBrain(), profile: issue.cpu.profile as FightProfile, skill: issue.cpu.rank as FightSkill }, {
+  const res = runFight(rules, issue.seed, { inputs: playerInputs }, { brain: cpuBrainFor(!!tempo?.pace), profile: issue.cpu.profile as FightProfile, skill: issue.cpu.rank as FightSkill }, {
     hashAt: t => (t + 1) % hashEvery === 0, recordEvents: false, chase, attrs, tempo,
     onTick: (_t, inputs) => { rec[0].push(toRecord(inputs[0])); rec[1].push(toRecord(inputs[1])); },
   });

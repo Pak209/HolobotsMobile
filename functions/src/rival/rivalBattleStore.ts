@@ -16,7 +16,7 @@ import { applyOnboardingMentor, isOnboardingMentorBattle } from './onboardingMen
 import { randomBytes, randomInt } from 'node:crypto';
 import { FIGHT_ATTRS_FLAG, FIGHT_CHASE_FLAG, FIGHT_INPUTS_CAPABILITY_FIELD, FIGHT_INPUTS_SCHEMA, FIGHT_LOG_FIELD, FIGHT_RECEIPT_FIELD, FIGHT_REPLAY_FLAG, FightReceiptWire, FightReplayIssueWire } from '../shared/fightReplayContract';
 import { FightReplayError, FightReplayVerdict, verifyFightReplay } from '../sim/fight/replay';
-import { buildFightReplayIssue, inputLogCombatant } from './fightReplayIssue';
+import { buildFightReplayIssue, inputLogCombatant, withSignatureMove } from './fightReplayIssue';
 import { liveMoveRanksFor } from '../lib/liveMoveRanks';
 import { FIGHT_LOG_OMITTED_FIELD, ReplayValidation, replayDryRunLine, validateReplay } from '../sim/fight/validateReplay';
 import { FieldValue, Firestore, Timestamp, Transaction } from 'firebase-admin/firestore';
@@ -24,7 +24,8 @@ import { readTravelSquad } from '../acquisition/captureOwnership';
 import { applyPartBoosts, equippedPartBoosts, ledgerHealthAfterFight } from '../lib/partStats';
 import { closeRivalBattleNoPay, RIVAL_SCHEMA_V3, RivalLiveSettle } from '../lib/rivalLadder';
 import { FIRST_WIN_COLLECTION, firstWinAvailable, firstWinRecord, livePerformanceFromReceipt } from '../lib/liveWinRewards';
-import { RULES_SCHEMA_6, RULES_SCHEMA_7, RULES_SCHEMA_8 } from '../sim/fight/rules';
+import { isLiveFightRulesAsk, rulesAskFlags } from '../lib/rules9Issue';
+import { equippedSignatureFor, type SignatureMoveRow } from '../lib/signatureMoves';
 import { LEFT_BEFORE_FIGHT_CLOSED_BY, leftBeforeFightInWindow, readLeftBeforeFight } from '../lib/leftBeforeFight';
 import { FightPlausibility } from '../sim/fight/plausibility';
 import { rivalScalingEnabled } from '../lib/rivalScaling';
@@ -36,6 +37,9 @@ export type RivalIssueBinding = {
   /** Replay groundwork (item 8, HOLOCITY_PVP_REPLAY): 'dry_run' or 'gate' issues input-log to a duelInputs-capable client even
    * with the global replay flag off; only 'dry_run' marks the battle so its settle logs instead of refusing. */
   replay?: PvpReplayMode;
+  /** Signature Specials: after bind, the ghost owner's equipped Signature per opponent holobotId (a real player's PvP ghost carries
+   * its owner's move block on a duel-rules-9 issue). Absent / empty = no ghost moves (a seeded opponent). */
+  ghostSignatures?: () => Readonly<Record<string, SignatureMoveRow>>;
 };
 export type PvpReplayMode = 'dry_run' | 'gate';
 /** HOLOCITY_PVP_REPLAY: unset = pvp follows the rival flags exactly; 'dry_run' / 'gate' as above. */
@@ -159,9 +163,10 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
   const rulesAsked = (raw as Record<string, unknown> | null)?.[FIGHT_RULES_CAPABILITY_FIELD];
   // guard-hold-1: 'duel-rules-7' = the duel-rules-6 ask + the guard block (a rules-7 client runs the rules-6 core too)
   // stamina-wind-1: 'duel-rules-8' = the duel-rules-7 ask + the stamina block
-  if (rulesAsked !== undefined && rulesAsked !== RULES_SCHEMA_6 && rulesAsked !== RULES_SCHEMA_7 && rulesAsked !== RULES_SCHEMA_8) throw new RivalError('invalid_request');
-  const rules8Asked = rulesAsked === RULES_SCHEMA_8, rules7Asked = rules8Asked || rulesAsked === RULES_SCHEMA_7;
-  const rules6Asked = rules7Asked || rulesAsked === RULES_SCHEMA_6;
+  // duel-rules-9 (lib/rules9Issue): 'duel-rules-9' = the duel-rules-8 ask + the pace and move blocks (issued as rules-8 until the
+  // rules-9 sim is copied: the fallback)
+  if (rulesAsked !== undefined && !isLiveFightRulesAsk(rulesAsked)) throw new RivalError('invalid_request');
+  const { rules9: rules9Asked, rules8: rules8Asked, rules7: rules7Asked, rules6: rules6Asked } = rulesAskFlags(rulesAsked);
   const allowLegacySettlement = options.allowLegacySettlement ?? process.env.HOLOCITY_RIVAL_ALLOW_LEGACY_DIDWIN !== '0';
   const request = raw as Record<string, unknown>;
   // Read the routing envelope before loading the pinned mode. Resolver mode ignores
@@ -240,9 +245,14 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       // pinned player combatant; the ledger stays on the Holobot's own scale and the settle writes HP back as a fraction of max)
       // a duel-rules-6 issue happens only on the ask AND with both rules-5 flags (buildFightReplayIssue's own rule)
       const issueTempo = rules6Asked && fightChase && fightAttrs;
+      const ghostMap = options.pvp && r.battle.source === PVP_ASYNC_SOURCE ? options.pvp.ghostSignatures?.() : undefined;
+      const pvpGhostMoves = ghostMap && Object.keys(ghostMap).length > 0 ? ghostMap : undefined;
       const fightIssue = inputLogIssue ? buildFightReplayIssue({battleId, seed:fightSeed, tier:r.battle.tier, mentor,
-        player:r.reply.playerCombatants.map(c => inputLogCombatant(c, equippedPartBoosts(profile, c.holobotId), issueTempo, liveMoveRanksFor(profile, c.holobotId))),
-        opponent:r.reply.encounter.opponentSquad, chase:fightChase, attrs:fightAttrs, tempo:issueTempo, live:true, guardHold:rules7Asked, staminaWind:rules8Asked,
+        player:r.reply.playerCombatants.map(c => inputLogCombatant(c, equippedPartBoosts(profile, c.holobotId), issueTempo, liveMoveRanksFor(profile, c.holobotId), equippedSignatureFor(profile, c.holobotId))),
+        // Signature Specials: a CPU opponent never carries a move; a real player's PvP ghost carries its owner's (pvp bind)
+        opponent:pvpGhostMoves ? r.reply.encounter.opponentSquad.map(c => withSignatureMove(c, pvpGhostMoves[c.holobotId])) : r.reply.encounter.opponentSquad,
+        ...(pvpGhostMoves ? { ghostSignatures: true } : {}),
+        chase:fightChase, attrs:fightAttrs, tempo:issueTempo, live:true, guardHold:rules7Asked, staminaWind:rules8Asked, paceRules:rules9Asked,
         // rival-scaling-1: CPU rivals scale to the player (flag); a PvP challenger is a real player's Holobot and is never scaled
         ...(rivalScalingEnabled() && !options.pvp && r.battle.source !== PVP_ASYNC_SOURCE ? { rivalScale: {} } : {}),
         ...(starts ? { playerStartSync: Object.fromEntries(starts.map(row => [row.holobotId, row.startSync])),

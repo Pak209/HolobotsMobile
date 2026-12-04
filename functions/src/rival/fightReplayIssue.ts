@@ -8,11 +8,14 @@ import { boostStat, isIdentityModifiers, LiveMoveMinGain, liveMoveMinGain, LiveM
 import {
   beastArchetype, defaultAttrRules, defaultChaseRules, defaultRulesValues, defaultTempoRules, FIGHT_KIT_IDS, FightFighterDef, FightRules, FightRulesValues, isBeastId, KIT_IDS,
   kitFighter, RULES_SCHEMA, RULES_SCHEMA_4,
-  RULES_SCHEMA_5, RULES_SCHEMA_6, RULES_SCHEMA_7, RULES_SCHEMA_8, defaultGuardRules, defaultStaminaRules, FightGuardRules, rulesDocToJson6, rulesHash, validateRules,
+  RULES_SCHEMA_5, RULES_SCHEMA_6, RULES_SCHEMA_7, RULES_SCHEMA_8, defaultPaceRules, defaultPhaseRules, defaultJumpRules, validateSigRules, type FightTempoRules, defaultGuardRules, defaultStaminaRules, FightGuardRules, rulesDocToJson6, rulesHash, validateRules,
 } from '../sim/fight/rules';
+import { RULES_SCHEMA_9 } from '../sim/fight/rules9';
 import { brainProfile, issuedProfile, issuedSkill, PROFILE_ROSTER_IDS, PROFILES_VERSION, RANKS } from '../sim/fight/profiles';
 import type { FightProfile } from '../sim/fight/contracts';
 import { playerTraining, rivalScalePreset, scaledRivalStats, type FightStatLine } from '../lib/rivalScaling';
+import type { SignatureMoveRow } from '../lib/signatureMoves';
+import { issuedSignatureBlocks, RULES_9_SIM_READY, rules9HpScaleLights } from '../lib/rules9Issue';
 
 /**
  * fight-host-1 issue side of rival-battle mode `input-log` (fight-flow brief C0, lane H1): turn the battle the ladder just
@@ -57,12 +60,21 @@ export const TEMPO_RULE_OVERRIDES: Readonly<Partial<FightRulesValues>> = Object.
  * SPECIAL is added to the combatant's intelligence, which the issue pins as the fighter's `special` (SYNC gain, special damage);
  * every other rules version leaves intelligence untouched, so its bytes are unchanged.
  */
-export function inputLogCombatant<T extends Combatant>(c: T, b: PartBoosts, tempo: boolean, moves?: LiveMoveRanks): T {
+export function inputLogCombatant<T extends Combatant>(c: T, b: PartBoosts, tempo: boolean, moves?: LiveMoveRanks, signature?: SignatureMoveRow | null): T {
   const out = applyPartBoosts(c, b);
   const withParts = tempo && b.special > 0 ? { ...out, intelligence: (c.intelligence ?? 0) + b.special } : out;
   // live-move-ranks-1: the Holobot's Move Lab live-move ranks (lib/liveMoveRanks), capped there; rank 0 everywhere attaches nothing,
   // so the issue is byte-identical. buildFightReplayIssue applies them to the PLAYER fighter's final pinned numbers.
-  return withLiveMoveRanks(withParts, moves);
+  return withSignatureMove(withLiveMoveRanks(withParts, moves), signature);
+}
+
+/**
+ * Signature Specials (lib/signatureMoves): attach a player Holobot's equipped Signature (read by the host from the stored profile,
+ * equippedSignatureFor) for buildFightReplayIssue. Only a duel-rules-9 issue reads it (the per-fighter move block); every other
+ * rules version ignores it, so their bytes are unchanged. Null / undefined returns the combatant unchanged.
+ */
+export function withSignatureMove<T extends object>(c: T, signature?: SignatureMoveRow | null): T {
+  return signature ? { ...c, signatureMove: signature } : c;
 }
 
 /**
@@ -107,7 +119,9 @@ type Combatant = Parameters<typeof duelFighterFromCombatant>[0] & { intelligence
   /** live-move-ranks-1: set only by inputLogCombatant (non-zero ranks); read only for side 0 (the player). */
   liveMoveMods?: LiveMoveModifiers;
   /** live-move-ranks-1: each field's minimum gain (+1 per slot with any rank feeding it), set with liveMoveMods. */
-  liveMoveMinGain?: LiveMoveMinGain };
+  liveMoveMinGain?: LiveMoveMinGain;
+  /** Signature Specials: the equipped Signature (withSignatureMove; side 0 always, side 1 only for a PvP ghost). Rules-9 only. */
+  signatureMove?: SignatureMoveRow | null };
 
 export function buildFightReplayIssue(input: {
   battleId: string; seed: string; tier: number; mentor: boolean;
@@ -128,6 +142,13 @@ export function buildFightReplayIssue(input: {
    * the player, shaped by the issued rank; `exclude` = training the opponent's own host already folded in (the court beast's parts).
    * Absent = today's issue, byte for byte. Never for PvP (real players' Holobots). */
   rivalScale?: { exclude?: Partial<FightStatLine> };
+  /** duel-rules-9 (lib/rules9Issue): the client asked duel-rules-9 (the host also passes guardHold + staminaWind): an issue that
+   * carries the stamina block adds the pace, phase and jump blocks (always all three) and the per-fighter move block (sig), and scales
+   * hpScaleLights by the rank's pace per mille. Without the stamina block the ask changes nothing (the 9 -> 8 -> 7 -> 6 fallback). */
+  paceRules?: boolean;
+  /** Signature Specials: side 1 is a PvP ghost of a real player (pvp-daily `kind: 'player'`), so its fighters carry their owner's
+   * equipped Signature (opponent combatants' signatureMove). Absent = every CPU fighter's move entry is null. */
+  ghostSignatures?: boolean;
   encounter?: {kind:'expedition';runId:string;sectorId:string;ambush:'none'};
   readinessStart?: readonly {holobotId: string; readiness: number; cap: number; startSync: number}[];
 }): FightReplayIssueWire | null {
@@ -203,18 +224,32 @@ export function buildFightReplayIssue(input: {
     }
     if (input.hpScaleLights === undefined) rules.hpScaleLights = rivalScalePreset(rank).lights;
   }
+  const issueGuard = issueTempo && input.live === true && input.guardHold === true;
+  const issueStamina = issueGuard && input.staminaWind === true;
+  // duel-rules-9 (lib/rules9Issue): only on the ask, on top of a rules-8 issue (stamina block), and only while the server sim runs
+  // rules-9 (RULES_9_SIM_READY). The rules-9 fight length (Lite practice PRACTICE_PACE_LIGHTS_PM) scales the final hpScaleLights.
+  const issuePace = issueStamina && input.paceRules === true && RULES_9_SIM_READY;
+  if (issuePace) rules.hpScaleLights = rules9HpScaleLights(rules.hpScaleLights, input.mentor ? 'Rookie' : fightRankForTier(input.tier));
   try { validateRules(rules); } catch { return null; }
   if (!rules.fighters.some(f => f.side === 0 && f.hp > 0)) return null;
   const chase = input.chase ? defaultChaseRules() : null;
   const attrs = issueAttrs ? { ...defaultAttrRules(), ...(input.live === true ? { specialOpenPm: LIVE_SPECIAL_OPEN_PM } : {}) } : null;
-  const issueGuard = issueTempo && input.live === true && input.guardHold === true;
-  const issueStamina = issueGuard && input.staminaWind === true;
-  const tempo = issueTempo ? { ...defaultTempoRules(), ...(issueGuard ? { guard: liveGuardRules() } : {}), ...(issueStamina ? { stamina: defaultStaminaRules() } : {}) } : null;
+  // duel-rules-9 blocks: pace, phase and jump are ALWAYS issued together (server rule: a rules-9 issue never omits one; the copied
+  // sim keeps them optional on the document); sig = the per-fighter move block (side 0 = the player's stored equipped Signature;
+  // side 1 = null for every CPU, the owner's block for a PvP ghost), only when some fighter has one.
+  let rules9: Pick<FightTempoRules, 'pace' | 'phase' | 'jump' | 'sig'> | null = null;
+  if (issuePace) {
+    const moves = issuedSignatureBlocks({ rules, fighters: rules.fighters, player, opponent, ghostOwners: input.ghostSignatures === true });
+    const sig = moves ? { moves } : null;
+    if (sig) { try { validateSigRules(sig, rules.fighters.length); } catch { return null; } }
+    rules9 = { pace: defaultPaceRules(), phase: defaultPhaseRules(), jump: defaultJumpRules(), ...(sig ? { sig } : {}) };
+  }
+  const tempo: FightTempoRules | null = issueTempo ? { ...defaultTempoRules(), ...(issueGuard ? { guard: liveGuardRules() } : {}), ...(issueStamina ? { stamina: defaultStaminaRules() } : {}), ...(rules9 ?? {}) } : null;
   const hash = rulesHash(rules, chase, attrs, tempo);
   const lead = opponent[0].holobotId;
   return {
     mode: FIGHT_REPLAY_MODE, schemaVersion: FIGHT_RECEIPT_SCHEMA, inputsSchema: FIGHT_INPUTS_SCHEMA, simVersion: FIGHT_SIM_VERSION,
-    rulesId: `${tempo?.stamina ? RULES_SCHEMA_8 : tempo?.guard ? RULES_SCHEMA_7 : tempo ? RULES_SCHEMA_6 : attrs ? RULES_SCHEMA_5 : chase ? RULES_SCHEMA_4 : RULES_SCHEMA}:${input.battleId}`, rulesHash: hash,
+    rulesId: `${tempo?.pace ? RULES_SCHEMA_9 : tempo?.stamina ? RULES_SCHEMA_8 : tempo?.guard ? RULES_SCHEMA_7 : tempo ? RULES_SCHEMA_6 : attrs ? RULES_SCHEMA_5 : chase ? RULES_SCHEMA_4 : RULES_SCHEMA}:${input.battleId}`, rulesHash: hash,
     rules: rulesDocToJson6(rules, chase, attrs, tempo) as unknown as FightReplayIssueWire['rules'],
     seed: input.seed, playerSide: 0,
     player: { roster: player.map(c => ({ fighterId: c.holobotId, holobotId: c.holobotId })) },

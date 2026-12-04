@@ -36,7 +36,8 @@ import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import { db } from '../admin';
 import { FIGHT_ATTRS_FLAG, FIGHT_CHASE_FLAG, FIGHT_INPUTS_CAPABILITY_FIELD, FIGHT_INPUTS_SCHEMA, FIGHT_LOG_FIELD, FIGHT_RECEIPT_FIELD, FIGHT_REPLAY_FLAG, FIGHT_REPLAY_MODE, FightReceiptWire, FightReplayIssueWire } from '../shared/fightReplayContract';
 import { FightReplayError, FightReplayVerdict, verifyFightReplay } from '../sim/fight/replay';
-import { RULES_SCHEMA_6, RULES_SCHEMA_7, RULES_SCHEMA_8 } from '../sim/fight/rules';
+import { isLiveFightRulesAsk, rulesAskForLevel, rulesAskLevel } from '../lib/rules9Issue';
+import { equippedSignatureFor } from '../lib/signatureMoves';
 import { buildFightReplayIssue, inputLogCombatant } from '../rival/fightReplayIssue';
 import { FIGHT_PLAUSIBILITY_COLLECTION, FIGHT_RULES_CAPABILITY_FIELD } from '../rival/rivalBattleStore';
 import { buildPlayerCombatants, playerCombatant, RIVAL_MIN_WIN_MS, RIVAL_WINS_FIELD, tierForWins } from '../lib/rivalLadder';
@@ -82,7 +83,7 @@ const REQUEST_ID = /^[A-Za-z0-9_-]{8,80}$/;
 
 export type WildDuelCommand =
   | { operation: 'quote'; spotId: string }
-  | { operation: 'issue'; requestId: string; spotId: string; tier: BuddyTierKey; holobotId: string; rules: 6 | 7 | 8 | null }
+  | { operation: 'issue'; requestId: string; spotId: string; tier: BuddyTierKey; holobotId: string; rules: 6 | 7 | 8 | 9 | null }
   | { operation: 'settle'; battleId: string; inputLog: unknown }
   | { operation: 'forfeit'; battleId: string; leftBeforeFight: boolean };
 
@@ -106,9 +107,9 @@ export function validateWildDuelCommand(raw: unknown): WildDuelCommand {
       || !TIERS.includes(raw.tier) || typeof raw.holobotId !== 'string' || !/^[a-z][a-z0-9_]{0,39}$/.test(raw.holobotId)
       // A wild duel is live only: the client declares the input-log capability.
       || raw[FIGHT_INPUTS_CAPABILITY_FIELD] !== FIGHT_INPUTS_SCHEMA
-      || (rulesAsk !== undefined && rulesAsk !== RULES_SCHEMA_6 && rulesAsk !== RULES_SCHEMA_7 && rulesAsk !== RULES_SCHEMA_8)) return fail('invalid_request');
+      || (rulesAsk !== undefined && !isLiveFightRulesAsk(rulesAsk))) return fail('invalid_request');
     return { operation: 'issue', requestId: raw.requestId, spotId: raw.spotId, tier: raw.tier, holobotId: raw.holobotId,
-      rules: rulesAsk === RULES_SCHEMA_8 ? 8 : rulesAsk === RULES_SCHEMA_7 ? 7 : rulesAsk === RULES_SCHEMA_6 ? 6 : null };
+      rules: rulesAskLevel(rulesAsk) };
   }
   if (typeof raw.battleId !== 'string' || !BATTLE_ID.test(raw.battleId)) return fail('invalid_request');
   if (op === 'settle') {
@@ -283,15 +284,16 @@ async function issue(store: Firestore, uid: string, c: Extract<WildDuelCommand, 
     const vitals = issueVitals(profile, [player], nowMs);
     const issuedRow = vitals[c.holobotId];
     if (!(Math.floor(issuedRow.currentHealth) > 0)) return fail('holobot_ko');
-    const rules8 = c.rules === 8, rules7 = rules8 || c.rules === 7, rules6 = rules7 || c.rules === 6;
+    const { rules9, rules8, rules7, rules6 } = rulesAskForLevel(c.rules);
     const tempo = rules6 && fightChase && fightAttrs;
     const level = wildDuelLevel(player.level);
     // Ruling 2: a verified win pays the town rival's win EXP at the player's rival tier now (pinned here).
     const expTier = tierForWins(typeof profile[RIVAL_WINS_FIELD] === 'number' && Number.isSafeInteger(profile[RIVAL_WINS_FIELD]) && profile[RIVAL_WINS_FIELD] > 0 ? profile[RIVAL_WINS_FIELD] : 0);
     const wild = playerCombatant(spot.holobotId, { name: spot.holobotId.toUpperCase(), level });
     const duel = buildFightReplayIssue({ battleId, seed: fightSeed, tier: WILD_DUEL_RANK_TIER, mentor: false,
-      player: [inputLogCombatant({ ...player, currentHealth: player.maxHealth }, equippedPartBoosts(profile, c.holobotId), tempo, liveMoveRanksFor(profile, c.holobotId))],
-      opponent: [{ ...wild, statSource: 'progression' as const }], chase: fightChase, attrs: fightAttrs, tempo, live: true, guardHold: rules7, staminaWind: rules8, ...(rivalScalingEnabled() ? { rivalScale: {} } : {}) });
+      player: [inputLogCombatant({ ...player, currentHealth: player.maxHealth }, equippedPartBoosts(profile, c.holobotId), tempo, liveMoveRanksFor(profile, c.holobotId), equippedSignatureFor(profile, c.holobotId))],
+      // the wild Holobot is a CPU: never a Signature move
+      opponent: [{ ...wild, statSource: 'progression' as const }], chase: fightChase, attrs: fightAttrs, tempo, live: true, guardHold: rules7, staminaWind: rules8, paceRules: rules9, ...(rivalScalingEnabled() ? { rivalScale: {} } : {}) });
     if (!duel) return fail('live_unavailable', undefined, { reason: 'lineup_unsupported' });
     // Every read is above; writes follow. An open duel is superseded. Ruling 6 (producer 2026-11-12): one replaced within the
     // leave-before-FIGHT window of its issue never started (the phone lost the issue reply and challenged again), so its Unit comes

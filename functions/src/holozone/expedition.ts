@@ -7,11 +7,12 @@ import { healingDelta, healingStock, healingItem } from '../lib/repairItems';
 import { readTravelSquad } from '../acquisition/captureOwnership';
 import { readStoryFlags } from '../story/storyFlags';
 import { FightReceiptWire, FightReplayIssueWire, FIGHT_INPUTS_SCHEMA } from '../shared/fightReplayContract';
-import { buildFightReplayIssue, withLiveMoveRanks } from '../rival/fightReplayIssue';
+import { buildFightReplayIssue, withLiveMoveRanks, withSignatureMove } from '../rival/fightReplayIssue';
 import { liveMoveRanksFor } from '../lib/liveMoveRanks';
 import { manualReadinessStart, cpuStartSync } from '../lib/readinessFight';
 import { fightLearningAfterSettle } from '../lib/readinessFight';
-import { RULES_SCHEMA_6, RULES_SCHEMA_7, RULES_SCHEMA_8 } from '../sim/fight/rules';
+import { isLiveFightRulesAsk, rulesAskFlags } from '../lib/rules9Issue';
+import { equippedSignatureFor } from '../lib/signatureMoves';
 import { rivalScalingEnabled } from '../lib/rivalScaling';
 import { ledgerHealthAfterFight } from '../lib/partStats';
 import { commitVitals } from '../lib/autoHeal';
@@ -139,8 +140,9 @@ export function validateExpeditionCommand(raw:unknown,options:{signatures?:boole
   if(['engage','fight_settle','flee','resume'].includes(op)&&raw.schemaVersion!==ZONE_RUN_SCHEMA_V6)return fail('invalid_request');
   if(op==='engage'&&raw.duelInputs!==FIGHT_INPUTS_SCHEMA)return fail('client_update_required');
   // expedition-rules-8 (2026-11-12): engage's optional `fightRules` ask, exactly the rival / Arena rule: only duel-rules-6/-7/-8
+  // (and duel-rules-9, lib/rules9Issue)
   // are known; any other value is refused here, before the store reads or writes anything. Absent = today's issue, byte for byte.
-  if(op==='engage'&&raw.fightRules!==undefined&&raw.fightRules!==RULES_SCHEMA_6&&raw.fightRules!==RULES_SCHEMA_7&&raw.fightRules!==RULES_SCHEMA_8)return fail('invalid_request');
+  if(op==='engage'&&raw.fightRules!==undefined&&!isLiveFightRulesAsk(raw.fightRules))return fail('invalid_request');
   if(op==='issue'&&raw.schemaVersion===ZONE_RUN_SCHEMA_V6&&raw.duelInputs!==FIGHT_INPUTS_SCHEMA)return fail('client_update_required');
   // duelInputs is a zone-run-6 capability; older issue requests keep main's exact key set.
   if(op==='issue'&&raw.schemaVersion!==ZONE_RUN_SCHEMA_V6&&raw.duelInputs!==undefined)return fail('invalid_request');
@@ -422,14 +424,15 @@ export function advanceRealtimeExpedition(profile:Record<string,unknown>,origina
     // whose TEMPO_RULE_OVERRIDES hpScaleLights 17 then applies), guardHold for -7/-8 and staminaWind for -8. Without the flags the
     // issue falls back as on those hosts (the client reads the issued rulesId). No ask (Unity, older phones) = the exact issue as
     // before: no live, no tempo, hpScaleLights 19 pinned.
-    const rules8=c.fightRules===RULES_SCHEMA_8,rules7=rules8||c.fightRules===RULES_SCHEMA_7,rules6=rules7||c.fightRules===RULES_SCHEMA_6;
+    // duel-rules-9 = the rules-8 ask + the pace and move blocks; each squad bot carries its owner's equipped Signature, the beast never
+    const {rules9,rules8,rules7,rules6}=rulesAskFlags(c.fightRules);
     const chase=process.env.HOLOCITY_FIGHT_CHASE==='1',attrs=process.env.HOLOCITY_FIGHT_ATTRS==='1';
     const issue=buildFightReplayIssue({battleId:fightId,seed:createHash('sha256').update(`${run.privateSeed}:realtime:${at.id}`).digest('hex'),
-      tier:Math.max(0,at.band-1),mentor:false,player:run.squad.map(b=>withLiveMoveRanks({...b,currentHealth:Math.floor(b.currentHealth??b.maxHealth)},liveMoveRanksFor(profile,b.holobotId))),
+      tier:Math.max(0,at.band-1),mentor:false,player:run.squad.map(b=>withSignatureMove(withLiveMoveRanks({...b,currentHealth:Math.floor(b.currentHealth??b.maxHealth)},liveMoveRanksFor(profile,b.holobotId)),equippedSignatureFor(profile,b.holobotId))),
       opponent:[{...cpu,currentHealth:beast.currentHealth??beast.maxHealth}],
       chase,attrs,
       playerStartStaminaPm:Object.fromEntries(run.squad.map(b=>[b.holobotId,b.staminaPm??1000])),
-      ...(rules6?{tempo:chase&&attrs,live:true,guardHold:rules7,staminaWind:rules8}:{hpScaleLights:19}),
+      ...(rules6?{tempo:chase&&attrs,live:true,guardHold:rules7,staminaWind:rules8,paceRules:rules9}:{hpScaleLights:19}),
       ...(starts?{playerStartSync:Object.fromEntries(starts.map(s=>[s.holobotId,s.startSync])),cpuStartSync:cpuStartSync('champion'),readinessStart:starts}:{}),
       // rival-scaling-1 (owner 2026-11-13: expeditions too): the beast's WOLF body as a same-level Holobot trained like the squad lead,
       // shaped by the band's rank. The settle maps the squad's end HP by fraction (ledgerHealthAfterFight below), so a different pair

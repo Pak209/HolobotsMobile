@@ -40,6 +40,17 @@ export function hex(bytes: Uint8Array): string {
 
 const HEX64 = /^[0-9a-f]{64}(?![\s\S])/;
 
+/** Buffer.from(s, 'ascii') (Node keeps the low 8 bits of each UTF-16 unit). The Lite port's helper, so its rules / core bodies copy
+ * verbatim (duel-rules-9 sim copy, 2026-11-17). */
+export function asciiBytes(s: string): Uint8Array {
+  return Buffer.from(s, 'ascii');
+}
+
+/** Buffer.readUInt32LE(o) on any Uint8Array (the Lite port's helper). */
+export function readU32LE(b: Uint8Array, o: number): number {
+  return (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
+}
+
 /** 64 lowercase hex chars -> 32 bytes (FightHash.SeedBytes; anything else is invalid_seed). */
 export function seedBytes(seed: string): Buffer {
   if (typeof seed !== 'string' || !HEX64.test(seed)) throw new RangeError('invalid_seed');
