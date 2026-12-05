@@ -11,11 +11,14 @@ import {HttpsError,onCall} from "firebase-functions/v2/https";
 import {db} from "../admin";
 import {applyItemCommand,itemSnapshot,validateItemCommand,ItemError} from "../lib/desktopItems";
 import {onboardingAfterEvent} from "../lib/onboarding";
+import {sweepDuelRun} from "../duels/duelRunLease";
 export async function transactDesktopItems(firestore:Firestore,uid:string,raw:unknown,now=Date.now()){
  const c=validateItemCommand(raw);const draws=Array.from({length:100},()=>randomInt(0,0x100000000)/0x100000000);
  const userRef=firestore.doc(`users/${uid}`),stateRef=firestore.doc(`itemInventories/${uid}`);
  const receiptRef=c.operation==="read"?null:stateRef.collection("receipts").doc(c.requestId!);
  const identity=JSON.stringify(c);
+ // duel-run-lease-1: a healing-item use sweeps a lapsed run first (R2 only: a bench heal inside an unbound run is never superseded).
+ if(c.operation==="use"&&healingItem(c.itemId!))await sweepDuelRun(firestore,uid,now,{supersedeUnbound:false});
  return firestore.runTransaction(async tx=>{
   const user=await tx.get(userRef),state=await tx.get(stateRef),receipt=receiptRef?await tx.get(receiptRef):null;
   if(!user.exists)throw new ItemError("unavailable");

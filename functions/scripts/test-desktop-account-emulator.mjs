@@ -148,3 +148,38 @@ test('rules-5 flag on (#72.78): v3 battleStats / displayStats read the SPEED 4-6
   assert.deepEqual(r.holobots[1].battleStats, { attack: 70, defense: 50, maxHP: 200, speed: 40, intelligence: 40 });
   assert.deepEqual(r.holobots[1].displayStats, { attack: 7, defense: 5, hp: 200, special: 4, speed: 4 });
 }));
+
+// pilot-look-1 (owner ruling 2, 2026-12-02): the optional pilotLook field through the real callable on real Firestore.
+test('pilot-look-1 through the real callable: pilotLook:true carries the wardrobe view (never saved, then saved through wardrobeHost equip); no flag → no field; a malformed wardrobe doc → omitted, snapshot answers; acks and a non-boolean are invalid_request', async () => {
+  const W = require('../lib/lib/wardrobe.js');
+  const { transactWardrobe } = require('../lib/vendors/wardrobeStore.js');
+  const { readFileSync } = await import('node:fs');
+  const validateLook = new Ajv().compile(require('../../Schemas/pilot-look-1.json'));
+  const townText = readFileSync(new URL('../../Schemas/fixtures/pilot-look-1.town-default.json', import.meta.url), 'utf8').trim();
+  const uid = await setup();
+  const ask = (extra = {}) => desktopAccountSnapshot.run({ auth: { uid }, data: { schemaVersion: 'desktop-account-3', zoneScenes: ZONE_SCENES, ...extra } });
+  const fresh = await ask({ pilotLook: true });
+  assert.deepEqual(fresh.pilotLook, W.pilotLookView(undefined), 'no wardrobe doc: never saved');
+  assert.equal(fresh.pilotLook.saved.city, false); assert.equal(validateLook(fresh.pilotLook), true, JSON.stringify(validateLook.errors));
+  assert.equal((await db.doc(`wardrobes/${uid}`).get()).exists, false, 'the read creates nothing');
+  await transactWardrobe(db, uid, { schemaVersion: 'wardrobe-3', operation: 'equip', loadout: 'city', requestId: 'pl-town-1', recipe: JSON.parse(townText) });
+  const saved = await ask({ pilotLook: true });
+  assert.deepEqual(saved.pilotLook.saved, { city: true, field: false });
+  assert.equal(JSON.stringify(saved.pilotLook.loadouts.city), townText, 'the stored TownDefault reads back byte for byte');
+  assert.equal(validateLook(saved.pilotLook), true, JSON.stringify(validateLook.errors));
+  const snap = await ask({ operation: 'snapshot', pilotLook: true });
+  assert.deepEqual(snap.pilotLook, saved.pilotLook);
+  const plain = await ask();
+  assert.equal('pilotLook' in plain, false);
+  assert.deepEqual(Object.keys(saved), [...Object.keys(plain), 'pilotLook'], 'additive last key; nothing else moves');
+  assert.equal('pilotLook' in await ask({ pilotLook: false }), false);
+  const stored = (await db.doc(`wardrobes/${uid}`).get()).data();
+  await db.doc(`wardrobes/${uid}`).set({ schemaVersion: 'wardrobe-2' });
+  const broken = await ask({ pilotLook: true });
+  assert.equal('pilotLook' in broken, false, 'malformed doc: field omitted'); assert.equal(broken.uid, uid);
+  await db.doc(`wardrobes/${uid}`).set(stored);
+  for (const extra of [{ pilotLook: 1 }, { pilotLook: 'yes' }, { pilotLook: null }, { operation: 'snapshot', pilotLook: {} },
+    { operation: 'ackTournamentUnlock', tournamentId: 'starter', pilotLook: true }, { operation: 'ackOnboarding', onboarding: { skip: true }, pilotLook: true }])
+    await assert.rejects(() => ask(extra), e => e.code === 'invalid-argument' && e.details.rejectionCode === 'invalid_request', JSON.stringify(extra));
+  assert.deepEqual((await db.doc(`wardrobes/${uid}`).get()).data(), stored, 'the snapshot never writes the wardrobe');
+});

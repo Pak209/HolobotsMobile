@@ -117,4 +117,12 @@ test('c3: an account with no health rows opens a run at full vitals (rows seeded
  // Malformed existing rows still fail closed.
  const bad=await setup({holobotVitals:{ace:{currentHealth:-1,maxHealth:150}}});
  await assert.rejects(()=>duel(bad,{operation:'issue',fielded:['ace']}),e=>code(e)==='health_unavailable');
+ // heal-raw-rows-1: the RAW row is checked before auto-heal-1 reads an unstamped row as full, so a
+ // -1/150 or 151/150 row (stamped or not, fielded or benched) opens no run and writes nothing, as the rival host refuses it.
+ for(const row of [{currentHealth:-1,maxHealth:150},{currentHealth:151,maxHealth:150},{currentHealth:151,maxHealth:150,hpUpdatedAt:Date.now()}])for(const fielded of [['ace'],['shadow']]){
+  const u=await setup({holobotVitals:{ace:row}});const before=await get(u);
+  await assert.rejects(()=>duel(u,{operation:'issue',fielded}),e=>code(e)==='health_unavailable',JSON.stringify({row,fielded}));
+  assert.deepEqual(await get(u),before,'nothing written');assert.equal((await db.doc(`duelHealingRuns/${u}`).get()).exists,false,'no run');
+  await assert.rejects(()=>rival(u,{operation:'issue',healthSchema:'rival-health-1'}),e=>code(e)==='unavailable','the rival host refuses the same row');
+ }
 });

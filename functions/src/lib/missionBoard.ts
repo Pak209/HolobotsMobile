@@ -4,8 +4,8 @@
  * verification against facts the store reads from existing server-only records, and the reward ruling.
  * Contract: functions/src/missionBoard/README.md.
  *
- * - Four posting kinds: beast (defeat an Error Beast at a city spot), rival (beat a rival pilot), capture (link a wild
- *   Holobot), visit (go to a district landmark).
+ * - Four posting kinds: beast (defeat an Error Beast in a HoloZone, ruling 8 of 2026-12-02; it was the Guild Court spot),
+ *   rival (beat a rival pilot), capture (link a wild Holobot), visit (go to a district landmark).
  * - Three slots per pilot are always filled. A claimed slot shows its claimed posting until MISSION_BOARD_REFILL_MS
  *   after the claim, then the next status / claim draws a new posting into it.
  * - Rewards reuse the existing payouts: beast / rival pay BATTLE_WIN_HOLOS (100, a Guild Court win) plus the
@@ -60,10 +60,21 @@ export type PostingState = "open" | "complete" | "claimed";
 
 // ---- Target tables (real targets that exist today) ----
 
-/** Beast postings: city court zones (holoZoneRuns kind "beast"). Guild Court only for now. */
+/**
+ * Beast postings (ruling 8, owner 2026-12-02): defeat an Error Beast in a HoloZone, settled by holoZoneHost (holoZoneRuns kind
+ * "beast"). The order is fixed: generation indexes into it. District D07 (Portal Terminal), so a shipped client that does not know
+ * the zone ids falls back to that district's visit point, the city's zone-travel district. Titles / details approved by the owner
+ * (2026-12-02).
+ */
 export const BEAST_TARGETS: readonly { zoneId: string; districtId: string; title: string; detail: string }[] = [
-  { zoneId: "guild_court", districtId: cityDistrictAt(CITY_SITES.guildCourt.x, CITY_SITES.guildCourt.z), title: "Guild Court sweep", detail: "Defeat an Error Beast at the Guild Court." },
+  { zoneId: "tide_hollow", districtId: cityDistrictAt(CITY_SITES.portalTerminal.x, CITY_SITES.portalTerminal.z), title: "Tide Hollow sweep", detail: "Defeat an Error Beast in Tide Hollow." },
+  { zoneId: "sky_reach", districtId: cityDistrictAt(CITY_SITES.portalTerminal.x, CITY_SITES.portalTerminal.z), title: "Sky Reach sweep", detail: "Defeat an Error Beast in Sky Reach." },
 ];
+/**
+ * The pre-ruling-8 beast target. Never issued again. A stored court posting still reads, completes from a court win and pays
+ * (completion is generic over zoneId); an open one is moved to a HoloZone in place (retargetCourtPostings).
+ */
+export const LEGACY_COURT_TARGET = { zoneId: "guild_court", districtId: cityDistrictAt(CITY_SITES.guildCourt.x, CITY_SITES.guildCourt.z) } as const;
 /** Rival target matching any settled rival win. */
 export const RIVAL_ANY = "any";
 /** Rival target matching the town rival ladder (rivalLadder.ts pilotId rival_tier_{tier}; Kaz's row). */
@@ -102,6 +113,11 @@ export type BoardCandidates = {
   citizens: readonly { citizenId: string; pilotName: string }[];
   /** Capture spot ids a posting may name (the 11 repeatable spots; kurai_garden is no longer issued but stays a valid stored target). */
   captureTargets: readonly string[];
+  /**
+   * Ruling 8: the BEAST_TARGETS zone ids open to the pilot (the store passes every id while the HoloZones are open for the pilot,
+   * else []). Omitted = every BEAST_TARGETS id, so callers that predate the ruling keep their meaning. [] = no beast posting.
+   */
+  beastZones?: readonly string[];
 };
 
 // ---- Errors ----
@@ -157,9 +173,15 @@ function digest(uid: string, seed: string, serial: number): Buffer {
 }
 const titleCase = (id: string) => id.toUpperCase();
 
-/** Kinds that have at least one target right now. beast / rival / visit always do. */
+/** The beast targets the generator may draw for these candidates (BEAST_TARGETS order; all of them when beastZones is omitted). */
+export function beastTargetsFor(c: BoardCandidates): readonly (typeof BEAST_TARGETS)[number][] {
+  const open = c.beastZones;
+  return open === undefined ? BEAST_TARGETS : BEAST_TARGETS.filter((t) => open.includes(t.zoneId));
+}
+
+/** Kinds that have at least one target right now. rival / visit always do; beast while a zone is open (ruling 8). */
 export function availableKinds(c: BoardCandidates): PostingKind[] {
-  return POSTING_KINDS.filter((k) => k !== "capture" || c.captureTargets.length > 0);
+  return POSTING_KINDS.filter((k) => (k !== "capture" || c.captureTargets.length > 0) && (k !== "beast" || beastTargetsFor(c).length > 0));
 }
 
 /**
@@ -181,7 +203,8 @@ export function generatePosting(uid: string, seed: string, serial: number, heldK
   });
   const base = { postingId, serial, kind, holobotId: "", issuedAtMs: nowMs, claim: null };
   if (kind === "beast") {
-    const t = BEAST_TARGETS[pick % BEAST_TARGETS.length];
+    const zones = beastTargetsFor(c);
+    const t = zones[pick % zones.length];
     return { ...base, title: t.title, detail: t.detail, target: t.zoneId, districtId: t.districtId, reward: battleReward() };
   }
   if (kind === "rival") {
@@ -325,6 +348,29 @@ export function postingComplete(p: Posting, facts: BoardFacts, destinationId = "
   if (p.kind === "rival") return facts.rivalSettles.some((s) => s.didWin && after(s.settledAtMs) && rivalTargetMatches(p.target, s.pilotId));
   if (p.kind === "capture") return facts.captures.some((s) => captureSpotMatches(p.target, s.encounterId) && after(s.capturedAtMs));
   return destinationId !== "" && destinationId === p.target;
+}
+
+/**
+ * Ruling 8 migration (owner, 2026-12-02), run by the store on every status / claim once the facts are read. Every slot whose posting
+ * is a legacy court beast posting (target guild_court), unclaimed and not complete, is retargeted IN PLACE to the zone the
+ * generator would draw for its serial (digest bytes 4..7 over the zones open to the pilot). postingId, serial, issuedAtMs, reward
+ * and claim stay; target, title, detail and districtId change. Untouched: a court posting a court win already completed (still
+ * claimable), a claimed one (history), and every posting while no zone is open for the pilot (beastZones []).
+ * Pure and deterministic. Returns the SAME board object when nothing changed, a new one otherwise (the claim path persists a
+ * board only when it is a new object).
+ */
+export function retargetCourtPostings(board: MissionBoardDoc, uid: string, c: BoardCandidates, facts: BoardFacts): { board: MissionBoardDoc; changed: boolean } {
+  const zones = beastTargetsFor(c);
+  if (!zones.length) return { board, changed: false };
+  let next: MissionBoardDoc | null = null;
+  for (let i = 0; i < board.slots.length; i++) {
+    const p = board.slots[i].posting;
+    if (p.kind !== "beast" || p.target !== LEGACY_COURT_TARGET.zoneId || p.claim || postingComplete(p, facts)) continue;
+    const t = zones[digest(uid, board.seed, p.serial).readUInt32BE(4) % zones.length];
+    if (!next) next = structuredClone(board);
+    next.slots[i] = { ...next.slots[i], posting: { ...next.slots[i].posting, target: t.zoneId, title: t.title, detail: t.detail, districtId: t.districtId } };
+  }
+  return next ? { board: next, changed: true } : { board, changed: false };
 }
 
 // ---- Replies ----

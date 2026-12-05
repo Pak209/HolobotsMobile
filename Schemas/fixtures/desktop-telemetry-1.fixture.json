@@ -1,0 +1,192 @@
+{
+  "schemaVersion": "desktop-telemetry-1",
+  "description": "desktop-telemetry-1 (HolobotsMobile desktopTelemetry, ruling 4, 2026-12-02): client payloads exactly as Unity's DesktopTelemetry sends them (TelemetryBatch.EventItem / CrashItem, Newtonsoft Formatting.None) and the server replies. Fake data only. Byte-identical in HolobotsMobile and HolobotsUnity (Schemas/fixtures/desktop-telemetry-1.fixture.json). requests.events: every shipped call site (no platform: builds from 2026-11-04 on); requests.eventsWithPlatform: the same envelope with the additive platform key (Unity part B4); requests.crash: five crashes, the last one 3,999 chars serialised (the near-cap case). Every request here is accepted with dropped 0 and stored unchanged.",
+  "requests": {
+    "events": {
+      "kind": "events",
+      "sessionId": "5d0c3a8e9b7f41c2a6e4d1f0b3c8a972",
+      "build": "0.9.27/1a2b3c4d",
+      "items": [
+        {
+          "n": "session_start",
+          "t": 0,
+          "a": {
+            "emu": false
+          }
+        },
+        {
+          "n": "session_start",
+          "t": 3,
+          "a": {
+            "emu": false,
+            "phone": true
+          }
+        },
+        {
+          "n": "purchase",
+          "t": 41,
+          "a": {
+            "item": "listing.repair_kit",
+            "price": 50,
+            "ok": true
+          }
+        },
+        {
+          "n": "craft",
+          "t": 58,
+          "a": {
+            "item": "item.emergency_patch",
+            "ok": true
+          }
+        },
+        {
+          "n": "item_use",
+          "t": 77,
+          "a": {
+            "item": "item.repair_kit",
+            "ok": true
+          }
+        },
+        {
+          "n": "item_favorite",
+          "t": 80,
+          "a": {
+            "item": "item.expedition_energy",
+            "ok": true
+          }
+        },
+        {
+          "n": "capture_result",
+          "t": 132,
+          "a": {
+            "bot": "kurai",
+            "tier": "light",
+            "captured": true
+          }
+        },
+        {
+          "n": "level_up",
+          "t": 140,
+          "a": {
+            "bots": 2,
+            "to": 7
+          }
+        },
+        {
+          "n": "rival_settle",
+          "t": 201,
+          "a": {
+            "win": true,
+            "holos": 35,
+            "mode": "resolver"
+          }
+        },
+        {
+          "n": "rival_settle",
+          "t": 260,
+          "a": {
+            "win": false,
+            "holos": 0,
+            "mode": "legacy"
+          }
+        }
+      ]
+    },
+    "eventsWithPlatform": {
+      "kind": "events",
+      "sessionId": "5d0c3a8e9b7f41c2a6e4d1f0b3c8a972",
+      "build": "0.9.27/1a2b3c4d",
+      "items": [
+        {
+          "n": "session_start",
+          "t": 3,
+          "a": {
+            "emu": false,
+            "phone": true
+          }
+        },
+        {
+          "n": "purchase",
+          "t": 41,
+          "a": {
+            "item": "listing.repair_kit",
+            "price": 50,
+            "ok": true
+          }
+        }
+      ],
+      "platform": "phone"
+    },
+    "crash": {
+      "kind": "crash",
+      "sessionId": "5d0c3a8e9b7f41c2a6e4d1f0b3c8a972",
+      "build": "0.9.27/1a2b3c4d",
+      "items": [
+        {
+          "m": "NullReferenceException: Object reference not set to an instance of an object",
+          "s": "Holobots.City.CityBoardHost:LateUpdate () (at Assets/Holobots/Shared/Scripts/Runtime/MissionBoard/CityBoardHost.cs:100)\nHolobots.Dashboard.ItemsScreen:RefreshNow () (at Assets/Holobots/Shared/Scripts/Runtime/Dashboard/ItemsScreen.cs:107)\nHolobots.Rival.RivalBattleFlow:Settle () (at Assets/Holobots/Shared/Scripts/Runtime/Rival/RivalBattleFlow.cs:114)\nHolobots.UI.Foundation.HoloCombatHudView:RefreshLayout () (at Assets/UI/Foundation/Runtime/HoloCombatHudView.cs:121)\nUnityEngine.EventSystems.ExecuteEvents:Execute () (at ./Library/PackageCache/com.unity.ugui/Runtime/EventSystem/ExecuteEvents.cs:128)\nHolobots.City.CityBoardHost:LateUpdate () (at Assets/Holobots/Shared/Scripts/Runtime/MissionBoard/CityBoardHost.cs:135)",
+          "scene": "HoloCity_Main",
+          "up": 312,
+          "log": "[City] frame 100: board refresh ok, 3 postings, 1 tracked\n[City] frame 101: board refresh ok, 3 postings, 1 tracked\n[City] frame 102: board refresh ok, 3 postings, 1 tracked\n[City] frame 103: board refresh ok, 3 postings, 1 tracked"
+        },
+        {
+          "m": "InvalidOperationException: Collection was modified; enumeration operation may not execute.",
+          "s": "Holobots.Rival.RivalBattleFlow:Settle () (at Assets/Holobots/Shared/Scripts/Runtime/Rival/RivalBattleFlow.cs:100)\nHolobots.UI.Foundation.HoloCombatHudView:RefreshLayout () (at Assets/UI/Foundation/Runtime/HoloCombatHudView.cs:107)\nUnityEngine.EventSystems.ExecuteEvents:Execute () (at ./Library/PackageCache/com.unity.ugui/Runtime/EventSystem/ExecuteEvents.cs:114)\nHolobots.City.CityBoardHost:LateUpdate () (at Assets/Holobots/Shared/Scripts/Runtime/MissionBoard/CityBoardHost.cs:121)\nHolobots.Dashboard.ItemsScreen:RefreshNow () (at Assets/Holobots/Shared/Scripts/Runtime/Dashboard/ItemsScreen.cs:128)\nHolobots.Rival.RivalBattleFlow:Settle () (at Assets/Holobots/Shared/Scripts/Runtime/Rival/RivalBattleFlow.cs:135)\nHolobots.UI.Foundation.HoloCombatHudView:RefreshLayout () (at Assets/UI/Foundation/Runtime/HoloCombatHudView.cs:142)\nUnityEngine.EventSystems.ExecuteEvents:Execute () (at ./Library/PackageCache/com.unity.ugui/Runtime/EventSystem/ExecuteEvents.cs:149)",
+          "scene": "HoloCity_Main",
+          "up": 845,
+          "log": "[City] frame 200: board refresh ok, 3 postings, 1 tracked\n[City] frame 201: board refresh ok, 3 postings, 1 tracked\n[City] frame 202: board refresh ok, 3 postings, 1 tracked\n[City] frame 203: board refresh ok, 3 postings, 1 tracked\n[City] frame 204: board refresh ok, 3 postings, 1 tracked\n[City] frame 205: board refresh ok, 3 postings, 1 tracked"
+        },
+        {
+          "m": "[HoloZone] beast card has no target for tide_hollow",
+          "s": "",
+          "scene": "TideHollow",
+          "up": 1290,
+          "log": "[City] frame 300: board refresh ok, 3 postings, 1 tracked\n[City] frame 301: board refresh ok, 3 postings, 1 tracked"
+        },
+        {
+          "m": "ArgumentOutOfRangeException: Index was out of range. Must be non-negative and less than the size of the collection.",
+          "s": "UnityEngine.EventSystems.ExecuteEvents:Execute () (at ./Library/PackageCache/com.unity.ugui/Runtime/EventSystem/ExecuteEvents.cs:100)\nHolobots.City.CityBoardHost:LateUpdate () (at Assets/Holobots/Shared/Scripts/Runtime/MissionBoard/CityBoardHost.cs:107)\nHolobots.Dashboard.ItemsScreen:RefreshNow () (at Assets/Holobots/Shared/Scripts/Runtime/Dashboard/ItemsScreen.cs:114)",
+          "scene": "",
+          "up": 0,
+          "log": ""
+        },
+        {
+          "m": "KeyNotFoundException: The given key \"tide_hollow.beast_card\" was not present in the dictionary. KeyNotFoundException: The given key \"tide_hollow.beast_card\" was not present in the dictionary. KeyNotFoundException: The given key \"tide_hollow.beast_card\" was not present in the dictionary. KeyNotFoundException: The given key \"tide_hollow.beast_card\" was not present in the dictionary. KeyNotFoundExcep",
+          "s": "  at Holobots.City.CityBoardHost.Step00 () [0x00000]\n  at Holobots.City.CityBoardHost.Step01 () [0x00001]\n  at Holobots.City.CityBoardHost.Step02 () [0x00002]\n  at Holobots.City.CityBoardHost.Step03 () [0x00003]\n  at Holobots.City.CityBoardHost.Step04 () [0x00004]\n  at Holobots.City.CityBoardHost.Step05 () [0x00005]\n  at Holobots.City.CityBoardHost.Step06 () [0x00006]\n  at Holobots.City.CityBoardHost.Step07 () [0x00007]\n  at Holobots.City.CityBoardHost.Step08 () [0x00008]\n  at Holobots.City.CityBoardHost.Step09 () [0x00009]\n  at Holobots.City.CityBoardHost.Step10 () [0x00010]\n  at Holobots.City.CityBoardHost.Step11 () [0x00011]\n  at Holobots.City.CityBoardHost.Step12 () [0x00012]\n  at Holobots.City.CityBoardHost.Step13 () [0x00013]\n  at Holobots.City.CityBoardHost.Step14 () [0x00014]\n  at Holobots.City.CityBoardHost.Step15 () [0x00015]\n  at Holobots.City.CityBoardHost.Step16 () [0x00016]\n  at Holobots.City.CityBoardHost.Step17 () [0x00017]\n  at Holobots.City.CityBoardHost.Step18 () [0x00018]\n  at Holobots.City.CityBoardHost.Step19 () [0x00019]\n  at Holobots.City.CityBoardHost.Step20 () [0x00020]\n  at Holobots.City.CityBoardHost.Step21 () [0x00021]\n  at Holobots.City.CityBoardHost.Step22 () [0x00022]\n  at Holobots.City.CityBoardHost.Step23 () [0x00023]\n  at Holobots.City.CityBoardHost.Step24 () [0x00024]\n  at Holobots.City.CityBoardHost.Step25 () [0x00025]\n  at Holobots.City.CityBoardHost.Step26 () [0x00026]\n  at Holobots.City.CityBoardHost.Step27 () [0x00027]\n  at Holobots.City.CityBoardHost.Step28 () [0x00028]\n  at Holobots.City.CityBoardHost.Step29 () [0x00029]\n  at Holobots.City.CityBoardHost.Step30 () [0x00030]\n  at Holobots.City.CityBoardHost.Step31 () [0x00031]\n  at Holobots.City.CityBoardHost.Step32 () [0x00032]\n  at Holobots.City.CityBoardHost.Step33 () [0x00033]\n  at Holobots.City.CityBoardHost.Step34 () [0x00034]\n  at Holobots.City.CityBoardHost.Step35 () [0x00035]\n  at Holobots.City.CityBoardHost.Step36 () [0x00036]\n  at Holobots.City.CityBoardHost.Step37",
+          "scene": "HoloCity_Main",
+          "up": 3601,
+          "log": "[Duel] tick 00: guard held, rival at the ring edge, combo open\n[Duel] tick 01: guard held, rival at the ring edge, combo open\n[Duel] tick 02: guard held, rival at the ring edge, combo open\n[Duel] tick 03: guard held, rival at the ring edge, combo open\n[Duel] tick 04: guard held, rival at the ring edge, combo open\n[Duel] tick 05: guard held, rival at the ring edge, combo open\n[Duel] tick 06: guard held, rival at the ring edge, combo open\n[Duel] tick 07: guard held, rival at the ring edge, combo open\n[Duel] tick 08: guard held, rival at the ring edge, combo open\n[Duel] tick 09: guard held, rival at the ring edge, combo open\n[Duel] tick 10: guard held, rival at the ring edge, combo open\n[Duel] tick 11: guard held, rival at the ring edge, combo open\n[Duel] tick 12: guard held, rival at the ring edge, combo open\n[Duel] tick 13: guard held, rival at the ring edge, combo open\n[Duel] tick 14: guard held, rival at the ring edge, combo open\n[Duel] tick 15: guard held, rival at the ring edge, combo open\n[Duel] tick 16: guard held, rival at the ring edge, combo open\n[Duel] tick 17: guard held, rival at the ring edge, combo open\n[Duel] tick 18: guard held, rival at the ring edge, combo open\n[Duel] tick 19: guard held, rival at the ring edge, combo open\n[Duel] tick 20: guard held, rival at the ring edge, combo open\n[Duel] tick 21: guard held, rival at the ring edge, combo open\n[Duel] tick 22: guard held, rival at the ring edge, combo open\n[Duel] tick 23: guard he"
+        }
+      ]
+    }
+  },
+  "replies": {
+    "events": {
+      "schemaVersion": "desktop-telemetry-1",
+      "stored": 10,
+      "dropped": 0
+    },
+    "eventsWithPlatform": {
+      "schemaVersion": "desktop-telemetry-1",
+      "stored": 2,
+      "dropped": 0
+    },
+    "crash": {
+      "schemaVersion": "desktop-telemetry-1",
+      "stored": 5,
+      "dropped": 0
+    },
+    "throttled": {
+      "schemaVersion": "desktop-telemetry-1",
+      "stored": 0,
+      "dropped": 10,
+      "throttled": true
+    },
+    "off": {
+      "schemaVersion": "desktop-telemetry-1",
+      "stored": 0,
+      "dropped": 10,
+      "off": true
+    }
+  }
+}
