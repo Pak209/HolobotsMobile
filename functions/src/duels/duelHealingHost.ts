@@ -10,13 +10,19 @@ import {healthRows,Vitals} from '../lib/rivalHealth';
 import {commitVitals,effectiveVitals} from '../lib/autoHeal';
 import {buildPlayerCombatants,readOpenBattles} from '../lib/rivalLadder';
 import {readHoloZoneRuns} from '../lib/holoZoneRuns';
+import {DUEL_RUN_LEASE_MS,DUEL_RUN_LEASE_SCHEMA,sweepDuelRun} from './duelRunLease';
 export const DUEL_SWITCH_LOCKOUT_MS=3000;
-/** The run's rival-battle binding is host-internal: replies keep the duel-healing-1 wire shape (no new field). */
-function wire<T extends Record<string,unknown>>(record:T){const {rivalBattleId:_bound,...reply}=record;void _bound;return reply;}
+export {DUEL_RUN_LEASE_MS};
+/** The run's rival-battle binding and its lease fields (duel-run-lease-1) are host-internal: replies keep the duel-healing-1 wire shape (no new field). */
+function wire<T extends Record<string,unknown>>(record:T){const {rivalBattleId:_bound,leaseExpiresAtMs:_ends,leaseSchema:_probe,closedBy:_closed,...reply}=record;void _bound;void _ends;void _probe;void _closed;return reply;}
 /** Local-duel accounting only. No multiplayer sim/principal/anti-cheat authority is added. */
 export async function transactDuelHealing(firestore:Firestore,uid:string,raw:unknown,now=Date.now()){
  const c=raw as Record<string,unknown>;
- if(!c||typeof c!=='object'||c.schemaVersion!=='duel-healing-1'||!['issue','deploy','observe','settle'].includes(String(c.operation))||Object.keys(c).some(k=>!['schemaVersion','operation','runId','fielded','health'].includes(k)))throw new RepairError('invalid_request');
+ if(!c||typeof c!=='object'||c.schemaVersion!=='duel-healing-1'||!['issue','deploy','observe','settle'].includes(String(c.operation))||Object.keys(c).some(k=>!['schemaVersion','operation','runId','fielded','health','leaseSchema'].includes(k)))throw new RepairError('invalid_request');
+ // duel-run-lease-1: the optional probe key, on issue only and with exactly this value (an old host refuses it: invalid_request).
+ if(c.leaseSchema!==undefined&&(c.operation!=='issue'||c.leaseSchema!==DUEL_RUN_LEASE_SCHEMA))throw new RepairError('invalid_request');
+ // R2 / R3 before the transaction (never before settle: a run's own settle still lands while the record is open).
+ if(c.operation!=='settle')await sweepDuelRun(firestore,uid,now,{supersedeUnbound:c.operation==='issue'});
  const freshId=randomUUID(),userRef=firestore.doc(`users/${uid}`),ref=firestore.doc(`duelHealingRuns/${uid}`);
  return firestore.runTransaction(async tx=>{
   const user=await tx.get(userRef),stored=await tx.get(ref),arena=await tx.get(firestore.doc(`arenaMatches/${uid}`));
@@ -43,7 +49,7 @@ export async function transactDuelHealing(firestore:Firestore,uid:string,raw:unk
     if(v===undefined){const c=combatants.find(x=>x.holobotId===id);if(!c||!Number.isFinite(c.maxHealth)||c.maxHealth<=0)throw new RepairError('health_unavailable');v=seeded[id]={currentHealth:c.maxHealth,maxHealth:c.maxHealth};}
     if(!v||!Number.isFinite(v.currentHealth)||!Number.isFinite(v.maxHealth)||v.maxHealth<=0||v.currentHealth<0||v.currentHealth>v.maxHealth)throw new RepairError('health_unavailable');if(fielded.includes(id)&&v.currentHealth===0)throw new RepairError("holobot_ko");vitals[id]={...v};}
    if(Object.keys(seeded).length)tx.update(userRef,{holobotVitals:{...stored,...seeded}});
-   const record={schemaVersion:'duel-healing-1',runId:freshId,open:true,squad,fielded,vitals,heals:[],switchLockedUntilMs:0,issuedAtMs:now,rivalBattleId};tx.set(ref,record);return wire(record);
+   const record={schemaVersion:'duel-healing-1',runId:freshId,open:true,squad,fielded,vitals,heals:[],switchLockedUntilMs:0,issuedAtMs:now,rivalBattleId,leaseExpiresAtMs:now+DUEL_RUN_LEASE_MS,...(c.leaseSchema!==undefined?{leaseSchema:c.leaseSchema}:{})};tx.set(ref,record);return wire(record);
   }
   if(!r||c.runId!==r.runId)throw new RepairError('unknown_run');
   if(c.operation==='settle'&&r.open===false)return {...r.settlement,alreadyProcessed:true};

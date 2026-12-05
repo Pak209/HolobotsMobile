@@ -10,6 +10,7 @@ import {commitVitals,waitWords} from '../lib/autoHeal';
 import {readOpenBattles,buildPlayerCombatants} from '../lib/rivalLadder';
 import {readHoloZoneRuns} from '../lib/holoZoneRuns';
 import {onboardingAfterEvent} from '../lib/onboarding';
+import {sweepDuelRun} from '../duels/duelRunLease';
 /**
  * workshop-daily-1 (Pak 2026-11-12): the free full-squad heal is once per UTC day per account. The day it was used lives in
  * the server-only doc workshopHeals/{uid} (no client rule: firestore.rules' default deny; deleteUserData already removes
@@ -43,6 +44,7 @@ export function isWorkshopStatusRequest(raw:unknown):boolean{
 export async function transactWorkshopHeal(firestore:Firestore,uid:string,raw:unknown,now=Date.now()){
  const c=raw as Record<string,unknown>;
  if(!c||typeof c!=='object'||Object.keys(c).some(k=>!['schemaVersion','operation','requestId'].includes(k))||c.schemaVersion!=='healing-workshop-1'||c.operation!=='heal'||typeof c.requestId!=='string'||!/^[a-zA-Z0-9_-]{1,128}$/.test(c.requestId))throw new RepairError('invalid_request');
+ await sweepDuelRun(firestore,uid,now,{supersedeUnbound:true});   // duel-run-lease-1: R2 lapse / R3 an open unbound run
  const userRef=firestore.doc(`users/${uid}`),dailyRef=firestore.doc(`workshopHeals/${uid}`),receiptRef=firestore.doc(`workshopHeals/${uid}/receipts/${c.requestId}`);
  return firestore.runTransaction(async tx=>{
   const user=await tx.get(userRef),receipt=await tx.get(receiptRef);

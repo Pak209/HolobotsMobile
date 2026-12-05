@@ -12,6 +12,7 @@ import { courtFightReplayEnabled } from '../lib/holoZoneCourtLive';
 import { LEFT_BEFORE_FIGHT_CLOSED_BY, leftBeforeFightInWindow } from '../lib/leftBeforeFight';
 import { FIGHT_PLAUSIBILITY_COLLECTION } from '../rival/rivalBattleStore';
 import { FIRST_WIN_COLLECTION, firstWinAvailable, firstWinRecord, livePerformanceFromReceipt } from '../lib/liveWinRewards';
+import { sweepDuelRun } from '../duels/duelRunLease';
 
 /**
  * DECISIONS #53 amendment 1 HoloZone run host (lib/holoZoneRuns.ts has the rules). Runs live at
@@ -128,6 +129,7 @@ export async function transactHoloZoneRun(db: Firestore, uid: string, raw: unkno
   // anything is read or written (no run, no superseded run, no HP ledger write, no cooldown).
   if (command.operation === 'issue' && command.live?.liveOnly && !live) throw new HoloZoneError('live_unavailable', undefined, { reason: 'replay_off' });
   await sweepExpiredLiveRuns(db, uid, nowMs);
+  if (command.operation === 'issue') await sweepDuelRun(db, uid, nowMs, { supersedeUnbound: true });   // duel-run-lease-1: R2 / R3
   const fightPre = command.operation === 'settle' && command.inputLog !== undefined ? await preVerifyCourtFight(db, uid, command.runId, command.inputLog, nowMs) : undefined;
   const userRef = db.doc(`users/${uid}`);
   const runsRef = db.doc(`holoZoneRuns/${uid}`);

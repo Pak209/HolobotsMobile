@@ -10,7 +10,8 @@ import { ActivityError, expeditionOpen, leaseHolder } from '../lib/arenaActivity
 import {withRankHealingReward} from "../lib/rankHealingReward";
 import { allyAfterZellVictory, bindZellLineup, meetZell, readZellStory, storyRequest, StoryRivalRecord, ZELL_STORY_SCHEMA, zellStoryView } from '../lib/zellStory';
 import {fightReadySquad,issueVitals,requireLivingVitals,settleVitals,RIVAL_HEALTH_SCHEMA,HealthError,Vitals} from "../lib/rivalHealth";
-import {commitVitals} from "../lib/autoHeal";
+import {commitVitals,effectiveVitals} from "../lib/autoHeal";
+import { capAtIssue, closeRunWrites, DuelRunRecord, rivalSettleHp, rowHealDeltas, sweepDuelRun } from '../duels/duelRunLease';
 import { onboardingAfterEvent, onboardingMentorActive } from '../lib/onboarding';
 import { applyOnboardingMentor, isOnboardingMentorBattle } from './onboardingMentor';
 import { randomBytes, randomInt } from 'node:crypto';
@@ -197,6 +198,8 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
   const fightSeed = options.fightSeed ? options.fightSeed() : randomBytes(32).toString('hex');
   // forfeit-is-loss (Pak 2026-11-11): a live battle left unplayed past its TTL is recorded as a loss on this touch, first.
   await sweepExpiredLiveBattles(db, uid, nowMs, applyBattleIq);
+  // duel-run-lease-1: a lapsed duel-healing run is closed first (R2); an issue also supersedes an open unbound one (R3).
+  await sweepDuelRun(db, uid, nowMs, { supersedeUnbound: command.operation === 'issue' });
   const fightPre = await preVerifyFightReplay(db, uid, request);
   const ledgerRef = db.doc(`rivalBattles/${uid}`);
   const battleRef = db.doc(`rivalBattles/${uid}/battles/${battleId}`);
@@ -291,6 +294,9 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
     }
     const battle = await tx.get(battleRef);
     const ledger = await tx.get(ledgerRef);
+    // duel-run-lease-1: the ONE read of the duel-healing run for every settle branch (rivalSettleHp decides its HP rule).
+    const runRef = db.doc(`duelHealingRuns/${uid}`), duelRun = (await tx.get(runRef)).data();
+    const runHp = rivalSettleHp(duelRun, command.battleId);
     const issued = battle.exists ? battle.data() as StoryRivalRecord : undefined;
     const isStoryBattle = issued?.storySchema === ZELL_STORY_SCHEMA && issued.storyRivalId === 'zell';
     if (isStoryBattle && !storyState) storyState = readZellStory((await tx.get(storyRef)).data());
@@ -307,6 +313,8 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
     if (!record) throw new RivalError('unknown_battle');
     let receipt: DuelReceipt | undefined;
     let fightReceipt: FightReceiptWire | undefined;
+    // duel-run-lease-1 R1, legacy health rows only: the heal each client row does not already carry (rowHealDeltas)
+    let legacyRowDeltas: Record<string, number> | undefined;
     let settleCommand = command;
     let liveSettle: RivalLiveSettle | undefined;
     // Replay groundwork (item 8): a pvp dry-run battle whose replay did not match settles from the client's claimed outcome
@@ -328,10 +336,13 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
         // (per-rival cooldown started, win streak broken; still no pay and HP as issued).
         const closed = closeRivalBattleNoPay(profile, record, command.battleId, nowMs, 'replay_mismatch');
         const loss = forfeitLossWrites(profile, record, ledger.data(), command.battleId, nowMs, applyBattleIq);
-        const lossUser = { ...closed.userUpdates, ...loss.userUpdates };
+        // duel-run-lease-1 R1: the bound run closes with the battle (HP as issued plus the paid bench heals).
+        const runClose = runHp === 'r1' ? closeRunWrites(duelRun as DuelRunRecord, profile, nowMs, 'battle_closed') : undefined;
+        const lossUser = { ...closed.userUpdates, ...loss.userUpdates, ...(runClose?.holobotVitals ? { holobotVitals: runClose.holobotVitals } : {}) };
         if (Object.keys(lossUser).length) tx.update(userRef, lossUser);
         tx.update(battleRef, closed.battleUpdates);
         tx.set(ledgerRef, loss.ledger);
+        if (runClose) tx.set(runRef, runClose.record);
         return { [THROW_AFTER_COMMIT]: fightPre.mismatch };
       }
       if (!fightPre.verdict) throw new RivalError('invalid_request', undefined, { reason: 'input_log_required' });
@@ -390,14 +401,15 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       r.battleUpdates.fightReceipt = fightReceipt;
       // HP is the replay's, never the client's. A duel-healing run bound to THIS battle owns the duel's HP (#57: bench heals
       // are outside duel-sim-3 and settle with that run), exactly as for the legacy health rows.
-      const bound=(await tx.get(db.doc(`duelHealingRuns/${uid}`))).data();
-      if(bound?.rivalBattleId!==command.battleId){
+      // duel-run-lease-1: unless that run is still open (R1, below) or was closed by the lease (rows capped at issue).
+      if(runHp!=='skip'){
         const b = battle.data()!;
         // server-rulings-1 ruling 1: the fight's HP goes back as the same FRACTION of max on the ledger's own scale (the cups' rule,
         // ledgerHealthAfterFight): the fight max may carry part HP and, on duel-rules-5, the #72.80 fight-row HP delta, so the raw
         // fight number is not ledger HP. A bot that never fought is not written (its ledger row stays as issued).
+        const rows = fightReceipt.playerFinal.filter(f => f.fielded).map(f => ({holobotId:f.holobotId,currentHealth:ledgerHealthAfterFight(f.currentHealth,f.maxHealth,b.issuedVitals[f.holobotId])}));
         try { r.userUpdates.holobotVitals = commitVitals(profile.holobotVitals,settleVitals(profile,b.issuedVitals,
-          fightReceipt.playerFinal.filter(f => f.fielded).map(f => ({holobotId:f.holobotId,currentHealth:ledgerHealthAfterFight(f.currentHealth,f.maxHealth,b.issuedVitals[f.holobotId])})),nowMs),nowMs); }
+          runHp==='unbound' ? rows : capAtIssue(rows,b.issuedVitals),nowMs),nowMs); }
         catch { throw new RivalError('unavailable'); }
       }
       // server-rulings-1 ruling 4: a verified WIN carries its plausibility read; a flagged one is also listed for admins. Never
@@ -410,21 +422,23 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       }
     } else if (r.battleUpdates && receipt) {
       r.battleUpdates.duelReceipt = receipt;
-      // A duel-healing run bound to THIS battle owns the duel's HP (#57), as in the two other settle branches.
-      const bound=(await tx.get(db.doc(`duelHealingRuns/${uid}`))).data();
-      if(bound?.rivalBattleId!==command.battleId){
+      // A duel-healing run bound to THIS battle owns the duel's HP (#57), as in the two other settle branches (duel-run-lease-1 as above).
+      if(runHp!=='skip'){
         const b = battle.data()!;
         // Part HP is a fight-time layer: the receipt's HP goes back to the ledger's scale.
+        const rows = receipt.playerFinal.map(f => ({holobotId:f.holobotId,currentHealth:ledgerHealthAfterFight(f.currentHealth,f.maxHealth,b.issuedVitals[f.holobotId])}));
         try { r.userUpdates.holobotVitals = commitVitals(profile.holobotVitals,settleVitals(profile,b.issuedVitals,
-          receipt.playerFinal.map(f => ({holobotId:f.holobotId,currentHealth:ledgerHealthAfterFight(f.currentHealth,f.maxHealth,b.issuedVitals[f.holobotId])})),nowMs),nowMs); }
+          runHp==='unbound' ? rows : capAtIssue(rows,b.issuedVitals),nowMs),nowMs); }
         catch { throw new RivalError('unavailable'); }
       }
     } else if(r.battleUpdates&&settleCommand.health!==undefined){const b=battle.data()!;if(b.healthSchema!==RIVAL_HEALTH_SCHEMA)throw new RivalError("invalid_request");
       // duel-healing-host-fix-1 (DECISIONS #57): a duel-healing run bound to THIS battle owns the duel's HP (bench heals settle
       // with the duel; its settle writes the ledger). The client rows are not applied here, so a healed bench bot presented
-      // above its rival issue neither refuses the settle (invalid_request) nor undoes the heal.
-      const bound=(await tx.get(db.doc(`duelHealingRuns/${uid}`))).data();
-      if(bound?.rivalBattleId!==command.battleId){try{r.userUpdates.holobotVitals=commitVitals(profile.holobotVitals,settleVitals(profile,b.issuedVitals,settleCommand.health,nowMs),nowMs);}catch(e){if(e instanceof HealthError)throw new RivalError(e.message==='invalid_request'?'invalid_request':'unavailable');throw e;}}}
+      // above its rival issue neither refuses the settle (invalid_request) nor undoes the heal. duel-run-lease-1: an open bound
+      // run (R1) or one the lease closed applies the rows capped at issue (the heal was written at the lease's close / is added
+      // back below). A client row is the PRESENTED HP and already carries its bot's heal, so R1 adds back only what the cap cut.
+      if(runHp!=='skip'){const rows=runHp==='unbound'?settleCommand.health:capAtIssue(settleCommand.health,b.issuedVitals);if(runHp==='r1')legacyRowDeltas=rowHealDeltas(duelRun as DuelRunRecord,settleCommand.health,rows);
+        try{r.userUpdates.holobotVitals=commitVitals(profile.holobotVitals,settleVitals(profile,b.issuedVitals,rows,nowMs),nowMs);}catch(e){if(e instanceof HealthError)throw new RivalError(e.message==='invalid_request'?'invalid_request':'unavailable');throw e;}}}
     // DECISIONS #72.3 (onboarding D1): a LOSS in a mentor-issued battle costs no HP. The squad's ledger rows go back to
     // their issue-time values (undoing a duel-healing run that settled first); the per-rival cooldown is not started below.
     const mentorLoss = !!r.battleUpdates && !r.battleUpdates.settlement?.didWin && isOnboardingMentorBattle(issued);
@@ -435,6 +449,12 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
         r.userUpdates.holobotVitals = commitVitals(ledgerNow,{...ledgerNow, ...Object.fromEntries(Object.entries(issuedVitals).map(([id,v]) => [id,{...v}]))},nowMs);
       } else delete r.userUpdates.holobotVitals;
     }
+    // duel-run-lease-1 R1: the battle closes, so its open, well-formed run closes with it in this transaction: the paid bench heals
+    // go on top of the ledger this settle writes (after the mentor-loss restore), capped at max. The run's own settle then replays.
+    // Legacy health rows already carry their heals (legacyRowDeltas); a mentor loss restored the issued rows, so it gets every heal.
+    const runClose = runHp === 'r1' && r.battleUpdates ? closeRunWrites(duelRun as DuelRunRecord, profile, nowMs, 'battle_closed',
+      r.userUpdates.holobotVitals === undefined ? undefined : effectiveVitals(r.userUpdates.holobotVitals, nowMs), mentorLoss ? undefined : legacyRowDeltas) : undefined;
+    if (runClose?.holobotVitals) r.userUpdates.holobotVitals = runClose.holobotVitals;
     // Brief C2 beat 3: the first rival settle (any outcome) completes the mentor-duel beat.
     if (r.battleUpdates) Object.assign(r.userUpdates, onboardingAfterEvent(profile, 'rival_settle', nowMs));
     if (r.battleUpdates?.settlement?.didWin && isStoryBattle) {
@@ -450,6 +470,7 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       // The cooldown clock starts at the first-time settle; a replay (returned above) never moves it.
       const pilotId = (battle.data() as RivalBattleRecord).lineup.opponentPilot.pilotId;
       tx.set(ledgerRef, { [RIVAL_OPEN_BATTLES_FIELD]: openBattlesAfterSettle(readOpenBattles(ledger.data(), nowMs), command.battleId), [RIVAL_LAST_SETTLED_FIELD]: mentorLoss ? readRivalLastSettled(ledger.data()) : rivalLastSettledAfterSettle(readRivalLastSettled(ledger.data()), pilotId, nowMs) });
+      if (runClose) tx.set(runRef, runClose.record);
     }
     return withStory(withReceipt(rivalReplyForVersion(r.reply, command.schemaVersion),receipt,fightReceipt));
   });
@@ -481,6 +502,7 @@ async function transactRivalForfeit(db: Firestore, uid: string, raw: unknown, no
   if (leftBeforeFight === null) throw new RivalError('invalid_request');
   const battleId = c.battleId;
   await sweepExpiredLiveBattles(db, uid, nowMs, battleIq);
+  await sweepDuelRun(db, uid, nowMs, { supersedeUnbound: false });   // duel-run-lease-1 R2 (lapse only)
   const userRef = db.doc(`users/${uid}`), ledgerRef = db.doc(`rivalBattles/${uid}`), battleRef = db.doc(`rivalBattles/${uid}/battles/${battleId}`);
   return db.runTransaction(async tx => {
     const user = await tx.get(userRef);
@@ -497,22 +519,30 @@ async function transactRivalForfeit(db: Firestore, uid: string, raw: unknown, no
       return record.fightReceipt ? { ...reply, [FIGHT_RECEIPT_FIELD]: record.fightReceipt } : reply;
     }
     if (record.duel?.mode !== 'input-log') throw new RivalError('invalid_request');
+    // duel-run-lease-1 R1: an open, well-formed duel-healing run bound to this battle closes with it (HP as issued plus the paid
+    // bench heals); read before any write. Any other run is left as it is (no HP write on a forfeit, as before).
+    const runRef = db.doc(`duelHealingRuns/${uid}`), duelRun = (await tx.get(runRef)).data();
+    const runClose = rivalSettleHp(duelRun, battleId) === 'r1' ? closeRunWrites(duelRun as DuelRunRecord, profile, nowMs, 'battle_closed') : undefined;
+    const runHpWrite = runClose?.holobotVitals ? { holobotVitals: runClose.holobotVitals } : {};
     // no-loss-before-fight (Pak 2026-11-11): left during the countdown, claimed within the window of its issue: the battle closes
     // with nothing paid and NO loss (closedBy 'left_before_fight'): the slot is freed, no per-rival cooldown, no streak reset, HP as
     // issued. Later than the window the same request is the ordinary forfeit loss below. (An expired battle never reaches here.)
     if (leftBeforeFight && leftBeforeFightInWindow(record.issuedAtMs, nowMs)) {
       const cancelled = closeRivalBattleNoPay(profile, record, battleId, nowMs, LEFT_BEFORE_FIGHT_CLOSED_BY);
-      if (Object.keys(cancelled.userUpdates).length) tx.update(userRef, cancelled.userUpdates);
+      const cancelUser = { ...cancelled.userUpdates, ...runHpWrite };
+      if (Object.keys(cancelUser).length) tx.update(userRef, cancelUser);
       tx.update(battleRef, cancelled.battleUpdates);
       tx.set(ledgerRef, { [RIVAL_OPEN_BATTLES_FIELD]: openBattlesAfterSettle(readOpenBattles(ledger.data(), nowMs), battleId), [RIVAL_LAST_SETTLED_FIELD]: readRivalLastSettled(ledger.data()) });
+      if (runClose) tx.set(runRef, runClose.record);
       return rivalReplyForVersion(cancelled.reply, RIVAL_SCHEMA_V3);
     }
     const closed = closeRivalBattleNoPay(profile, record, battleId, nowMs, 'forfeit');
     const loss = forfeitLossWrites(profile, record, ledger.data(), battleId, nowMs, battleIq);
-    const lossUser = { ...closed.userUpdates, ...loss.userUpdates };
+    const lossUser = { ...closed.userUpdates, ...loss.userUpdates, ...runHpWrite };
     if (Object.keys(lossUser).length) tx.update(userRef, lossUser);
     tx.update(battleRef, closed.battleUpdates);
     tx.set(ledgerRef, loss.ledger);
+    if (runClose) tx.set(runRef, runClose.record);
     return rivalReplyForVersion(closed.reply, RIVAL_SCHEMA_V3);
   });
 }
