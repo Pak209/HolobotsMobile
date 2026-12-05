@@ -3,6 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { fakeDb } from './lib/fake-firestore.mjs';
 const require = createRequire(import.meta.url);
 const W = require('../lib/lib/wardrobe.js');
 const C = require('../lib/lib/wardrobeCatalog.js');
@@ -503,4 +505,125 @@ test('Default_Boy defaults (Unity preset data, 2026-10-04): identity, shapes, st
   assert.throws(() => C.validateDefaults(items, C.DEFAULT_FACE_LAYERS, C.DEFAULT_SHAPES, { ...C.DEFAULT_PARTS, top: 'Bottom_SkinnyJeans' }), /part top/, 'wrong slot');
   assert.throws(() => { const { feet, ...noFeet } = C.DEFAULT_PARTS; C.validateDefaults(items, C.DEFAULT_FACE_LAYERS, C.DEFAULT_SHAPES, noFeet); }, /slot feet empty/);
   assert.throws(() => C.validateDefaults(items, C.DEFAULT_FACE_LAYERS, C.DEFAULT_SHAPES, { ...C.DEFAULT_PARTS, cape: 'Top_Tshirt' }), /slot unknown/);
+});
+
+// ---- pilot-look-1 (owner ruling 2, 2026-12-02): the read view the account snapshot carries (pilot-look-1 S5, S7-S9) ----
+const { transactWardrobe } = require('../lib/vendors/wardrobeStore.js');
+const schemaText = (rel) => readFileSync(new URL(`../../Schemas/${rel}`, import.meta.url), 'utf8');
+const Ajv = require('ajv');
+/** The wardrobes/{uid} document behind Schemas/fixtures/pilot-look-1.saved.json (saved city, preset Kenji, heightScale 0.95,
+ *  top_simplehoodie, hair #AA3300, field unsaved; face shapes mixed so the canonical SHAPE_KEYS order is visible). */
+const savedLookState = () => ({
+  schemaVersion: 'wardrobe-3', entitlements: [],
+  identity: {
+    preset: 'Kenji', heightScale: 0.95,
+    faceLayers: { head: 'Head_AnimeYoung', body: 'Body_AnimeBasic', bodyType: null, eyes: 'Eyes_AnimeBasic', pupil: 'Pupil_Round', eyeShine: 'EyeShine_DoubleRound', eyeBrows: 'Brows_ThickBrows', eyeLashes: 'EyeLashes_ShortLashes', teeth: 'Teeth_AnimeBasicTeeth', makeUpCheeks: null, makeUpEyes: null, makeUpLips: null, faceDetails: null, faceTexture: null, underUpper: 'UnderUpper_SimpleUnderShirt', underLower: 'UnderLower_SimpleBoxers' },
+    shapes: { BodyType: 45, Muscle: 20, Sharpness: 60, EyeRoundness: 30 }, colors: { skin: '#F5CAB0', hair: '#AA3300' },
+  },
+  loadouts: { city: { parts: { hairFront: 'hairfront_lynxfringe', hairBack: 'hairback_messyhair', top: 'top_simplehoodie', bottom: 'bottom_skinnyjeans', feet: 'feet_simplesneakers', gloves: null, hat: null, headAcc: null, upperFace: null, lowerFace: null, neck: null, leggings: null, socks: null }, colors: { top: ['#1F8FFF'] } }, field: null },
+});
+/** canonical (sorted by bozoPart, keys sorted, compact) sha256 of the BoZo manifest; Unity's U13 pins the same constant for
+ *  Assets/HoloCity/Resources/PilotBozo/WardrobeManifest.json (the two copies differ only in formatting and entry order). */
+const BOZO_MANIFEST_CANONICAL_SHA256 = '09e084214efc8136b706784583fea99a2af2af82f7d4305bcbbd5137494697ef';
+/** Byte-identical copy of Unity PilotBozoRecipe.ServerShapeKeys (the order ToServerRecipe writes shapes in). */
+const UNITY_SERVER_SHAPE_KEYS = ['Belly', 'BodyType', 'ButtSize', 'Chest', 'Curvy', 'Muscle', 'NeckThickness', 'WaistSize', 'Weight',
+  'EarAngle', 'EarsElf', 'EyeLidHeight', 'EyesOuterCornersHigh', 'EyesOuterCornersLow', 'EyesSquare', 'IrisSize', 'LowerBrows', 'MouthThin', 'MouthWide',
+  'NoseBridgeCurve', 'NoseTiltDown', 'NoseTiltUp', 'NoseWidth', 'RaiseBrows', 'Sharpness', 'Squareness', 'Stern', 'EarLength', 'EyeRoundness', 'Maturity', 'MouthWidth', 'Roundness'];
+
+test('pilot-look-1 S5: pilotLookView is the status loadouts / saved / sanitized subset: owned hat kept; entitlement gone → stripped and sanitized; unsaved field mirrors city; malformed → null', () => {
+  let st = { ...fresh(), entitlements: [id('Hat_Fedora')] };
+  const r = base(); r.parts.hat = id('Hat_Fedora');
+  st = W.applyEquip({}, st, equipCmd(r)).state;
+  const v = W.pilotLookView(structuredClone(st));
+  assert.deepEqual(Object.keys(v), ['schemaVersion', 'saved', 'sanitized', 'loadouts']);
+  assert.deepEqual(Object.keys(v.loadouts), ['city', 'field']);
+  assert.equal(v.schemaVersion, 'wardrobe-3');
+  assert.equal(v.loadouts.city.parts.hat, 'hat_fedora'); assert.deepEqual(v.saved, { city: true, field: false }); assert.deepEqual(v.sanitized, { city: false, field: false });
+  assert.deepEqual(v.loadouts.field, v.loadouts.city, 'an unsaved field reads as a copy of city');
+  const gone = W.pilotLookView({ ...structuredClone(st), entitlements: [] });
+  assert.equal(gone.loadouts.city.parts.hat, null, 'unowned → stripped on read'); assert.deepEqual(gone.sanitized, { city: true, field: true });
+  // A saved field, a stale identity (retired face option) and the never-saved pilot.
+  const field = base(); field.parts.top = id('Top_TankTop');
+  const withField = W.applyEquip({}, st, equipCmd(field, 'f1', 'field')).state;
+  const stale = structuredClone(st); stale.identity.faceLayers.pupil = 'Pupil_Retired';
+  const states = [st, { ...st, entitlements: [] }, withField, stale, fresh(), savedLookState()];
+  for (const s of states) {
+    const status = W.wardrobeStatus({ holosTokens: 5 }, structuredClone(s));
+    const view = W.pilotLookView(structuredClone(s));
+    assert.deepEqual(view, { schemaVersion: 'wardrobe-3', saved: status.saved, sanitized: status.sanitized, loadouts: status.loadouts }, 'same view() as status: they cannot drift');
+    for (const k of ['city', 'field']) assert.equal(JSON.stringify(W.validateRecipe(view.loadouts[k])), JSON.stringify(view.loadouts[k]), `${k} is a canonical, valid equip recipe`);
+  }
+  assert.equal(W.pilotLookView(structuredClone(withField)).loadouts.field.parts.top, 'top_tanktop');
+  assert.equal(W.pilotLookView(structuredClone(stale)).sanitized.city, true);
+  const none = W.pilotLookView(undefined);
+  assert.deepEqual(none.saved, { city: false, field: false }); assert.deepEqual(none.loadouts.city, W.defaultRecipe());
+  for (const bad of [null, 7, 'x', [], { schemaVersion: 'wardrobe-2', entitlements: [], identity: null, loadouts: { city: null, field: null } }, { ...fresh(), entitlements: 'x' }, { ...fresh(), loadouts: { city: { parts: {}, colors: {} }, field: null } }])
+    assert.equal(W.pilotLookView(bad), null, JSON.stringify(bad));
+  const input = savedLookState(), copy = structuredClone(input);
+  W.pilotLookView(input); assert.deepEqual(input, copy, 'reads only');
+});
+
+test('pilot-look-1 S7: Schemas/fixtures/pilot-look-1.saved.json is pilotLookView of its state byte for byte, and every view validates against Schemas/pilot-look-1.json', () => {
+  const text = schemaText('fixtures/pilot-look-1.saved.json');
+  assert.equal(JSON.stringify(W.pilotLookView(savedLookState()), null, 2) + '\n', text, 'the fixture is the server output (2-space JSON + newline)');
+  const fixture = JSON.parse(text);
+  assert.equal(fixture.loadouts.city.preset, 'Kenji'); assert.equal(fixture.loadouts.city.heightScale, 0.95);
+  assert.equal(fixture.loadouts.city.parts.top, 'top_simplehoodie'); assert.equal(fixture.loadouts.city.colors.hair, '#AA3300');
+  assert.deepEqual(fixture.saved, { city: true, field: false }); assert.deepEqual(fixture.loadouts.field, fixture.loadouts.city);
+  assert.deepEqual(Object.keys(fixture.loadouts.city.shapes), ['BodyType', 'Muscle', 'Sharpness', 'EyeRoundness'], 'canonical SHAPE_KEYS order, not alphabetical');
+  const validate = new Ajv({ allErrors: true }).compile(JSON.parse(schemaText('pilot-look-1.json')));
+  const ok = (v, msg) => assert.equal(validate(v), true, `${msg}: ${JSON.stringify(validate.errors)}`);
+  ok(fixture, 'saved fixture');
+  const r = base(); r.parts.hat = id('Hat_Fedora'); r.parts.top = id('Top_FullSuit'); r.colors = { top: ['#111111', '#222222', '#333333'], hair: '#123456' };
+  const owned = W.applyEquip({}, { ...fresh(), entitlements: [id('Hat_Fedora'), id('Top_FullSuit')] }, equipCmd(r)).state;
+  for (const s of [undefined, fresh(), owned, { ...owned, entitlements: [] }]) ok(W.pilotLookView(structuredClone(s)), JSON.stringify(s)?.slice(0, 40));
+  const town = JSON.parse(schemaText('fixtures/pilot-look-1.town-default.json'));
+  ok({ schemaVersion: 'wardrobe-3', saved: { city: true, field: false }, sanitized: { city: false, field: false }, loadouts: { city: town, field: town } }, 'TownDefault as a saved look');
+  // Known-bad controls: the schema can fail.
+  const lower = structuredClone(fixture); lower.loadouts.city.colors.hair = '#aa3300';
+  const extra = structuredClone(fixture); extra.catalog = {};
+  const noSan = structuredClone(fixture); delete noSan.sanitized;
+  const shortParts = structuredClone(fixture); delete shortParts.loadouts.field.parts.socks;
+  const tall = structuredClone(fixture); tall.loadouts.city.heightScale = 1.05;
+  const v4 = structuredClone(fixture); v4.schemaVersion = 'wardrobe-4';
+  for (const [bad, why] of [[lower, 'lower-case hex'], [extra, 'extra key'], [noSan, 'no sanitized'], [shortParts, 'a missing slot'], [tall, 'taller than 1.0'], [v4, 'another schema']]) assert.equal(validate(bad), false, why);
+});
+
+test('pilot-look-1 S8 (U13 server side): the canonical sha256 of the BoZo manifest is the constant Unity pins for its Resources copy', () => {
+  const canonical = (m) => JSON.stringify([...m].sort((a, b) => (a.bozoPart < b.bozoPart ? -1 : a.bozoPart > b.bozoPart ? 1 : 0)).map(e => Object.fromEntries(Object.keys(e).sort().map(k => [k, e[k]]))));
+  const sha = (s) => createHash('sha256').update(s).digest('hex');
+  assert.equal(sha(canonical(C.BOZO_MANIFEST)), BOZO_MANIFEST_CANONICAL_SHA256);
+  assert.equal(sha(canonical(MANIFEST)), BOZO_MANIFEST_CANONICAL_SHA256, 'the JSON file itself');
+  // Controls: the raw file bytes hash differently (so formatting / order cannot matter), and one changed entry changes the hash.
+  assert.notEqual(sha(readFileSync(new URL('../src/lib/data/bozoWardrobeManifest.json', import.meta.url), 'utf8')), BOZO_MANIFEST_CANONICAL_SHA256);
+  const bumped = MANIFEST.map(e => e.bozoPart === 'Hat_Fedora' ? { ...e, colorChannels: e.colorChannels + 1 } : e);
+  assert.notEqual(sha(canonical(bumped)), BOZO_MANIFEST_CANONICAL_SHA256);
+});
+
+test('pilot-look-1 S9: the TownDefault fixture is already canonical; a starter-only pilot equips it as city through the real store and reads it back byte for byte', async () => {
+  const text = schemaText('fixtures/pilot-look-1.town-default.json');
+  assert.ok(text.endsWith('}\n') && !text.slice(0, -1).includes('\n'), 'one compact line (Formatting.None) + newline');
+  const town = JSON.parse(text), line = text.trim();
+  assert.equal(JSON.stringify(W.validateRecipe(town)), line, 'validateRecipe leaves it byte-identical (key order, hex case, heightScale 1, SHAPE_KEYS order)');
+  assert.ok(Object.values(town.parts).every(p => p === null || C.WARDROBE_ITEM_BY_ID.get(p).starter), 'starter items only');
+  const db = fakeDb();
+  db.put('users/u-town', { holosTokens: 0 });
+  const reply = await transactWardrobe(db, 'u-town', { schemaVersion: 'wardrobe-3', operation: 'equip', loadout: 'city', requestId: 'town-default-1', recipe: town });
+  assert.equal(JSON.stringify(reply.loadouts.city), line, 'the equip reply carries it unchanged');
+  assert.deepEqual(reply.saved, { city: true, field: false }); assert.deepEqual(reply.sanitized, { city: false, field: false });
+  assert.deepEqual(db.read('wardrobes/u-town').entitlements, [], 'no entitlement needed');
+  const look = W.pilotLookView(db.read('wardrobes/u-town'));
+  assert.equal(JSON.stringify(look.loadouts.city), line, 'read back unchanged'); assert.equal(JSON.stringify(look.loadouts.field), line);
+  // The never-saved base is NOT the server default (pilot-look-1: clients never render defaultRecipe()).
+  const d = W.defaultRecipe();
+  assert.deepEqual(d.colors, {}); assert.deepEqual(town.colors.skin, '#F5CAB0'); assert.equal(town.colors.hair, '#7E5F55'); assert.equal(town.colors.eyes, '#FF6234');
+  assert.notDeepEqual(town.faceLayers, d.faceLayers, 'Unity keeps its required undershirt'); assert.notDeepEqual(town.shapes, d.shapes);
+  assert.deepEqual({ ...town.faceLayers, underUpper: null }, d.faceLayers, 'otherwise the same Default_Boy face layers');
+  assert.deepEqual(town.parts, d.parts, 'and the same starter outfit');
+});
+
+test('pilot-look-1 (guard): Unity\'s copy of the canonical shape-key order equals SHAPE_KEYS', () => {
+  assert.deepEqual(C.SHAPE_KEYS, UNITY_SERVER_SHAPE_KEYS);
+  // Control: the order is not alphabetical inside the face keys, so a sorted copy would write different bytes.
+  assert.notDeepEqual([...C.SHAPE_KEYS.slice(0, 9), ...C.SHAPE_KEYS.slice(9).sort()], UNITY_SERVER_SHAPE_KEYS);
 });

@@ -1,0 +1,120 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://holobots.local/schemas/pilot-look-1.json",
+  "title": "pilot-look-1: the pilotLook field of desktopAccountSnapshot",
+  "description": "Additive top-level `pilotLook` on a desktopAccountSnapshot reply (desktop-account-1/2/3; no wire version change). Pak ruling 2, 2026-12-02: one server-held pilot look, read by desktop Unity, phone Unity (relayed through Lite) and Lite. REQUEST: optional boolean `pilotLook` on the plain read only (operation absent or \"snapshot\"); a non-boolean is invalid_request; ackTournamentUnlock / ackOnboarding keep their exact key allowlists and refuse it. REPLY: present only when the request asked for it AND wardrobes/{uid} read cleanly; omitted when not asked, when the wardrobe document is malformed, or when the read fails (the snapshot itself never fails because of the look). The value is exactly the loadouts / saved / sanitized subset of `wardrobeHost status` (schemaVersion is the recipe format wardrobe-3, not a new number; readers accept only wardrobe-3). Each loadout is a full canonical wardrobe-3 recipe, already re-validated against the current catalog and the pilot's entitlements. CLIENT RULES: saved.city false = never saved, and loadouts.city is then the server default: clients do NOT render it; they render their own never-saved base, the TownDefault recipe (Schemas/fixtures/pilot-look-1.town-default.json = Unity PilotBozoRecipe.TownDefault). An absent field means unknown: keep the current look and never migrate. A malformed field: keep the current look and still accept the snapshot. saved.field false = field is a copy of city. Each recipe is at most 4096 bytes encoded (JSON, UTF-8); the field is at most 2 x 4096 B plus the flags.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "saved", "sanitized", "loadouts"],
+  "properties": {
+    "schemaVersion": { "const": "wardrobe-3" },
+    "saved": { "$ref": "#/definitions/flags", "description": "false: never saved (city reads as the server default, field as a copy of city)." },
+    "sanitized": { "$ref": "#/definitions/flags", "description": "true: the stored loadout was repaired on read (delisted, unowned or non-equippable item, hide rule, colour fit). Not written back." },
+    "loadouts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["city", "field"],
+      "properties": {
+        "city": { "$ref": "#/definitions/recipe" },
+        "field": { "$ref": "#/definitions/recipe" }
+      }
+    }
+  },
+  "definitions": {
+    "flags": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["city", "field"],
+      "properties": {
+        "city": { "type": "boolean" },
+        "field": { "type": "boolean" }
+      }
+    },
+    "hex": { "type": "string", "pattern": "^#[0-9A-F]{6}$" },
+    "slotColors": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/hex" }, "description": "At most the equipped item's colorChannels entries; channel 0 first." },
+    "layer": { "type": ["string", "null"], "pattern": "^[A-Za-z]+_[A-Za-z0-9_]+$", "description": "A BoZo part name in its vendor spelling, or null for an optional layer." },
+    "part": { "type": ["string", "null"], "pattern": "^[a-z0-9_]+$", "description": "A wardrobe itemId (the lower-cased BoZo part), or null." },
+    "recipe": {
+      "type": "object",
+      "description": "Canonical wardrobe-3 recipe. Key order schemaVersion, preset, heightScale, faceLayers, parts, shapes, colors; faceLayers in the 16-layer order, parts in the 13-slot order, shapes body keys then face keys in the catalog order, colors skin/hair/eyes then slots. At most 4096 bytes encoded.",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "preset", "heightScale", "faceLayers", "parts", "shapes", "colors"],
+      "properties": {
+        "schemaVersion": { "const": "wardrobe-3" },
+        "preset": { "type": ["string", "null"], "description": "A server preset (Default_Boy, Kenji, DefaultChan, Default_Girl, Glover, Hana, Jackal, Jayda) or null." },
+        "heightScale": { "type": "number", "minimum": 0.9, "maximum": 1.0 },
+        "faceLayers": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["head", "body", "bodyType", "eyes", "pupil", "eyeShine", "eyeBrows", "eyeLashes", "teeth", "makeUpCheeks", "makeUpEyes", "makeUpLips", "faceDetails", "faceTexture", "underUpper", "underLower"],
+          "properties": {
+            "head": { "$ref": "#/definitions/layer" },
+            "body": { "$ref": "#/definitions/layer" },
+            "bodyType": { "$ref": "#/definitions/layer" },
+            "eyes": { "$ref": "#/definitions/layer" },
+            "pupil": { "$ref": "#/definitions/layer" },
+            "eyeShine": { "$ref": "#/definitions/layer" },
+            "eyeBrows": { "$ref": "#/definitions/layer" },
+            "eyeLashes": { "$ref": "#/definitions/layer" },
+            "teeth": { "$ref": "#/definitions/layer" },
+            "makeUpCheeks": { "$ref": "#/definitions/layer" },
+            "makeUpEyes": { "$ref": "#/definitions/layer" },
+            "makeUpLips": { "$ref": "#/definitions/layer" },
+            "faceDetails": { "$ref": "#/definitions/layer" },
+            "faceTexture": { "$ref": "#/definitions/layer" },
+            "underUpper": { "$ref": "#/definitions/layer" },
+            "underLower": { "$ref": "#/definitions/layer" }
+          }
+        },
+        "parts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["hairFront", "hairBack", "top", "bottom", "feet", "gloves", "hat", "headAcc", "upperFace", "lowerFace", "neck", "leggings", "socks"],
+          "properties": {
+            "hairFront": { "$ref": "#/definitions/part" },
+            "hairBack": { "$ref": "#/definitions/part" },
+            "top": { "$ref": "#/definitions/part" },
+            "bottom": { "$ref": "#/definitions/part" },
+            "feet": { "$ref": "#/definitions/part" },
+            "gloves": { "$ref": "#/definitions/part" },
+            "hat": { "$ref": "#/definitions/part" },
+            "headAcc": { "$ref": "#/definitions/part" },
+            "upperFace": { "$ref": "#/definitions/part" },
+            "lowerFace": { "$ref": "#/definitions/part" },
+            "neck": { "$ref": "#/definitions/part" },
+            "leggings": { "$ref": "#/definitions/part" },
+            "socks": { "$ref": "#/definitions/part" }
+          }
+        },
+        "shapes": {
+          "type": "object",
+          "description": "BoZo blendshape weights (bare key, no Shape_ prefix); only the keys the pilot set (missing = 0).",
+          "propertyNames": { "pattern": "^[A-Za-z]+$" },
+          "additionalProperties": { "type": "number", "minimum": 0, "maximum": 100 }
+        },
+        "colors": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "skin": { "$ref": "#/definitions/hex" },
+            "hair": { "$ref": "#/definitions/hex" },
+            "eyes": { "$ref": "#/definitions/hex" },
+            "hairFront": { "$ref": "#/definitions/slotColors" },
+            "hairBack": { "$ref": "#/definitions/slotColors" },
+            "top": { "$ref": "#/definitions/slotColors" },
+            "bottom": { "$ref": "#/definitions/slotColors" },
+            "feet": { "$ref": "#/definitions/slotColors" },
+            "gloves": { "$ref": "#/definitions/slotColors" },
+            "hat": { "$ref": "#/definitions/slotColors" },
+            "headAcc": { "$ref": "#/definitions/slotColors" },
+            "upperFace": { "$ref": "#/definitions/slotColors" },
+            "lowerFace": { "$ref": "#/definitions/slotColors" },
+            "neck": { "$ref": "#/definitions/slotColors" },
+            "leggings": { "$ref": "#/definitions/slotColors" },
+            "socks": { "$ref": "#/definitions/slotColors" }
+          }
+        }
+      }
+    }
+  }
+}
