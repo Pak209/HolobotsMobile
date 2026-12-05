@@ -44,7 +44,9 @@ export async function transactDuelHealing(firestore:Firestore,uid:string,raw:unk
  if(c.operation!=='settle')await sweepDuelRun(firestore,uid,now,{supersedeUnbound:c.operation==='issue'});
  const freshId=randomUUID(),userRef=firestore.doc(`users/${uid}`),ref=firestore.doc(`duelHealingRuns/${uid}`);
  return firestore.runTransaction(async tx=>{
-  const user=await tx.get(userRef),stored=await tx.get(ref),arena=await tx.get(firestore.doc(`arenaMatches/${uid}`));
+  // One first read for all three docs. The rival settle also reads and writes users/{uid} and this run, so a run read
+  // made after users/{uid} was held could wait on its commit while that commit waited on this transaction (a lock deadlock).
+  const [user,stored,arena]=await tx.getAll(userRef,ref,firestore.doc(`arenaMatches/${uid}`));
   if(!user.exists)throw new RepairError('unavailable');const profile=user.data()!;const r=stored.data();
   if(arenaOpen(arena.data()))throw new RepairError('arena_no_heal');
   const deployment=(squad:string[])=>{if(!Array.isArray(c.fielded)||c.fielded.length<1||c.fielded.length>3||new Set(c.fielded).size!==c.fielded.length||c.fielded.some(id=>typeof id!=='string'||!squad.includes(id)))throw new RepairError('invalid_request');return c.fielded as string[];};

@@ -6,6 +6,9 @@
 // E14 (heal-end fix 2026-12-04, from a reported duel): a bot KO'd in a legacy duel and patched on the bench above its issued HP lands on its
 // presented HP (its heal end), with an old build's rows (no row for it) and a fixed build's rows (a row for every healed bot), and
 // after a lapse ('capped'). E12's KUMA (healed, never fielded) now stops at its heal end too (no regen on top inside the run).
+// E15: the run settle and the rival settle of one battle sent together, in both commit orders: both succeed, with no
+// lock deadlock (before the fix the rival settle failed INVALID_ARGUMENT "Transaction is invalid or closed" about 9 s in; wall-clock
+// bounds). The two commit-race tests are characterisation tests: they pass without the fix too.
 // The lease module is not imported: on the unfixed tree each test runs and fails on its own assertion (red per test).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -399,6 +402,137 @@ test('E14 capped: the run lapses before the rival settle; a fixed build\'s KUMA 
   assert.equal(hp(p, 'kuma'), fixedRows[1].currentHealth, 'KUMA: its row (before the fix: cut to its issued row, the patch lost)');
   assert.equal(hp(p, 'ace'), aceEnd);
   assert.ok(run.vitals.kuma.currentHealth < fixedRows[1].currentHealth);
+});
+
+// ---------------------------------------------------------------- E15 both settles of one battle at the same moment
+
+/**
+ * Unity sends the run settle (duelHealingHost) and the rival settle (rivalBattleHost) of a phone duel at the same moment. Both
+ * transactions read users/{uid} and duelHealingRuns/{uid}, and both write users/{uid}. Before the fix the
+ * rival settle read the run AFTER it already held users/{uid}; the run settle's commit held the run and waited for users/{uid}, so
+ * the read waited on the commit and the commit on the read. The emulator breaks such a wait after its lock timeout (about 2 s,
+ * measured here); when the read lost, the client re-sent it on its closed transaction and the call failed INVALID_ARGUMENT after
+ * about 9 s, leaving the battle unsettled. `hookedDb` pins an interleaving: `read` runs before each transactional read (path,
+ * attempt), `beforeCommit` / `done` around the end of the callback (the commit follows `done`). The emulator is the real one.
+ */
+const LOCK_FREE_MS = 1500, RACE_MS = 5000, HOLD_MS = 300;   // < the 2 s lock timeout; one lock timeout + a retry (before the fix: ~9 s)
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const defer = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+function hookedDb(hooks) {
+  const wrapTx = (tx, n) => new Proxy(tx, { get(t, k) {
+    if (k === 'get') return async (ref, ...rest) => { await hooks.read?.(ref.path, n); return t.get(ref, ...rest); };
+    if (k === 'getAll') return async (...refs) => { for (const r of refs) if (r?.path) await hooks.read?.(r.path, n); return t.getAll(...refs); };
+    const v = t[k]; return typeof v === 'function' ? v.bind(t) : v;
+  } });
+  return new Proxy(db, { get(target, key) {
+    if (key === 'runTransaction') return (fn, opts) => { let attempt = 0; return target.runTransaction(async tx => {
+      const n = ++attempt, out = await fn(wrapTx(tx, n)); await hooks.beforeCommit?.(n); hooks.done?.(n); return out; }, opts); };
+    const v = target[key]; return typeof v === 'function' ? v.bind(target) : v;
+  } });
+}
+/** Hold the first attempt's first read of `collection` until the other side's commit is under way (+ HOLD_MS). */
+const holdAtRead = (collection, gate) => { let fired = false; return async (path, n) => {
+  if (n === 1 && !fired && path.split('/')[0] === collection) { fired = true; gate.reached.resolve(); await gate.commit.promise; await sleep(HOLD_MS); } }; };
+const gate = () => ({ reached: defer(), commit: defer() });
+const timed = async f => { const t0 = Date.now(); try { return { ok: true, r: await f(), ms: Date.now() - t0 }; } catch (e) { return { ok: false, err: code(e), detail: String(e?.message ?? e), ms: Date.now() - t0 }; } };
+/** E14's KO + patch town duel; KUMA's presented HP is its heal end, a 2-decimal number, so both landing orders write the same rows. */
+async function raceDuel(now) {
+  const d = await townDuelKoPatch(now);
+  assert.equal(Math.floor(d.kumaAfter * 100) / 100, d.kumaAfter);
+  const presented = { shadow: d.run.vitals.shadow.currentHealth, ace: d.aceEnd, kuma: d.kumaAfter };
+  const holos = (await get(d.uid)).holosTokens ?? 0;
+  const runSettle = (dbx, at) => transactDuelHealing(dbx, d.uid, { schemaVersion: 'duel-healing-1', operation: 'settle', runId: d.run.runId, health: ['shadow', 'ace', 'kuma'].map(id => ({ holobotId: id, currentHealth: presented[id] })) }, at);
+  const rivalSettle = (dbx, rows, at) => transactRivalBattle(dbx, d.uid, { schemaVersion: 'rival-battle-3', operation: 'settle', battleId: d.issue.battleId, didWin: true, healthSchema: 'rival-health-1', health: rows }, at);
+  return { ...d, presented, holos, runSettle, rivalSettle };
+}
+/** Both calls succeeded inside `bound`; the battle is settled once (a win, its Holos paid once); the ledger is the presented rows
+ * (heal-end cap); both replays answer alreadyProcessed and write nothing. */
+async function assertRaceSettled(d, heal, riv, bound, rows, at) {
+  assert.ok(riv.ok, `rival settle failed: ${riv.err} ${riv.detail ?? ''} after ${riv.ms} ms (before the fix: INVALID_ARGUMENT, Transaction is invalid or closed)`);
+  assert.ok(heal.ok, `run settle failed: ${heal.err} ${heal.detail ?? ''} after ${heal.ms} ms`);
+  assert.ok(riv.ms < bound && heal.ms < bound, `rival ${riv.ms} ms, run ${heal.ms} ms: over ${bound} ms`);
+  const battle = (await db.doc(`rivalBattles/${d.uid}/battles/${d.issue.battleId}`).get()).data(), doc = await runDoc(d.uid), p = await get(d.uid);
+  assert.equal(battle.settlement?.didWin, true, 'the won battle is settled');
+  assert.equal(p.holosTokens ?? 0, d.holos + battle.settlement.holosGranted, 'the win paid once');
+  assert.ok(battle.settlement.holosGranted > 0);
+  for (const id of ['shadow', 'ace', 'kuma']) assert.equal(hp(p, id), d.presented[id], id + ': its presented HP');
+  assert.equal(doc.open, false);
+  assert.ok(doc.closedBy === undefined || doc.closedBy === 'battle_closed', `closed by ${doc.closedBy}`);
+  assert.equal(heal.r.alreadyProcessed, doc.closedBy === 'battle_closed', 'the run settle replays exactly when R1 closed the run first');
+  const again = await d.runSettle(db, at + 1000), rivalAgain = await d.rivalSettle(db, rows, at + 1000);
+  assert.equal(again.alreadyProcessed, true); settleReplyValid(again);
+  assert.deepEqual([rivalAgain.alreadyProcessed, rivalAgain.didWin], [true, true]);
+  assert.deepEqual(await get(d.uid), p, 'the replays write nothing');
+}
+
+test('E15 run settle first: it commits while the rival settle reads the run; both land, no lock wait (before the fix: deadlock, INVALID_ARGUMENT)', async () => {
+  const now = Date.now(), d = await raceDuel(now), at = now + 30_000, g = gate();
+  const healDb = hookedDb({ done: () => g.commit.resolve() }), rivalDb = hookedDb({ read: holdAtRead('duelHealingRuns', g) });
+  const [heal, riv] = await Promise.all([g.reached.promise.then(() => timed(() => d.runSettle(healDb, at))), timed(() => d.rivalSettle(rivalDb, d.fixedRows, at))]);
+  await assertRaceSettled(d, heal, riv, LOCK_FREE_MS, d.fixedRows, at);
+  assert.equal((await runDoc(d.uid)).closedBy, undefined, 'the run settle landed first: its own settle closed the run');
+});
+
+test('E15 rival settle first (R1, an old build\'s rows): it commits while the run settle reads the run; both land, no lock wait', async () => {
+  const now = Date.now(), d = await raceDuel(now), at = now + 30_000, g = gate();
+  const rivalDb = hookedDb({ done: () => g.commit.resolve() }), healDb = hookedDb({ read: holdAtRead('duelHealingRuns', g) });
+  const [heal, riv] = await Promise.all([timed(() => d.runSettle(healDb, at)), g.reached.promise.then(() => timed(() => d.rivalSettle(rivalDb, d.oldRows, at)))]);
+  await assertRaceSettled(d, heal, riv, LOCK_FREE_MS, d.oldRows, at);
+  assert.equal((await runDoc(d.uid)).closedBy, 'battle_closed', 'the rival settle landed first: R1 closed the run');
+});
+
+test('E15 both settles sent at the same moment, as Unity sends them (3 duels): both land within one lock timeout + a retry', async () => {
+  for (let i = 0; i < 3; i++) {
+    const now = Date.now(), d = await raceDuel(now), at = now + 30_000;
+    const [heal, riv] = await Promise.all([timed(() => d.runSettle(db, at)), timed(() => d.rivalSettle(db, d.fixedRows, at))]);
+    await assertRaceSettled(d, heal, riv, RACE_MS, d.fixedRows, at);
+  }
+});
+
+test('E15 characterisation: the rival settle loses a commit race (both already hold both docs): its fresh attempt settles the battle once, no HP twice', async () => {
+  // Inherent contention: both transactions hold users/{uid} and the run when both commit, so the emulator aborts one (ABORTED) and
+  // the client re-runs that callback in a fresh transaction. Here the rival commit waits first and is the one aborted. A
+  // characterisation test: the code before the fix passes it too (it pins the ABORTED retry, not the read order).
+  const now = Date.now(), d = await raceDuel(now), at = now + 30_000, g = gate();
+  let rivalAttempts = 0;
+  const rivalDb = hookedDb({ read: (_p, n) => { rivalAttempts = Math.max(rivalAttempts, n); }, done: n => { if (n === 1) g.commit.resolve(); } });
+  const healDb = hookedDb({ beforeCommit: async n => { if (n === 1) { g.reached.resolve(); await g.commit.promise; await sleep(HOLD_MS); } } });
+  const [heal, riv] = await Promise.all([timed(() => d.runSettle(healDb, at)), g.reached.promise.then(() => timed(() => d.rivalSettle(rivalDb, d.fixedRows, at)))]);
+  await assertRaceSettled(d, heal, riv, RACE_MS, d.fixedRows, at);
+  assert.ok(rivalAttempts >= 2, 'the rival settle ran again in a fresh transaction');
+  assert.equal((await runDoc(d.uid)).closedBy, undefined, 'the run settle won: the rival retry saw its own-settled run (no R1, no HP write)');
+});
+
+test('E15 characterisation: the run settle loses a commit race (the rival settle commits first, an old build\'s rows): the run settle replays, no HP twice', async () => {
+  // The common real order: the rival settle has read users/{uid} and the run and is held at its battle read until the run settle's
+  // callback is done, so both hold both docs when they commit. The run commit waits first and is the one aborted; its fresh attempt
+  // reads the run that R1 closed and replays that settlement. A characterisation test: the code before the fix passes it too (there
+  // the rival's late run read waits on the run commit instead, the same one lock timeout, and the run commit again loses and replays),
+  // so it pins the outcome of this order, not the read order.
+  const now = Date.now(), d = await raceDuel(now), at = now + 30_000, g = gate();
+  let healAttempts = 0;
+  const healDb = hookedDb({ read: (_p, n) => { healAttempts = Math.max(healAttempts, n); }, done: n => { if (n === 1) g.commit.resolve(); } });
+  const rivalDb = hookedDb({ read: holdAtRead('rivalBattles', g) });
+  const [heal, riv] = await Promise.all([g.reached.promise.then(() => timed(() => d.runSettle(healDb, at))), timed(() => d.rivalSettle(rivalDb, d.oldRows, at))]);
+  await assertRaceSettled(d, heal, riv, RACE_MS, d.oldRows, at);
+  assert.equal((await runDoc(d.uid)).closedBy, 'battle_closed', 'the rival settle landed first: R1 closed the run');
+  assert.equal(heal.r.alreadyProcessed, true, 'the run settle replays the R1 settlement');
+  assert.ok(healAttempts >= 2, 'the run settle ran again in a fresh transaction');
+});
+
+test('E15 live forfeit and run settle together, run settle first: both land, no lock wait (the forfeit read the run after users too)', async () => {
+  const now = Date.now(), { uid, issue, run, kumaAfter } = await liveDuelWithBenchHeal(now), g = gate();
+  const presented = { shadow: Math.floor(run.vitals.shadow.currentHealth / 2), ace: run.vitals.ace.currentHealth, kuma: kumaAfter };
+  const healDb = hookedDb({ done: () => g.commit.resolve() }), rivalDb = hookedDb({ read: holdAtRead('duelHealingRuns', g) });
+  const [heal, riv] = await Promise.all([
+    g.reached.promise.then(() => timed(() => transactDuelHealing(healDb, uid, { schemaVersion: 'duel-healing-1', operation: 'settle', runId: run.runId, health: ['shadow', 'ace', 'kuma'].map(id => ({ holobotId: id, currentHealth: presented[id] })) }, now + 10_000))),
+    timed(() => transactRivalBattle(rivalDb, uid, { schemaVersion: 'rival-battle-3', operation: 'forfeit', battleId: issue.battleId }, now + 10_000, undefined, LIVE))]);
+  assert.ok(riv.ok && heal.ok, `forfeit ${riv.err ?? 'ok'} (${riv.ms} ms), run settle ${heal.err ?? 'ok'} (${heal.ms} ms)`);
+  assert.ok(riv.ms < LOCK_FREE_MS && heal.ms < LOCK_FREE_MS, `forfeit ${riv.ms} ms, run ${heal.ms} ms`);
+  assert.equal(riv.r.closedBy, 'forfeit');
+  const p = await get(uid), doc = await runDoc(uid);
+  for (const id of ['shadow', 'ace', 'kuma']) assert.equal(hp(p, id), presented[id], id + ': the presented damage (run settle first)');
+  assert.deepEqual([doc.open, doc.closedBy], [false, undefined]);
 });
 
 // ---------------------------------------------------------------- E5 / E6 R3 supersede

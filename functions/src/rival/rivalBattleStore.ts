@@ -203,8 +203,13 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
   const fightPre = await preVerifyFightReplay(db, uid, request);
   const ledgerRef = db.doc(`rivalBattles/${uid}`);
   const battleRef = db.doc(`rivalBattles/${uid}/battles/${battleId}`);
+  const runRef = db.doc(`duelHealingRuns/${uid}`);
   const out = await db.runTransaction(async tx => {
-    const user = await tx.get(userRef);
+    // A settle reads the duel-healing run in the SAME first read as users/{uid}. duelHealingHost's settle reads and
+    // writes both docs; a run read made later, while this transaction already held users/{uid}, could wait on that commit while the
+    // commit waited on this transaction (a lock deadlock; on the emulator the timed-out read is re-sent on its closed transaction).
+    const settleReads = command.operation === 'settle' ? await tx.getAll(userRef, runRef) : undefined;
+    const user = settleReads ? settleReads[0] : await tx.get(userRef);
     if (!user.exists) throw new RivalError('unavailable');
     const profile = user.data()!;
     const storyRef = db.doc(`storyProgress/${uid}`);
@@ -294,8 +299,9 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
     }
     const battle = await tx.get(battleRef);
     const ledger = await tx.get(ledgerRef);
-    // duel-run-lease-1: the ONE read of the duel-healing run for every settle branch (rivalSettleHp decides its HP rule).
-    const runRef = db.doc(`duelHealingRuns/${uid}`), duelRun = (await tx.get(runRef)).data();
+    // duel-run-lease-1: the ONE read of the duel-healing run for every settle branch (rivalSettleHp decides its HP rule),
+    // taken with users/{uid} in this transaction's first read (see the read above).
+    const duelRun = settleReads![1].data();
     const runHp = rivalSettleHp(duelRun, command.battleId);
     const issued = battle.exists ? battle.data() as StoryRivalRecord : undefined;
     const isStoryBattle = issued?.storySchema === ZELL_STORY_SCHEMA && issued.storyRivalId === 'zell';
@@ -507,8 +513,10 @@ async function transactRivalForfeit(db: Firestore, uid: string, raw: unknown, no
   await sweepExpiredLiveBattles(db, uid, nowMs, battleIq);
   await sweepDuelRun(db, uid, nowMs, { supersedeUnbound: false });   // duel-run-lease-1 R2 (lapse only)
   const userRef = db.doc(`users/${uid}`), ledgerRef = db.doc(`rivalBattles/${uid}`), battleRef = db.doc(`rivalBattles/${uid}/battles/${battleId}`);
+  const runRef = db.doc(`duelHealingRuns/${uid}`);
   return db.runTransaction(async tx => {
-    const user = await tx.get(userRef);
+    // The run is read with users/{uid} in the first read, as in the settle (a run settle can commit beside it).
+    const [user, runSnap] = await tx.getAll(userRef, runRef);
     if (!user.exists) throw new RivalError('unavailable');
     const profile = user.data()!;
     const battle = await tx.get(battleRef), ledger = await tx.get(ledgerRef);
@@ -524,7 +532,7 @@ async function transactRivalForfeit(db: Firestore, uid: string, raw: unknown, no
     if (record.duel?.mode !== 'input-log') throw new RivalError('invalid_request');
     // duel-run-lease-1 R1: an open, well-formed duel-healing run bound to this battle closes with it (HP as issued plus the paid
     // bench heals); read before any write. Any other run is left as it is (no HP write on a forfeit, as before).
-    const runRef = db.doc(`duelHealingRuns/${uid}`), duelRun = (await tx.get(runRef)).data();
+    const duelRun = runSnap.data();
     const runClose = rivalSettleHp(duelRun, battleId) === 'r1' ? closeRunWrites(duelRun as DuelRunRecord, profile, nowMs, 'battle_closed') : undefined;
     const runHpWrite = runClose?.holobotVitals ? { holobotVitals: runClose.holobotVitals } : {};
     // no-loss-before-fight (Pak 2026-11-11): left during the countdown, claimed within the window of its issue: the battle closes

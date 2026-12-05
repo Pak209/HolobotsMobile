@@ -115,6 +115,7 @@ function memoryFirestore() {
         const pending = []; let writing = false;
         const tx = {
           async get(ref) { if (writing) throw new Error('transaction read after write'); return snap(ref.path); },
+          async getAll(...refs) { return Promise.all(refs.map(ref => this.get(ref))); },
           set(ref, x) { writing = true; pending.push(['set', ref.path, cl(x)]); },
           update(ref, x) { writing = true; if (!rows.has(ref.path)) throw new Error('missing update'); pending.push(['update', ref.path, cl(x)]); },
           create(ref, x) { writing = true; if (rows.has(ref.path)) throw new Error('exists'); pending.push(['set', ref.path, cl(x)]); },
