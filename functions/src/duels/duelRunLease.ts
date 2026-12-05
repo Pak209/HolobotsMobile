@@ -9,10 +9,10 @@ import { commitVitals, effectiveVitals, VitalsRow } from '../lib/autoHeal';
  *  - R3 `superseded`: an activity issue finds it open and UNBOUND (rivalBattleId === null), by the same sweep.
  * Only a well-formed run (wellFormedRun) is ever closed or gets heal deltas; a minimal or malformed record keeps today's
  * fail-closed refusal (duelOpen stays strict inside every transaction). Whoever closes the run writes the squad's HP once:
- * the paid bench heals (healDeltas) on top of the closer's own ledger rows, capped at max, except that a legacy client health row
- * already carries its bot's heal (rowHealDeltas); nothing another writer wrote is reversed. `leaseExpiresAtMs`, `leaseSchema` and
- * `closedBy` are host-internal record fields (duelHealingHost wire() strips them); replies, refusal codes and the duel-healing-1
- * schemaVersion are unchanged.
+ * the paid bench heals (healDeltas) on top of the closer's own ledger rows, capped at max and at each healed bot's last heal end
+ * (healEnds), except that a legacy client health row already carries its bot's heal (rowHealDeltas); nothing another writer wrote
+ * is reversed. `leaseExpiresAtMs`, `leaseSchema` and `closedBy` are host-internal record fields (duelHealingHost wire() strips
+ * them); replies, refusal codes and the duel-healing-1 schemaVersion are unchanged.
  */
 export const DUEL_RUN_LEASE_MS = 6 * 60_000;
 /** The optional issue key a lease-aware client sends (a fail-safe probe: an old host refuses unknown keys, invalid_request). */
@@ -50,13 +50,23 @@ export function leaseEndMs(run: { issuedAtMs: number; leaseExpiresAtMs?: unknown
 export function runLapsed(raw: unknown, nowMs: number): boolean {
   return wellFormedRun(raw) && nowMs > leaseEndMs(raw);
 }
+type PaidHeal = { holobotId: string; before: number; after: number };
+const paidHeals = (run: { squad: readonly string[]; heals: readonly unknown[] }): PaidHeal[] => run.heals.filter((h): h is PaidHeal =>
+  plainObject(h) && typeof h.holobotId === 'string' && run.squad.includes(h.holobotId) && finite(h.before) && finite(h.after) && h.after > h.before);
 /** The paid bench heals per squad bot: the sum of after - before over run.heals (before is the observed HP, desktopItemsHost). */
 export function healDeltas(run: { squad: readonly string[]; heals: readonly unknown[] }): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const h of run.heals) {
-    if (!plainObject(h) || typeof h.holobotId !== 'string' || !run.squad.includes(h.holobotId) || !finite(h.before) || !finite(h.after) || h.after <= h.before) continue;
-    out[h.holobotId] = clean((out[h.holobotId] ?? 0) + h.after - h.before);
-  }
+  for (const h of paidHeals(run)) out[h.holobotId] = clean((out[h.holobotId] ?? 0) + h.after - h.before);
+  return out;
+}
+/**
+ * Heal-end fix (2026-12-04, from a reported duel): each healed bot's LAST paid heal's ending HP, the row desktopItemsHost wrote to the run and
+ * the HP the client then presents. A bench bot never rises after it, so no close may credit a healed bot above it. Before, a bot
+ * KO'd at 0 and patched to 130 was credited its issue row (87, the KO is in no ledger row) + 130 = 200 when its row was missing.
+ */
+export function healEnds(run: { squad: readonly string[]; heals: readonly unknown[] }): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const h of paidHeals(run)) out[h.holobotId] = h.after;
   return out;
 }
 /** The run bound to this battle was closed by its OWN settle (legacy closed records have no closedBy): its settle wrote the HP. */
@@ -89,9 +99,10 @@ export function capAtIssue<R extends { holobotId: string; currentHealth: number 
  * The heal deltas R1 adds in the rival settle's LEGACY health-rows branch (Unity's town and citizen duels, and the lost settle of their
  * abandon). A client health row is the PRESENTED HP, so it already carries every heal paid on that bot: each healed bot keeps only
  * the part of its delta that capAtIssue cut from its row (sent - applied, at most the delta, never below 0), and a healed bot the
- * client sent NO row for keeps its whole delta. Unity sends a row only strictly below the issued HP (HolobotHealthObservation.Lowered),
- * so with its rows a healed bot either has a row (the presented HP, no delta added) or none (ledger + its whole heal). Receipt and
- * replay rows (resolver, input-log) never carry a bench heal: those branches keep healDeltas whole.
+ * client sent NO row for keeps its whole delta (closeRunWrites then stops it at its heal end, healEnds). A Unity build with the
+ * heal-end fix also sends a row for every bot healed in the open run, at or above its issued HP too (HolobotHealthObservation.Lowered),
+ * so each healed bot lands on its presented row; an older build's rows stay strictly below the issued HP. Receipt and replay rows
+ * (resolver, input-log) never carry a bench heal: those branches keep healDeltas whole.
  */
 export function rowHealDeltas(run: { squad: readonly string[]; heals: readonly unknown[] }, sent: readonly { holobotId: string; currentHealth: number }[],
   applied: readonly { holobotId: string; currentHealth: number }[]): Record<string, number> {
@@ -109,19 +120,22 @@ export function rowHealDeltas(run: { squad: readonly string[]; heals: readonly u
  * R1 in the rival settle) gets the deltas and is committed as a whole; without it (R1 on forfeit / replay_mismatch /
  * left_before_fight, R2, R3) only the healed bots are written, on the current effective ledger, so no other row is touched. A bot
  * whose ledger row is missing or malformed, or whose maxHealth differs from the run's row, is skipped. Never throws on HP shape.
- * `deltas` defaults to every paid heal (healDeltas); the legacy health-rows settle passes rowHealDeltas instead.
+ * `deltas` defaults to every paid heal (healDeltas); the legacy health-rows settle passes rowHealDeltas instead. A healed bot never
+ * ends above its last heal end (healEnds: the closer's row does not carry the damage it took before that heal); only the onboarding
+ * mentor loss (issued rows restored, DECISIONS #72.3) passes `atHealEnd` false and keeps issue row + every heal.
  */
 export function closeRunWrites(run: DuelRunRecord, profile: Record<string, unknown>, nowMs: number, closedBy: DuelRunClosedBy,
-  baseVitals?: Record<string, Row>, deltas: Record<string, number> = healDeltas(run)): { record: Record<string, unknown>; holobotVitals?: Record<string, VitalsRow> } {
+  baseVitals?: Record<string, Row>, deltas: Record<string, number> = healDeltas(run), atHealEnd = true): { record: Record<string, unknown>; holobotVitals?: Record<string, VitalsRow> } {
   const stored = profile.holobotVitals;
   const base: Record<string, unknown> = baseVitals ?? effectiveVitals(stored, nowMs);
+  const ends = atHealEnd ? healEnds(run) : {};
   const healed: Record<string, Row> = {};
   for (const [id, delta] of Object.entries(deltas)) {
     const row = base[id], issued = run.vitals[id];
     if (!validRow(row) || !validRow(issued) || row.maxHealth !== issued.maxHealth) continue;
     // on the stored ledger, the stored row itself must be sound (a stamp-less row READS as full, whatever it holds)
     if (!baseVitals && !soundStoredRow(stored, id)) continue;
-    healed[id] = { currentHealth: Math.min(row.maxHealth, clean(row.currentHealth + delta)), maxHealth: row.maxHealth };
+    healed[id] = { currentHealth: Math.min(row.maxHealth, clean(row.currentHealth + delta), ends[id] ?? Infinity), maxHealth: row.maxHealth };
   }
   let holobotVitals: Record<string, VitalsRow> | undefined;
   if (baseVitals) holobotVitals = commitVitals(stored, { ...baseVitals, ...healed }, nowMs);
@@ -133,6 +147,21 @@ export function closeRunWrites(run: DuelRunRecord, profile: Record<string, unkno
   }
   const settlement = { schemaVersion: 'duel-healing-1', runId: run.runId, vitals, heals: run.heals, settledAtMs: nowMs, alreadyProcessed: false };
   return { record: { ...run, open: false, closedBy, settlement }, ...(holobotVitals ? { holobotVitals } : {}) };
+}
+/**
+ * Heal-end fix: the per-bot ceiling for LEGACY health rows once this module already closed the run ('capped'): the battle's issued
+ * row, except that a bot healed in the run may show up to the row the close wrote for it (its settlement row), so a fixed Unity
+ * build's row that carries the heal is not cut back to the issue (the ledger already holds the heal; min(ledger, row) applies).
+ */
+export function closedRunCeilings(issued: unknown, run: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = plainObject(issued) ? { ...issued } : {};
+  if (!plainObject(run) || !Array.isArray(run.squad) || !Array.isArray(run.heals) || !plainObject(run.settlement) || !plainObject(run.settlement.vitals)) return out;
+  const closed = run.settlement.vitals as Record<string, unknown>;
+  for (const id of Object.keys(healEnds(run as { squad: string[]; heals: unknown[] }))) {
+    const at = out[id], row = closed[id];
+    if (validRow(at) && validRow(row) && row.maxHealth === at.maxHealth && row.currentHealth > at.currentHealth) out[id] = { ...at, currentHealth: row.currentHealth };
+  }
+  return out;
 }
 /** R2 / R3: why the sweep closes this record now, or null (not well-formed, not lapsed, and not a supersedable unbound run). */
 export function sweepReason(raw: unknown, nowMs: number, supersedeUnbound: boolean): DuelRunClosedBy | null {

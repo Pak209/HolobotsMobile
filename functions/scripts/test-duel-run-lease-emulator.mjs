@@ -3,6 +3,9 @@
 // today's host (51155cf) does instead. Every clock is explicit (the transact* `now`), so no test depends on the wall clock.
 // E11-E12: R1 with legacy rows that already carry the heal, and R1 / 'capped' through the live
 // input-log settle. E13: R1 after the onboarding mentor-loss restore (every paid heal goes back on top of the issued rows).
+// E14 (heal-end fix 2026-12-04, from a reported duel): a bot KO'd in a legacy duel and patched on the bench above its issued HP lands on its
+// presented HP (its heal end), with an old build's rows (no row for it) and a fixed build's rows (a row for every healed bot), and
+// after a lapse ('capped'). E12's KUMA (healed, never fielded) now stops at its heal end too (no regen on top inside the run).
 // The lease module is not imported: on the unfixed tree each test runs and fails on its own assertion (red per test).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -102,7 +105,7 @@ async function liveDuelWithBenchHeal(now) {
   assert.equal((await runDoc(uid)).rivalBattleId, issue.battleId, 'bound to the live battle');
   const healed = await item(uid, 'item.repair_kit', 'kuma', 'bench', now + 3000);
   assert.equal(healed.result.kind, 'duel_repair');
-  return { uid, issue, run, delta: healed.result.currentHealth - run.vitals.kuma.currentHealth, issuedAt: now + 1000 };
+  return { uid, issue, run, delta: healed.result.currentHealth - run.vitals.kuma.currentHealth, kumaAfter: healed.result.currentHealth, issuedAt: now + 1000 };
 }
 async function assertClosedWithIssueHpPlusHeal(uid, run, delta) {
   const doc = await runDoc(uid), p = await get(uid);
@@ -247,18 +250,18 @@ function assertLiveSettleHp(p, battle, receipt, stored, at, kumaAfter) {
     const issued = battle.issuedVitals[f.holobotId], row = Math.min(issued.currentHealth, ledgerHealthAfterFight(f.currentHealth, f.maxHealth, issued));
     assert.equal(hp(p, f.holobotId), Math.min(effectiveHealth(stored[f.holobotId], at), row), f.holobotId + ': its replay row (51155cf: left at its issue row)');
   }
-  assert.equal(hp(p, 'kuma'), kumaAfter, 'KUMA: its ledger + the paid bench heal');
+  assert.equal(hp(p, 'kuma'), kumaAfter, 'KUMA: its ledger + the paid bench heal, at most its heal end');
 }
 
 test('E12 R1 through the live input-log settle (the default rival path): replay rows for the fielded bots, the bench heal lands, the run closes', async () => {
-  const now = Date.now(), { uid, issue, run, delta, issuedAt } = await liveDuelWithBenchHeal(now);
+  const now = Date.now(), { uid, issue, run, delta, kumaAfter, issuedAt } = await liveDuelWithBenchHeal(now);
   const at = issuedAt + 30_000;   // past RIVAL_MIN_WIN_MS (a sooner win is too_fast), well inside the run's 6-minute lease
   const stored = (await get(uid)).holobotVitals;
   const settled = await rival(uid, { operation: 'settle', battleId: issue.battleId, inputLog: liveLog(issue.duel) }, at, LIVE);
   assert.ok(settled.fightReceipt?.verified, 'a verified live settle');
   assert.equal(settled.fightReceipt.playerFinal.find(f => f.holobotId === 'kuma').fielded, false, 'KUMA sat on the bench the whole fight');
   const battle = (await db.doc(`rivalBattles/${uid}/battles/${issue.battleId}`).get()).data(), p = await get(uid), doc = await runDoc(uid);
-  assertLiveSettleHp(p, battle, settled.fightReceipt, stored, at, Math.min(run.vitals.kuma.maxHealth, effectiveHealth(stored.kuma, at) + delta));
+  assertLiveSettleHp(p, battle, settled.fightReceipt, stored, at, Math.min(run.vitals.kuma.maxHealth, effectiveHealth(stored.kuma, at) + delta, kumaAfter));
   assert.deepEqual([doc.open, doc.closedBy], [false, 'battle_closed'], 'R1 closed the run in the settle (51155cf: still open)');
   settleReplyValid(doc.settlement);
   assert.equal(doc.settlement.vitals.kuma.currentHealth, hp(p, 'kuma'));
@@ -267,14 +270,15 @@ test('E12 R1 through the live input-log settle (the default rival path): replay 
 });
 
 test('E12 capped: the run lapses before the live settle lands; the settle\'s own sweep closes it "lapsed", then the replay rows land and the heal stays', async () => {
-  const now = Date.now(), { uid, issue, run, delta } = await liveDuelWithBenchHeal(now);
+  const now = Date.now(), { uid, issue, run, delta, kumaAfter } = await liveDuelWithBenchHeal(now);
   const at = now + 2000 + LEASE_MS + 1000;   // the run (issued at now + 2000) is past its lease; the live battle (2 h TTL) is still open
   const stored = (await get(uid)).holobotVitals;
   const settled = await rival(uid, { operation: 'settle', battleId: issue.battleId, inputLog: liveLog(issue.duel) }, at, LIVE);
   assert.equal(settled.fightReceipt.playerFinal.find(f => f.holobotId === 'kuma').fielded, false);
   const battle = (await db.doc(`rivalBattles/${uid}/battles/${issue.battleId}`).get()).data(), p = await get(uid), doc = await runDoc(uid);
   assert.deepEqual([doc.open, doc.closedBy], [false, 'lapsed'], 'R2 at the settle\'s pre-sweep, not R1 (51155cf: still open)');
-  assertLiveSettleHp(p, battle, settled.fightReceipt, stored, at, Math.min(run.vitals.kuma.maxHealth, effectiveHealth(stored.kuma, at) + delta));
+  // heal-end fix: the lapse stops KUMA at its heal end (before: + the 6 minutes' regen since the issue)
+  assertLiveSettleHp(p, battle, settled.fightReceipt, stored, at, Math.min(run.vitals.kuma.maxHealth, effectiveHealth(stored.kuma, at) + delta, kumaAfter));
   assert.equal(doc.settlement.vitals.kuma.currentHealth, hp(p, 'kuma'), 'the lapse wrote the heal, and the capped settle kept it');
   const late = await duel(uid, { operation: 'settle', runId: run.runId, health: ['shadow', 'ace', 'kuma'].map(id => ({ holobotId: id, currentHealth: 0 })) }, at + 1000);
   assert.equal(late.alreadyProcessed, true); settleReplyValid(late);
@@ -330,6 +334,71 @@ test('E13 R1 after the mentor-loss restore: rival settle first, didWin false, Un
   const late = await duel(uid, { operation: 'settle', runId: run.runId, health: ['shadow', 'ace', 'kuma'].map(id => ({ holobotId: id, currentHealth: presented[id] })) }, now + 31_000);
   assert.equal(late.alreadyProcessed, true, 'the run\'s late settle replays'); settleReplyValid(late);
   assert.equal(hp(await get(uid), 'shadow'), shadowAfter, 'and writes nothing');
+});
+
+// ---------------------------------------------------------------- E14 heal-end fix: KO'd, patched above its issue, legacy rows
+
+/**
+ * The reported duel on the real stores: a legacy town duel on a hurt squad (40 %); KUMA is fielded first and KO'd
+ * (observe 0), ACE runs in (deploy), and the plate's Emergency Patch revives the benched KUMA to 65 % (the 40 % KO floor + 25 %),
+ * above its issued 40 %, so an old build sends no KUMA row. ACE ends hurt; SHADOW never fights (no row).
+ */
+async function townDuelKoPatch(now) {
+  const { uid } = await hurtSquad(now);
+  const issue = await rival(uid, { operation: 'issue', healthSchema: 'rival-health-1' }, now + 1000);
+  const run = await duel(uid, { operation: 'issue', fielded: ['kuma'] }, now + 2000);
+  assert.equal((await runDoc(uid)).rivalBattleId, issue.battleId, 'bound to the town battle');
+  await duel(uid, { operation: 'observe', runId: run.runId, health: [{ holobotId: 'kuma', currentHealth: 0 }] }, now + 3000);
+  await duel(uid, { operation: 'deploy', runId: run.runId, fielded: ['ace'] }, now + 4000);
+  const patched = await item(uid, 'item.emergency_patch', 'kuma', 'plate_kuma', now + 8000);   // after the 3 s switch lock
+  assert.equal(patched.result.kind, 'duel_repair');
+  const kumaAfter = patched.result.currentHealth;
+  assert.ok(kumaAfter > run.vitals.kuma.currentHealth, 'KUMA ends ABOVE its issued HP, so an old build sends no row for it');
+  const floor2 = v => Math.floor(v * 100) / 100, aceEnd = floor2(run.vitals.ace.currentHealth * .5);
+  const oldRows = [{ holobotId: 'ace', currentHealth: aceEnd }];
+  const fixedRows = [...oldRows, { holobotId: 'kuma', currentHealth: floor2(kumaAfter) }];
+  return { uid, issue, run, kumaAfter, aceEnd, oldRows, fixedRows };
+}
+async function assertR1KoPatch(uid, run, kumaEnd, aceEnd, now) {
+  const p = await get(uid), doc = await runDoc(uid);
+  assert.equal(hp(p, 'kuma'), kumaEnd, 'KUMA: its presented HP (before the fix: its issued row + the whole patch, capped at max)');
+  assert.equal(hp(p, 'ace'), aceEnd, 'ACE: its row');
+  assert.equal(hp(p, 'shadow'), run.vitals.shadow.currentHealth, 'SHADOW: untouched');
+  assert.deepEqual([doc.open, doc.closedBy], [false, 'battle_closed']);
+  settleReplyValid(doc.settlement);
+  assert.equal(doc.settlement.vitals.kuma.currentHealth, kumaEnd);
+  const late = await duel(uid, { operation: 'settle', runId: run.runId, health: ['shadow', 'ace', 'kuma'].map(id => ({ holobotId: id, currentHealth: 0 })) }, now);
+  assert.equal(late.alreadyProcessed, true, 'the run\'s late settle replays'); settleReplyValid(late);
+  assert.equal(hp(await get(uid), 'kuma'), kumaEnd, 'and writes nothing');
+}
+
+test('E14 the reported duel: rival settle first with an old build\'s rows (no KUMA row): KUMA lands on its patched HP, not issue + patch', async () => {
+  const now = Date.now(), { uid, issue, run, kumaAfter, aceEnd, oldRows } = await townDuelKoPatch(now);
+  await rival(uid, { operation: 'settle', battleId: issue.battleId, didWin: false, healthSchema: 'rival-health-1', health: oldRows }, now + 30_000);
+  await assertR1KoPatch(uid, run, kumaAfter, aceEnd, now + 31_000);
+});
+
+test('E14 a fixed build\'s rows (KUMA\'s row above its issued HP): the same HP; control: the run settle first writes the same rows', async () => {
+  const now = Date.now(), { uid, issue, run, aceEnd, fixedRows } = await townDuelKoPatch(now);
+  await rival(uid, { operation: 'settle', battleId: issue.battleId, didWin: false, healthSchema: 'rival-health-1', health: fixedRows }, now + 30_000);
+  await assertR1KoPatch(uid, run, fixedRows[1].currentHealth, aceEnd, now + 31_000);
+  const c = await townDuelKoPatch(now), presented = { shadow: c.run.vitals.shadow.currentHealth, ace: c.aceEnd, kuma: c.fixedRows[1].currentHealth };
+  await duel(c.uid, { operation: 'settle', runId: c.run.runId, health: ['shadow', 'ace', 'kuma'].map(id => ({ holobotId: id, currentHealth: presented[id] })) }, now + 29_000);
+  await rival(c.uid, { operation: 'settle', battleId: c.issue.battleId, didWin: false, healthSchema: 'rival-health-1', health: c.fixedRows }, now + 30_000);
+  const p = await get(c.uid);
+  for (const id of ['shadow', 'ace', 'kuma']) assert.equal(hp(p, id), presented[id], 'control ' + id);
+});
+
+test('E14 capped: the run lapses before the rival settle; a fixed build\'s KUMA row is not cut back to its issued HP', async () => {
+  const now = Date.now(), { uid, issue, run, kumaAfter, aceEnd, fixedRows } = await townDuelKoPatch(now);
+  const at = now + 2000 + LEASE_MS + 1000;   // the run (issued at now + 2000) is past its lease; the battle (2 h TTL) is still open
+  await rival(uid, { operation: 'settle', battleId: issue.battleId, didWin: false, healthSchema: 'rival-health-1', health: fixedRows }, at);
+  const p = await get(uid), doc = await runDoc(uid);
+  assert.deepEqual([doc.open, doc.closedBy], [false, 'lapsed'], 'R2 at the settle\'s pre-sweep');
+  assert.equal(doc.settlement.vitals.kuma.currentHealth, kumaAfter, 'the lapse wrote KUMA\'s heal end (before the fix: issue + patch, capped at max)');
+  assert.equal(hp(p, 'kuma'), fixedRows[1].currentHealth, 'KUMA: its row (before the fix: cut to its issued row, the patch lost)');
+  assert.equal(hp(p, 'ace'), aceEnd);
+  assert.ok(run.vitals.kuma.currentHealth < fixedRows[1].currentHealth);
 });
 
 // ---------------------------------------------------------------- E5 / E6 R3 supersede

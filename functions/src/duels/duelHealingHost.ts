@@ -15,6 +15,25 @@ export const DUEL_SWITCH_LOCKOUT_MS=3000;
 export {DUEL_RUN_LEASE_MS};
 /** The run's rival-battle binding and its lease fields (duel-run-lease-1) are host-internal: replies keep the duel-healing-1 wire shape (no new field). */
 function wire<T extends Record<string,unknown>>(record:T){const {rivalBattleId:_bound,leaseExpiresAtMs:_ends,leaseSchema:_probe,closedBy:_closed,...reply}=record;void _bound;void _ends;void _probe;void _closed;return reply;}
+/** One stored ledger row as rivalHealth.storedLedger accepts it (finite numbers, 0 <= current <= max, max > 0, and an
+ * auto-heal-1 hpUpdatedAt that is absent or a finite server ms). Checked on the RAW stored row, before effectiveVitals. */
+function wellFormedRow(v:unknown):boolean{const x=v as {currentHealth?:unknown;maxHealth?:unknown;hpUpdatedAt?:unknown};return !!x&&typeof x==='object'&&!Array.isArray(x)&&typeof x.currentHealth==='number'&&Number.isFinite(x.currentHealth)&&typeof x.maxHealth==='number'&&Number.isFinite(x.maxHealth)&&x.maxHealth>0&&x.currentHealth>=0&&x.currentHealth<=x.maxHealth&&(x.hpUpdatedAt===undefined||(typeof x.hpUpdatedAt==='number'&&Number.isFinite(x.hpUpdatedAt)));}
+/** The issue's run vitals (pure: the profile as stored, the squad, the fielded bots, the server's now) and the rows to seed.
+ * c3: a squad bot with NO ledger row is fresh (as rivalHealth.issueVitals reads it): seeded at max on the ledger so the settle
+ * finds it. A present-but-malformed row fails closed (health_unavailable). heal-raw-rows-1 (2026-12-04):
+ * every RAW stored row is validated BEFORE auto-heal-1's effectiveVitals, as the rival, Arena, zone and workshop hosts do;
+ * effectiveVitals reads an unstamped row as full, so checking after it let a -1/150 or 151/150 row open the run at 150/150.
+ * auto-heal-1: the run then starts from each bot's regenerated HP (plain rows on the run record, the duel-healing-1 shape). */
+export function issueRunVitals(profile:Record<string,unknown>,squad:readonly string[],fielded:readonly string[],now:number):{vitals:Vitals;seeded:Vitals}{
+ const stored=profile.holobotVitals;if(stored!==undefined&&(!stored||typeof stored!=='object'||Array.isArray(stored)))throw new RepairError('health_unavailable');
+ if(stored!==undefined&&Object.values(stored as Record<string,unknown>).some(v=>!wellFormedRow(v)))throw new RepairError('health_unavailable');
+ const vitals:Vitals={},seeded:Vitals={},combatants=buildPlayerCombatants(profile,squad);
+ const effective=effectiveVitals(stored,now);
+ for(const id of squad){let v=effective[id];
+  if(v===undefined){const c=combatants.find(x=>x.holobotId===id);if(!c||!Number.isFinite(c.maxHealth)||c.maxHealth<=0)throw new RepairError('health_unavailable');v=seeded[id]={currentHealth:c.maxHealth,maxHealth:c.maxHealth};}
+  if(!v||!Number.isFinite(v.currentHealth)||!Number.isFinite(v.maxHealth)||v.maxHealth<=0||v.currentHealth<0||v.currentHealth>v.maxHealth)throw new RepairError('health_unavailable');if(fielded.includes(id)&&v.currentHealth===0)throw new RepairError("holobot_ko");vitals[id]={...v};}
+ return {vitals,seeded};
+}
 /** Local-duel accounting only. No multiplayer sim/principal/anti-cheat authority is added. */
 export async function transactDuelHealing(firestore:Firestore,uid:string,raw:unknown,now=Date.now()){
  const c=raw as Record<string,unknown>;
@@ -38,17 +57,9 @@ export async function transactDuelHealing(firestore:Firestore,uid:string,raw:unk
    // rival battle is the duel's own: the run is bound to it server-side (never on the wire). More than one open = ambiguous.
    const openBattles=Object.keys(readOpenBattles(rival.data(),now));if(openBattles.length>1)throw new RepairError('battle_open');
    const rivalBattleId=openBattles[0]??null;
-   const squad=readTravelSquad(profile).holobotIds,fielded=deployment(squad),vitals:Vitals={};
-   // c3: a squad bot with NO ledger row is fresh (as rivalHealth.issueVitals reads it): seeded at max on the ledger so the
-   // settle finds it. A present-but-malformed row still fails closed.
-   const stored=profile.holobotVitals;if(stored!==undefined&&(!stored||typeof stored!=='object'||Array.isArray(stored)))throw new RepairError('health_unavailable');
-   const seeded:Vitals={},combatants=buildPlayerCombatants(profile,squad);
-   // auto-heal-1: the run starts from each bot's regenerated HP (plain rows on the run record, the duel-healing-1 shape).
-   const effective=effectiveVitals(stored,now);
-   for(const id of squad){let v=effective[id];
-    if(v===undefined){const c=combatants.find(x=>x.holobotId===id);if(!c||!Number.isFinite(c.maxHealth)||c.maxHealth<=0)throw new RepairError('health_unavailable');v=seeded[id]={currentHealth:c.maxHealth,maxHealth:c.maxHealth};}
-    if(!v||!Number.isFinite(v.currentHealth)||!Number.isFinite(v.maxHealth)||v.maxHealth<=0||v.currentHealth<0||v.currentHealth>v.maxHealth)throw new RepairError('health_unavailable');if(fielded.includes(id)&&v.currentHealth===0)throw new RepairError("holobot_ko");vitals[id]={...v};}
-   if(Object.keys(seeded).length)tx.update(userRef,{holobotVitals:{...stored,...seeded}});
+   const squad=readTravelSquad(profile).holobotIds,fielded=deployment(squad);
+   const {vitals,seeded}=issueRunVitals(profile,squad,fielded,now);
+   if(Object.keys(seeded).length)tx.update(userRef,{holobotVitals:{...profile.holobotVitals,...seeded}});
    const record={schemaVersion:'duel-healing-1',runId:freshId,open:true,squad,fielded,vitals,heals:[],switchLockedUntilMs:0,issuedAtMs:now,rivalBattleId,leaseExpiresAtMs:now+DUEL_RUN_LEASE_MS,...(c.leaseSchema!==undefined?{leaseSchema:c.leaseSchema}:{})};tx.set(ref,record);return wire(record);
   }
   if(!r||c.runId!==r.runId)throw new RepairError('unknown_run');

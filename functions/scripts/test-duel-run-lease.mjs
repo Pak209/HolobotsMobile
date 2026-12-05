@@ -2,6 +2,8 @@
 // L1 when a run lapses, L2 the HP a non-own close writes (paid bench heals on top of the closer's ledger, capped at max, never a
 // throw) and its settlement against Schemas/duel-healing-1.schema.json, L3 the rival close's HP decision behind the
 // well-formed gate, L4 what the pre-transaction sweep acts on, L5 the legacy health rows' heal deltas.
+// L6 (heal-end fix 2026-12-04, from a reported duel): no close credits a healed bot above its last heal end (healEnds), the reported case
+// (KUMA issued 87, KO'd to 0, patched to 130, ends at 130 -> ledger 130, not 200) on every close path, and the 'capped' legacy rows.
 // Red on the unfixed tree: the module does not exist.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,6 +12,8 @@ import { readFileSync } from 'node:fs';
 import { ajv2020 } from './lib/ajv2020.mjs';
 const require = createRequire(import.meta.url);
 const R = require('../lib/duels/duelRunLease.js');
+const { settleVitals } = require('../lib/lib/rivalHealth.js');
+const { commitVitals, effectiveVitals } = require('../lib/lib/autoHeal.js');
 const schema = JSON.parse(readFileSync(new URL('../../Schemas/duel-healing-1.schema.json', import.meta.url)));
 
 const T = Date.UTC(2026, 11, 2, 12), MIN = 60_000;
@@ -49,23 +53,26 @@ test('wellFormedRun is the well-formed gate: every field duelHealingHost issue w
   const noHeals = run(); delete noHeals.heals; assert.equal(R.wellFormedRun(noHeals), false);
 });
 
-test('L2 healDeltas / closeRunWrites: ledger 80/150 + a 40->115 heal = 155, capped 150; unhealed bots untouched; a max mismatch is skipped', () => {
+test('L2 healDeltas / closeRunWrites: ledger 80/150 + a 40->115 heal = 155, capped 150 (no heal-end cap) and 115 (at the heal end); unhealed bots untouched; a max mismatch is skipped', () => {
   const r = run({ heals: [heal('kuma', 40, 115)] });
   assert.deepEqual(R.healDeltas(r), { kuma: 75 });
   assert.deepEqual(R.healDeltas(run({ heals: [heal('kuma', 40, 115), heal('kuma', 0, 37.5), heal('wolf', 0, 50), { holobotId: 'ace', before: 'x', after: 9 }, null, heal('ace', 90, 80)] })),
     { kuma: 112.5 }, 'sums per squad bot; ignores strangers, malformed events and non-heals');
   const profile = { holobotVitals: { ace: { currentHealth: 30, maxHealth: 150, hpUpdatedAt: T }, kuma: { currentHealth: 80, maxHealth: 150, hpUpdatedAt: T }, wolf: { currentHealth: 5, maxHealth: 90, hpUpdatedAt: T } } };
+  assert.deepEqual(R.closeRunWrites(r, profile, T, 'lapsed', undefined, undefined, false).holobotVitals.kuma, { currentHealth: 150, maxHealth: 150 },
+    'without the heal-end cap (the mentor-loss form): 80 + 75 = 155, capped at max (a full row carries no stamp)');
   const out = R.closeRunWrites(r, profile, T, 'lapsed');
-  assert.deepEqual(out.holobotVitals.kuma, { currentHealth: 150, maxHealth: 150 }, '80 + 75 = 155, capped at max (a full row carries no stamp)');
+  assert.deepEqual(out.holobotVitals.kuma, { currentHealth: 115, maxHealth: 150, hpUpdatedAt: T }, 'heal-end fix: never above its heal end, 115');
   assert.deepEqual(out.holobotVitals.ace, profile.holobotVitals.ace, 'an unhealed bot keeps its stored row (value and stamp)');
   assert.deepEqual(out.holobotVitals.wolf, profile.holobotVitals.wolf, 'a bot outside the run is never touched');
   assert.equal(out.record.open, false); assert.equal(out.record.closedBy, 'lapsed');
-  assert.deepEqual(out.record.settlement.vitals, { ace: { currentHealth: 30, maxHealth: 150 }, kuma: { currentHealth: 150, maxHealth: 150 } });
+  assert.deepEqual(out.record.settlement.vitals, { ace: { currentHealth: 30, maxHealth: 150 }, kuma: { currentHealth: 115, maxHealth: 150 } });
   assert.deepEqual(out.record.settlement.heals, r.heals);
   assert.equal(out.record.settlement.alreadyProcessed, false); assert.equal(out.record.settlement.settledAtMs, T);
-  // not capped: stamped now
-  const partial = R.closeRunWrites(run({ heals: [heal('kuma', 40, 60)] }), profile, T + 5, 'superseded');
+  // not capped at max: stamped now (80 + 20 = 100 without the heal-end cap, its heal end 60 with it)
+  const partial = R.closeRunWrites(run({ heals: [heal('kuma', 40, 60)] }), profile, T + 5, 'superseded', undefined, undefined, false);
   assert.deepEqual(partial.holobotVitals.kuma, { currentHealth: 100, maxHealth: 150, hpUpdatedAt: T + 5 });
+  assert.deepEqual(R.closeRunWrites(run({ heals: [heal('kuma', 40, 60)] }), profile, T + 5, 'superseded').holobotVitals.kuma, { currentHealth: 60, maxHealth: 150, hpUpdatedAt: T + 5 });
   // no heals: nothing to write (a wild duel's own HP write is never reversed)
   assert.equal(R.closeRunWrites(run(), profile, T, 'superseded').holobotVitals, undefined);
   // a max mismatch or a missing / malformed ledger row is skipped, never thrown
@@ -76,9 +83,9 @@ test('L2 healDeltas / closeRunWrites: ledger 80/150 + a 40->115 heal = 155, capp
   }
   assert.equal(R.closeRunWrites(r, { holobotVitals: 'broken' }, T, 'lapsed').holobotVitals, undefined, 'an unreadable ledger is never written');
   assert.equal(R.closeRunWrites(r, {}, T, 'lapsed').holobotVitals, undefined, 'no ledger at all');
-  // float noise: repairUse's 1e-6 rounding
+  // float noise: repairUse's 1e-6 rounding (no heal-end cap, so the sum itself is what lands)
   const noisy = R.closeRunWrites(run({ vitals: { ace: { currentHealth: 100, maxHealth: 192 }, kuma: { currentHealth: 30, maxHealth: 192 } }, heals: [heal('kuma', 30, 124.8)] }),
-    { holobotVitals: { kuma: { currentHealth: 30.1, maxHealth: 192, hpUpdatedAt: T } } }, T, 'lapsed');
+    { holobotVitals: { kuma: { currentHealth: 30.1, maxHealth: 192, hpUpdatedAt: T } } }, T, 'lapsed', undefined, undefined, false);
   assert.equal(noisy.holobotVitals.kuma.currentHealth, 124.9);
 });
 
@@ -150,8 +157,10 @@ test('L5 rowHealDeltas (legacy health rows): a client row already carries its bo
   const fixed = R.closeRunWrites(r, { holobotVitals: stored }, T, 'battle_closed', base, R.rowHealDeltas(r, unity, R.capAtIssue(unity, issued)));
   assert.deepEqual(fixed.holobotVitals, { ace: { currentHealth: 97.5, maxHealth: 150, hpUpdatedAt: T }, kuma: { currentHealth: 115, maxHealth: 150, hpUpdatedAt: T } });
   assert.deepEqual(fixed.record.settlement.vitals, { ace: { currentHealth: 97.5, maxHealth: 150 }, kuma: { currentHealth: 115, maxHealth: 150 } });
-  // the default stays every paid heal (receipt / replay rows never carry one): ACE 97.5 + 67.5 = 165, capped at 150
-  assert.deepEqual(R.closeRunWrites(r, { holobotVitals: stored }, T, 'battle_closed', base).holobotVitals.ace, { currentHealth: 150, maxHealth: 150 });
+  // the default stays every paid heal (receipt / replay rows never carry one): ACE 97.5 + 67.5 = 165, capped at 150 without the
+  // heal-end cap; with it (heal-end fix) ACE stops at its heal end, 97.5
+  assert.deepEqual(R.closeRunWrites(r, { holobotVitals: stored }, T, 'battle_closed', base, undefined, false).holobotVitals.ace, { currentHealth: 150, maxHealth: 150 });
+  assert.deepEqual(R.closeRunWrites(r, { holobotVitals: stored }, T, 'battle_closed', base).holobotVitals.ace, { currentHealth: 97.5, maxHealth: 150, hpUpdatedAt: T });
 });
 
 test('L4 sweepReason: R2 lapse for any well-formed run; R3 only an unbound one and only when asked; never a minimal record', () => {
@@ -163,4 +172,93 @@ test('L4 sweepReason: R2 lapse for any well-formed run; R3 only an unbound one a
   assert.equal(R.sweepReason(legacy, T + MIN, true), null, 'no binding key at all (pre fix-1): lapse only');
   assert.equal(R.sweepReason({ schemaVersion: 'duel-healing-1', runId: 'held', open: true }, T + 600 * MIN, true), null);
   assert.equal(R.sweepReason(run({ open: false, closedBy: 'lapsed' }), T + 600 * MIN, true), null, 'already closed');
+});
+
+// ---------------------------------------------------------------- L6 heal-end fix (2026-12-04): never above the heal end
+
+/** The reported duel (from its battle and run documents): a legacy Kaz duel issued ACE 157, SHADOW 170 (hurt
+ * to 107.11 on the ledger scale at the end), KUMA 87/200. KUMA was fielded first and KO'd, ACE ran in, the plate patched the benched
+ * KUMA 0 -> 130 (duel_repair), and the duel ended: ACE 34.3, SHADOW 107.11, KUMA 130. The issue rows were stamped 1 minute before. */
+const R2 = { issuedAtMs: T, end: T + 50_000 };
+const r2Issued = { ace: { currentHealth: 157, maxHealth: 157 }, shadow: { currentHealth: 170, maxHealth: 170 }, kuma: { currentHealth: 87, maxHealth: 200 } };
+const r2Run = (extra = {}) => ({ schemaVersion: 'duel-healing-1', runId: 'run_reported', open: true, squad: ['ace', 'shadow', 'kuma'], fielded: ['ace'],
+  vitals: { ...r2Issued, kuma: { currentHealth: 130, maxHealth: 200 } }, heals: [{ requestId: 'plate', itemId: 'item.emergency_patch', holobotId: 'kuma', before: 0, after: 130, usedAtMs: T + 20_000 }],
+  switchLockedUntilMs: T + 23_000, issuedAtMs: R2.issuedAtMs, rivalBattleId: 'rb_reported', leaseExpiresAtMs: R2.issuedAtMs + R.DUEL_RUN_LEASE_MS, ...extra });
+const r2Profile = () => ({ holobotVitals: { ace: { ...r2Issued.ace }, shadow: { currentHealth: 170, maxHealth: 170 }, kuma: { currentHealth: 87, maxHealth: 200, hpUpdatedAt: T - MIN } } });
+/** rivalBattleStore's legacy health-rows settle with R1 ('r1'), step for step: rows capped at issue and applied (settleVitals,
+ * commitVitals), then closeRunWrites on that ledger with rowHealDeltas (mentorLoss false). */
+function legacyR1(runRec, profile, health, nowMs) {
+  const rows = R.capAtIssue(health, r2Issued);
+  const deltas = R.rowHealDeltas(runRec, health, rows);
+  const committed = commitVitals(profile.holobotVitals, settleVitals(profile, r2Issued, rows, nowMs), nowMs);
+  return R.closeRunWrites(runRec, profile, nowMs, 'battle_closed', effectiveVitals(committed, nowMs), deltas);
+}
+const kumaHp = out => out.holobotVitals.kuma.currentHealth;
+
+test('L6 healEnds: each healed squad bot\'s LAST paid heal end; strangers, malformed events and non-heals are ignored', () => {
+  assert.deepEqual(R.healEnds(r2Run()), { kuma: 130 });
+  assert.deepEqual(R.healEnds(run({ heals: [heal('kuma', 0, 75), heal('kuma', 60, 135), heal('wolf', 0, 50), { holobotId: 'ace', before: 'x', after: 9 }, null, heal('ace', 90, 80)] })),
+    { kuma: 135 }, 'the later heal (observed at 60 after the first) is the end');
+  assert.deepEqual(R.healEnds(run()), {});
+});
+
+test('L6 the reported duel, legacy R1 (rival settle first) with an old client\'s rows (no KUMA row: 130 is above its issued 87): KUMA 130, not 200', () => {
+  const today = [{ holobotId: 'ace', currentHealth: 34.3 }, { holobotId: 'shadow', currentHealth: 107.11 }];   // HolobotHealthObservation.Lowered before the fix
+  const out = legacyR1(r2Run(), r2Profile(), today, R2.end);
+  assert.equal(kumaHp(out), 130, 'the presented 130 (before the fix: 87 + regen + 130, capped at 200)');
+  assert.equal(out.holobotVitals.ace.currentHealth, 34.3); assert.equal(out.holobotVitals.shadow.currentHealth, 107.11);
+  assert.deepEqual(out.record.settlement.vitals.kuma, { currentHealth: 130, maxHealth: 200 }, 'the late run settle replays 130');
+  assert.equal(out.record.closedBy, 'battle_closed');
+});
+
+test('L6 legacy R1 with a fixed Unity build\'s rows (a row for every bot healed in the open run, above its issued HP too): exactly the presented rows', () => {
+  const fixedRows = end => [{ holobotId: 'ace', currentHealth: 34.3 }, { holobotId: 'shadow', currentHealth: 107.11 }, { holobotId: 'kuma', currentHealth: end }];
+  assert.equal(kumaHp(legacyR1(r2Run(), r2Profile(), fixedRows(130), R2.end)), 130, 'stayed on the bench at 130');
+  assert.equal(kumaHp(legacyR1(r2Run(), r2Profile(), fixedRows(110), R2.end)), 110, 'patched, sent back in and hit to 110 (an old build sends no row there)');
+  assert.equal(kumaHp(legacyR1(r2Run(), r2Profile(), fixedRows(60), R2.end)), 60, 'hit below its issued 87: the row, as before');
+  assert.equal(kumaHp(legacyR1(r2Run(), r2Profile(), fixedRows(150), R2.end)), 130, 'a row above the heal end never credits more than it');
+  // an old build in the sent-back-and-hit case (presented 110, no row) is stopped at its heal end: at most the damage after the heal
+  // is over-credited, never the damage before it (before the fix: 200)
+  assert.equal(kumaHp(legacyR1(r2Run(), r2Profile(), fixedRows(130).slice(0, 2), R2.end)), 130);
+});
+
+test('L6 the same KO + patch on every other close path: R1 forfeit / replay_mismatch / left_before_fight, R2 lapse, R3 supersede, live receipt rows', () => {
+  for (const closedBy of R.DUEL_RUN_CLOSED_BY) {   // no base: the stored ledger (KUMA 87 at its issue) + the heal, stopped at 130
+    const out = R.closeRunWrites(r2Run(), r2Profile(), R2.end, closedBy);
+    assert.deepEqual(out.holobotVitals.kuma, { currentHealth: 130, maxHealth: 200, hpUpdatedAt: R2.end }, closedBy + ' (before the fix: 200)');
+    assert.deepEqual(out.holobotVitals.ace, r2Profile().holobotVitals.ace, closedBy + ': an unhealed bot keeps its stored row');
+  }
+  // live input-log / resolver R1: the receipt's fight row for KUMA (fielded, KO'd: 0) is the base; + 130 = 130 either way
+  const base = { ace: { currentHealth: 34.3, maxHealth: 157 }, shadow: { currentHealth: 107.11, maxHealth: 170 }, kuma: { currentHealth: 0, maxHealth: 200 } };
+  assert.equal(kumaHp(R.closeRunWrites(r2Run(), r2Profile(), R2.end, 'battle_closed', base)), 130);
+  // a never-fielded bench bot healed in a live duel: its ledger row (issue + the regen since) + heal, stopped at its heal end
+  const bench = r2Run({ vitals: { ...r2Issued, kuma: { currentHealth: 187, maxHealth: 200 } }, heals: [{ requestId: 'b', itemId: 'item.repair_kit', holobotId: 'kuma', before: 87, after: 187, usedAtMs: T }] });
+  assert.equal(kumaHp(R.closeRunWrites(bench, r2Profile(), T + 6 * MIN, 'battle_closed', { ...base, kuma: effectiveVitals(r2Profile().holobotVitals, T + 6 * MIN).kuma })), 187);
+});
+
+test('L6 the onboarding mentor loss keeps issue row + every heal (no heal-end cap, E13)', () => {
+  const issuedRows = effectiveVitals(r2Profile().holobotVitals, R2.end);
+  assert.equal(kumaHp(R.closeRunWrites(r2Run(), r2Profile(), R2.end, 'battle_closed', issuedRows, undefined, false)), 200, '87 + 130, capped at max');
+});
+
+test('L6 closedRunCeilings (\'capped\' legacy rows): a healed bot\'s row is capped at what the lease close wrote; every other bot at its issue', () => {
+  const lapsed = R.closeRunWrites(r2Run(), r2Profile(), R2.issuedAtMs + R.DUEL_RUN_LEASE_MS + 1, 'lapsed');
+  assert.equal(lapsed.holobotVitals.kuma.currentHealth, 130, 'R2 wrote the heal end');
+  const ceil = R.closedRunCeilings(r2Issued, lapsed.record);
+  assert.deepEqual(ceil, { ...r2Issued, kuma: { currentHealth: 130, maxHealth: 200 } });
+  // then the rival settle lands with a fixed build's rows: KUMA's row 130 (or 110 after a hit) is applied as min(ledger, row)
+  const profile = { holobotVitals: { ...r2Profile().holobotVitals, ...lapsed.holobotVitals } }, now = R2.issuedAtMs + R.DUEL_RUN_LEASE_MS + 5;
+  for (const end of [130, 110]) {
+    const rows = R.capAtIssue([{ holobotId: 'ace', currentHealth: 200 }, { holobotId: 'kuma', currentHealth: end }], ceil);
+    assert.deepEqual(rows, [{ holobotId: 'ace', currentHealth: 157 }, { holobotId: 'kuma', currentHealth: end }], 'ACE (no heal) is still cut to its issue');
+    assert.equal(settleVitals(profile, ceil, rows, now).kuma.currentHealth, end, 'before: cut to 87');
+  }
+  // the old cap (issued) would have cut the heal: the control this ceiling exists for
+  assert.equal(settleVitals(profile, r2Issued, R.capAtIssue([{ holobotId: 'kuma', currentHealth: 130 }], r2Issued), now).kuma.currentHealth, 87);
+  // nothing to lift: no settlement, no heal, a max mismatch, or a settlement row at or below the issue
+  assert.deepEqual(R.closedRunCeilings(r2Issued, r2Run()), r2Issued, 'an open run (no settlement)');
+  assert.deepEqual(R.closedRunCeilings(r2Issued, { ...lapsed.record, heals: [] }), r2Issued);
+  assert.deepEqual(R.closedRunCeilings(r2Issued, { ...lapsed.record, settlement: { vitals: { kuma: { currentHealth: 130, maxHealth: 150 } } } }), r2Issued);
+  assert.deepEqual(R.closedRunCeilings(r2Issued, { ...lapsed.record, settlement: { vitals: { kuma: { currentHealth: 80, maxHealth: 200 } } } }), r2Issued);
+  assert.deepEqual(R.closedRunCeilings(undefined, lapsed.record), {});
 });

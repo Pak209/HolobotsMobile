@@ -11,7 +11,7 @@ import {withRankHealingReward} from "../lib/rankHealingReward";
 import { allyAfterZellVictory, bindZellLineup, meetZell, readZellStory, storyRequest, StoryRivalRecord, ZELL_STORY_SCHEMA, zellStoryView } from '../lib/zellStory';
 import {fightReadySquad,issueVitals,requireLivingVitals,settleVitals,RIVAL_HEALTH_SCHEMA,HealthError,Vitals} from "../lib/rivalHealth";
 import {commitVitals,effectiveVitals} from "../lib/autoHeal";
-import { capAtIssue, closeRunWrites, DuelRunRecord, rivalSettleHp, rowHealDeltas, sweepDuelRun } from '../duels/duelRunLease';
+import { capAtIssue, closedRunCeilings, closeRunWrites, DuelRunRecord, rivalSettleHp, rowHealDeltas, sweepDuelRun } from '../duels/duelRunLease';
 import { onboardingAfterEvent, onboardingMentorActive } from '../lib/onboarding';
 import { applyOnboardingMentor, isOnboardingMentorBattle } from './onboardingMentor';
 import { randomBytes, randomInt } from 'node:crypto';
@@ -437,8 +437,10 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       // above its rival issue neither refuses the settle (invalid_request) nor undoes the heal. duel-run-lease-1: an open bound
       // run (R1) or one the lease closed applies the rows capped at issue (the heal was written at the lease's close / is added
       // back below). A client row is the PRESENTED HP and already carries its bot's heal, so R1 adds back only what the cap cut.
-      if(runHp!=='skip'){const rows=runHp==='unbound'?settleCommand.health:capAtIssue(settleCommand.health,b.issuedVitals);if(runHp==='r1')legacyRowDeltas=rowHealDeltas(duelRun as DuelRunRecord,settleCommand.health,rows);
-        try{r.userUpdates.holobotVitals=commitVitals(profile.holobotVitals,settleVitals(profile,b.issuedVitals,rows,nowMs),nowMs);}catch(e){if(e instanceof HealthError)throw new RivalError(e.message==='invalid_request'?'invalid_request':'unavailable');throw e;}}}
+      // Heal-end fix: after the lease closed the run ('capped'), a healed bot's row is capped at what that close wrote, not the issue.
+      if(runHp!=='skip'){const cap=runHp==='capped'?closedRunCeilings(b.issuedVitals,duelRun) as Vitals:b.issuedVitals;
+        const rows=runHp==='unbound'?settleCommand.health:capAtIssue(settleCommand.health,cap);if(runHp==='r1')legacyRowDeltas=rowHealDeltas(duelRun as DuelRunRecord,settleCommand.health,rows);
+        try{r.userUpdates.holobotVitals=commitVitals(profile.holobotVitals,settleVitals(profile,cap,rows,nowMs),nowMs);}catch(e){if(e instanceof HealthError)throw new RivalError(e.message==='invalid_request'?'invalid_request':'unavailable');throw e;}}}
     // DECISIONS #72.3 (onboarding D1): a LOSS in a mentor-issued battle costs no HP. The squad's ledger rows go back to
     // their issue-time values (undoing a duel-healing run that settled first); the per-rival cooldown is not started below.
     const mentorLoss = !!r.battleUpdates && !r.battleUpdates.settlement?.didWin && isOnboardingMentorBattle(issued);
@@ -450,10 +452,11 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       } else delete r.userUpdates.holobotVitals;
     }
     // duel-run-lease-1 R1: the battle closes, so its open, well-formed run closes with it in this transaction: the paid bench heals
-    // go on top of the ledger this settle writes (after the mentor-loss restore), capped at max. The run's own settle then replays.
-    // Legacy health rows already carry their heals (legacyRowDeltas); a mentor loss restored the issued rows, so it gets every heal.
+    // go on top of the ledger this settle writes (after the mentor-loss restore), capped at max and at each healed bot's last heal
+    // end (heal-end fix). The run's own settle then replays. Legacy health rows already carry their heals (legacyRowDeltas); a mentor
+    // loss restored the issued rows, so it gets every heal on top of them, with no heal-end cap.
     const runClose = runHp === 'r1' && r.battleUpdates ? closeRunWrites(duelRun as DuelRunRecord, profile, nowMs, 'battle_closed',
-      r.userUpdates.holobotVitals === undefined ? undefined : effectiveVitals(r.userUpdates.holobotVitals, nowMs), mentorLoss ? undefined : legacyRowDeltas) : undefined;
+      r.userUpdates.holobotVitals === undefined ? undefined : effectiveVitals(r.userUpdates.holobotVitals, nowMs), mentorLoss ? undefined : legacyRowDeltas, !mentorLoss) : undefined;
     if (runClose?.holobotVitals) r.userUpdates.holobotVitals = runClose.holobotVitals;
     // Brief C2 beat 3: the first rival settle (any outcome) completes the mentor-duel beat.
     if (r.battleUpdates) Object.assign(r.userUpdates, onboardingAfterEvent(profile, 'rival_settle', nowMs));
