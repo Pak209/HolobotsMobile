@@ -37,8 +37,123 @@ test('constants: three slots, one 10-minute refill constant, battle postings pay
   assert.deepEqual([0, 1, 2, 5].map(M.missionBoardExp), [95, 137, 180, 308]);
   for (const t of [0, 1, 2, 5]) assert.equal(M.missionBoardExp(t), B.computeBattleSettlement({ kind: 'rival', tier: t, didWin: true }).exp);
   assert.deepEqual(M.VISIT_TARGETS.map(v => [v.destinationId, v.holos]), [['mission_board', 50], ['marketplace', 50], ['workshop', 75], ['harbor', 75], ['portal_terminal', 75]]);
-  assert.deepEqual(M.BEAST_TARGETS.map(b => b.zoneId), ['guild_court']);
-  assert.equal(Z.holoZoneTier('guild_court'), 0, 'beast targets are real zones the run host issues');
+  assert.deepEqual(M.BEAST_TARGETS.map(b => b.zoneId), ['tide_hollow', 'sky_reach'], 'ruling 8: beast postings point at the HoloZones');
+  for (const b of M.BEAST_TARGETS) assert.notEqual(Z.holoZoneTier(b.zoneId), null, 'beast targets are real zones the run host issues');
+});
+
+// ---- Ruling 8 (owner, 2026-12-02): beast postings point at HoloZone beasts (Tide Hollow / Sky Reach), not the empty Guild Court spot.
+
+const ZONES = ['tide_hollow', 'sky_reach'];
+const APPROVED = { tide_hollow: ['Tide Hollow sweep', 'Defeat an Error Beast in Tide Hollow.'], sky_reach: ['Sky Reach sweep', 'Defeat an Error Beast in Sky Reach.'] };
+
+test('ruling 8: beast targets are the HoloZones, issued by the run host and story-gated, never the court (approved copy)', () => {
+  assert.deepEqual(M.BEAST_TARGETS.map(b => b.zoneId), ZONES, 'fixed order: generation indexes into it');
+  for (const b of M.BEAST_TARGETS) {
+    assert.notEqual(Z.holoZoneTier(b.zoneId), null, `${b.zoneId}: the run host issues it`);
+    assert.equal(Z.isCityCourtZone(b.zoneId), false, `${b.zoneId}: a portal zone (story-gated), not a city court`);
+    assert.equal(b.districtId, 'D07', `${b.zoneId}: Portal Terminal, so a shipped client's district fallback leads to zone travel`);
+    assert.deepEqual([b.title, b.detail], APPROVED[b.zoneId], `${b.zoneId}: the approved copy, byte for byte`);
+    assert.ok(b.title.length <= 80 && b.detail.length <= 160, 'fits the Lite strict reader (title <= 80, detail <= 160)');
+  }
+  assert.deepEqual([Z.holoZoneTier('tide_hollow'), Z.holoZoneTier('sky_reach')], [1, 2]);
+  assert.deepEqual({ ...M.LEGACY_COURT_TARGET }, { zoneId: 'guild_court', districtId: 'D04' }, 'the court is the legacy target only');
+});
+
+test('ruling 8: generation over 400 serials draws both zones and never guild_court; omitted beastZones = every zone', () => {
+  const seen = new Set();
+  for (let serial = 0; serial < 400; serial++) {
+    const p = M.generatePosting(UID, SEED, serial, [], C, T0);
+    if (p.kind !== 'beast') continue;
+    assert.notEqual(p.target, 'guild_court', `serial ${serial}`);
+    assert.ok(ZONES.includes(p.target), `serial ${serial}: ${p.target}`);
+    assert.deepEqual([p.title, p.detail, p.districtId], [...APPROVED[p.target], 'D07']);
+    seen.add(p.target);
+    // Explicitly open zones draw exactly what the omitted list draws (store and older callers agree), and one zone draws only it.
+    assert.deepEqual(M.generatePosting(UID, SEED, serial, [], { ...C, beastZones: ZONES }, T0), p);
+    assert.equal(M.generatePosting(UID, SEED, serial, [], { ...C, beastZones: ['sky_reach'] }, T0).target, 'sky_reach');
+  }
+  assert.deepEqual([...seen].sort(), ['sky_reach', 'tide_hollow'], 'both zones are drawn');
+});
+
+test('ruling 8: no beast posting when no zone is open for the pilot (beastZones [])', () => {
+  const closed = { ...C, beastZones: [] };
+  assert.deepEqual(M.availableKinds(closed), ['rival', 'capture', 'visit']);
+  assert.deepEqual(M.availableKinds({ ...NO_CAPTURE, beastZones: [] }), ['rival', 'visit']);
+  assert.ok(M.availableKinds(C).includes('beast'), 'control: open zones (omitted) keep beast available');
+  for (let i = 0; i < 50; i++) {
+    const board = M.freshBoard(`pilot_closed_${i}`, SEED, closed, T0);
+    assert.ok(board.slots.every(s => s.posting.kind !== 'beast'), `pilot_closed_${i}`);
+  }
+  for (let serial = 0; serial < 100; serial++) assert.notEqual(M.generatePosting(UID, SEED, serial, [], closed, T0).kind, 'beast');
+});
+
+/** A board whose slot `i` holds an open legacy court posting (the shape every pre-ruling-8 server issued). */
+function courtBoard(slot = 0, overrides = {}) {
+  const board = M.freshBoard(UID, SEED, NO_CAPTURE, T0);
+  const s = board.slots[slot].posting;
+  board.slots[slot] = { posting: { ...s, kind: 'beast', title: 'Guild Court sweep', detail: 'Defeat an Error Beast at the Guild Court.', target: 'guild_court', holobotId: '', districtId: 'D04', reward: { holos: 100 }, ...overrides }, refillAtMs: null };
+  return board;
+}
+const courtWin = (o = {}) => ({ zoneId: 'guild_court', didWin: true, expWithheld: false, settledAtMs: T0 + 5000, ...o });
+
+test('ruling 8: retargetCourtPostings moves an open court posting to a zone in place; keeps complete, claimed and closed-zone ones', () => {
+  const board = courtBoard(1);
+  const before = structuredClone(board);
+  const r = M.retargetCourtPostings(board, UID, C, facts());
+  assert.equal(r.changed, true);
+  assert.notEqual(r.board, board, 'a new object, so the claim path persists it');
+  assert.deepEqual(board, before, 'the input board is not mutated');
+  const was = board.slots[1].posting, now = r.board.slots[1].posting;
+  for (const k of ['postingId', 'serial', 'issuedAtMs', 'reward', 'claim', 'kind', 'holobotId']) assert.deepEqual(now[k], was[k], `kept: ${k}`);
+  // The generator's own beast draw for that serial (every other kind held, so the kind is beast and the target is its pick).
+  const pick = M.generatePosting(UID, SEED, was.serial, ['rival', 'capture', 'visit'], C, T0);
+  assert.equal(pick.kind, 'beast');
+  assert.deepEqual([now.target, now.title, now.detail, now.districtId], [pick.target, pick.title, pick.detail, pick.districtId], 'the zone the generator draws for that serial');
+  assert.ok(ZONES.includes(now.target));
+  // Across serials the migration lands on both zones, each the generator's pick.
+  const landed = new Set();
+  for (let serial = 0; serial < 40; serial++) {
+    const b = courtBoard(0, { serial });
+    const t = M.retargetCourtPostings(b, UID, C, facts()).board.slots[0].posting.target;
+    assert.equal(t, M.generatePosting(UID, SEED, serial, ['rival', 'capture', 'visit'], C, T0).target, `serial ${serial}`);
+    landed.add(t);
+  }
+  assert.deepEqual([...landed].sort(), ['sky_reach', 'tide_hollow']);
+  assert.deepEqual(r.board.slots.filter((_, i) => i !== 1), board.slots.filter((_, i) => i !== 1), 'other slots untouched');
+  assert.deepEqual(M.retargetCourtPostings(board, UID, C, facts()), r, 'deterministic');
+  // A court win after issue: complete, so kept (still claimable). Same board object back, nothing to persist.
+  const won = M.retargetCourtPostings(board, UID, C, facts({ zoneSettles: [courtWin()] }));
+  assert.equal(won.changed, false); assert.equal(won.board, board);
+  // A court win BEFORE issue does not complete it: still retargeted.
+  assert.equal(M.retargetCourtPostings(board, UID, C, facts({ zoneSettles: [courtWin({ settledAtMs: T0 - 1 })] })).changed, true);
+  // Claimed: history, kept.
+  const claimed = courtBoard(1, { claim: { requestId: 'old', claimedAtMs: T0 + 1, granted: { holos: 100, expPerHolobot: 95, expTier: 0, items: [] }, progression: [] } });
+  claimed.slots[1].refillAtMs = T0 + 1 + M.MISSION_BOARD_REFILL_MS;
+  assert.equal(M.retargetCourtPostings(claimed, UID, C, facts()).board, claimed);
+  // Zones closed for the pilot: every posting kept.
+  assert.equal(M.retargetCourtPostings(board, UID, { ...C, beastZones: [] }, facts()).board, board);
+  // Only sky_reach open: the court posting goes there.
+  assert.equal(M.retargetCourtPostings(board, UID, { ...C, beastZones: ['sky_reach'] }, facts()).board.slots[1].posting.target, 'sky_reach');
+  // Zone postings, other kinds and a fresh board: untouched.
+  const fresh = M.freshBoard(UID, SEED, C, T0);
+  assert.equal(M.retargetCourtPostings(fresh, UID, C, facts()).board, fresh);
+  // A migrated doc still reads (no wire or stored shape change).
+  assert.deepEqual(M.readBoard(JSON.parse(JSON.stringify(r.board))), r.board);
+});
+
+test('ruling 8: a migrated posting completes from a Tide/Sky win after issuedAtMs only (not another zone, the court, a loss or a withheld run)', () => {
+  const r = M.retargetCourtPostings(courtBoard(0), UID, C, facts());
+  const p = r.board.slots[0].posting, id = p.postingId, zone = p.target, other = ZONES.find(z => z !== zone);
+  const s = (o) => ({ zoneId: zone, didWin: true, expWithheld: false, settledAtMs: T0 + 5000, ...o });
+  for (const bad of [s({ settledAtMs: T0 }), s({ didWin: false }), s({ expWithheld: true }), s({ zoneId: other }), s({ zoneId: 'neonforest' }), s({ zoneId: 'guild_court' })]) {
+    assert.equal(M.boardView(r.board, facts({ zoneSettles: [bad] }), T0, 0).postings[0].state, 'open', JSON.stringify(bad));
+    assert.throws(() => M.claimPosting(r.board, profile(), claimCmd(id), facts({ zoneSettles: [bad] }), SQUAD, T0 + 9000, 0), /not_complete/, JSON.stringify(bad));
+  }
+  const good = facts({ zoneSettles: [s()] });
+  assert.equal(M.boardView(r.board, good, T0, 0).postings[0].state, 'complete');
+  const paid = M.claimPosting(r.board, profile(), claimCmd(id), good, SQUAD, T0 + 9000, 0);
+  assert.deepEqual([paid.reply.kind, paid.reply.granted.holos, paid.reply.granted.expPerHolobot], ['beast', 100, 95], 'the battle posting payout, unchanged');
+  assert.equal(paid.board.slots[0].posting.target, zone, 'the claim keeps the migrated target');
 });
 
 test('generation is deterministic per (uid, seed, serial) and never touches Math.random', () => {
@@ -84,7 +199,7 @@ test('generation: the three open slots never share a kind; targets and rewards c
         battles++;
         assert.equal(p.reward.holos, 100); assert.equal(p.reward.exp, undefined, 'EXP is not stored: the view rules it at the current tier');
         if (p.reward.items) { fragments++; assert.deepEqual(p.reward.items, [{ itemId: 'blueprint_fragment', quantity: 1 }]); }
-        if (p.kind === 'beast') assert.equal(p.target, 'guild_court');
+        if (p.kind === 'beast') assert.ok(['tide_hollow', 'sky_reach'].includes(p.target), `ruling 8: a HoloZone, never the court (${p.target})`);
         if (p.kind === 'rival') { rivalTargets.add(p.target); assert.ok(['town_rival', 'any', ...c.citizens.map(x => x.citizenId)].includes(p.target)); }
       }
     }
@@ -220,7 +335,9 @@ test('EXP scales with the pilot\'s current rival tier (view and claim); Holos st
 
 test('districts: the shared city plan ids (cityDistrictAt on plan coordinates)', () => {
   assert.equal(D.cityDistrictAt(22.5, -58.5), 'D04', 'Guild Court site → Guild + Dome');
-  assert.equal(M.BEAST_TARGETS[0].districtId, 'D04');
+  assert.equal(M.LEGACY_COURT_TARGET.districtId, 'D04', 'the legacy court posting keeps its district');
+  assert.equal(D.cityDistrictAt(1, 118), 'D07', 'Portal Terminal site → Portal Terminal');
+  assert.deepEqual(M.BEAST_TARGETS.map(b => b.districtId), ['D07', 'D07'], 'ruling 8: zone postings sit at the zone-travel district');
   assert.deepEqual(Object.fromEntries(M.VISIT_TARGETS.map(v => [v.destinationId, v.districtId])), { mission_board: 'D04', marketplace: 'D05', workshop: 'D08', harbor: 'D02', portal_terminal: 'D07' });
   assert.equal(M.TOWN_RIVAL_DISTRICT, 'D04'); assert.equal(M.RIVAL_DISTRICT, 'D09');
   assert.deepEqual(Object.fromEntries(M.CAPTURE_SPOTS.map(s => [s.spotId, s.districtId])), {
@@ -320,7 +437,8 @@ test('docs/contracts/mission-board-1.json matches the host constants', async () 
   assert.equal(c.refillCooldownMs, M.MISSION_BOARD_REFILL_MS);
   assert.deepEqual(c.postingKinds, M.POSTING_KINDS);
   assert.deepEqual(c.battlePostingReward, { holos: M.MISSION_BOARD_BATTLE_HOLOS, expTier0: battleExp, expTier: 'tierForWins(users.rivalWins) at claim', fragmentOneIn: M.MISSION_BOARD_FRAGMENT_ONE_IN, fragmentItemId: 'blueprint_fragment', fragmentQuantity: M.MISSION_BOARD_FRAGMENTS });
-  assert.equal(c.beastTargets.guild_court.districtId, M.BEAST_TARGETS[0].districtId);
+  assert.deepEqual(c.beastTargets, Object.fromEntries(M.BEAST_TARGETS.map(b => [b.zoneId, { districtId: b.districtId, zoneTier: Z.holoZoneTier(b.zoneId) }])), 'ruling 8: beast targets are the HoloZones');
+  assert.deepEqual(c.legacyBeastTargets, { guild_court: { districtId: M.LEGACY_COURT_TARGET.districtId, site: { x: 22.5, z: -58.5 }, issued: false } });
   assert.deepEqual(c.captureSpots, Object.fromEntries(M.CAPTURE_SPOTS.map(s => [s.spotId, { holobotId: s.holobotId, districtId: s.districtId }])));
   assert.equal(c.spotCooldownMs, S.CITY_SPOT_COOLDOWN_MS);
   assert.deepEqual(c.capturePostingReward, { holos: 50, items: [{ itemId: 'buddy_light', quantity: 1 }] });

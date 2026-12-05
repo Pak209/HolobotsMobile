@@ -1,6 +1,6 @@
 {
   "schemaVersion": "mission-board-1",
-  "decision": "Pak rulings 2026-11-07 (Mission Board question cards + follow-up: intro alongside postings, repeatable wild spots, EXP by rival tier, shared city plan districts; 2026-11-08: capture postings pay 50 Holos + 1 Light Buddy Unit)",
+  "decision": "Pak rulings 2026-11-07 (Mission Board question cards + follow-up: intro alongside postings, repeatable wild spots, EXP by rival tier, shared city plan districts; 2026-11-08: capture postings pay 50 Holos + 1 Light Buddy Unit; 2026-12-02 ruling 8: beast postings point at HoloZone beasts (Tide Hollow / Sky Reach, drawn only while the zones are open for the pilot), open guild_court postings are retargeted in place, wire shape unchanged, posting copy approved)",
   "callable": "missionBoardHost",
   "contractDoc": "functions/src/missionBoard/README.md",
   "operations": {
@@ -66,12 +66,23 @@
     }
   },
   "beastTargets": {
+    "tide_hollow": {
+      "districtId": "D07",
+      "zoneTier": 1
+    },
+    "sky_reach": {
+      "districtId": "D07",
+      "zoneTier": 2
+    }
+  },
+  "legacyBeastTargets": {
     "guild_court": {
       "districtId": "D04",
       "site": {
         "x": 22.5,
         "z": -58.5
-      }
+      },
+      "issued": false
     }
   },
   "rivalTargets": {

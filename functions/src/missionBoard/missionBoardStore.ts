@@ -8,12 +8,12 @@ import { tierForWins } from '../lib/rivalLadder';
 import { HoloZoneError, readHoloZoneRuns } from '../lib/holoZoneRuns';
 import { INTRO_QUEST_STEPS, IntroQuestError, introStatus, readIntroQuestState, readRivalWinsForQuest } from '../lib/introQuests';
 import {
-  BoardCandidates, BoardFacts, boardView, claimPosting, factsNeeded, KURAI_GARDEN_ENCOUNTER, KURAI_GARDEN_SPOT, freshBoard, MISSION_BOARD_SCHEMA,
-  MissionBoardDoc, MissionBoardError, missionBoardBalances, readBoard, refillBoard, validateMissionBoardCommand,
+  BEAST_TARGETS, BoardCandidates, BoardFacts, boardView, claimPosting, factsNeeded, KURAI_GARDEN_ENCOUNTER, KURAI_GARDEN_SPOT, freshBoard, MISSION_BOARD_SCHEMA,
+  MissionBoardDoc, MissionBoardError, missionBoardBalances, readBoard, refillBoard, retargetCourtPostings, validateMissionBoardCommand,
 } from '../lib/missionBoard';
 import { transactIntroQuest } from '../quests/introQuestStore';
 import { gatheringRoster } from '../story/arenaGathering';
-import { readStoryFlags, StoryError } from '../story/storyFlags';
+import { holoZonesArcBuiltFor, readStoryFlags, StoryError } from '../story/storyFlags';
 
 /**
  * Mission Board store (contract: ./README.md). Board state lives at missionBoards/{uid}: top-level, server-only
@@ -47,13 +47,17 @@ const encountersOf = (session: SessionLike): EncounterLike[] => Array.isArray(se
  * What the generator may draw: citizens once the Arena gathering was seen; capture spots = Unity's 11 repeatable wild
  * spots. A disabled session offers no capture spot. The Research Garden KURAI (kurai_garden) is no longer issued (Pak,
  * 2026-11-08); a kurai_garden posting already on a board still reads and completes (CAPTURE_SPOTS keeps it).
+ * Beast zones (ruling 8, owner 2026-12-02): every HoloZone beast target while the zones are open for the pilot (the zone gate's own
+ * rule, holoZonesArcBuiltFor), else none.
  */
 export function boardCandidates(uid: string, profile: Record<string, unknown>, session: SessionLike, sessionExists: boolean): BoardCandidates {
-  const citizens = guard(() => readStoryFlags(profile.storyFlags)).arenaGatheringSeen
+  const flags = guard(() => readStoryFlags(profile.storyFlags));
+  const citizens = flags.arenaGatheringSeen
     ? gatheringRoster(uid).map(c => ({ citizenId: c.citizenId, pilotName: c.pilotName })) : [];
   const captureTargets: string[] = [];
   if (!sessionExists || session?.enabled === true) captureTargets.push(...CITY_WILD_SPOTS.map(s => s.spotId));
-  return { citizens, captureTargets };
+  const beastZones = holoZonesArcBuiltFor(flags) ? BEAST_TARGETS.map(t => t.zoneId) : [];
+  return { citizens, captureTargets, beastZones };
 }
 
 /** Spot cycles checked for a capture since a posting went up: the current one and the two before it. */
@@ -131,6 +135,9 @@ export async function transactMissionBoard(db: Firestore, uid: string, raw: unkn
     const stored = readBoard(boardSnap.exists ? boardSnap.data() : undefined);
     let board = stored ? refillBoard(stored, uid, candidates, nowMs).board : freshBoard(uid, seed, candidates, nowMs);
     const facts = await gatherFacts(db, tx, uid, board, session.data() as SessionLike, session.exists);
+    // Ruling 8 (owner, 2026-12-02): open court beast postings move to a HoloZone in place. No extra read: a court posting is a beast
+    // posting, so holoZoneRuns was read above. status writes the board below every time; a claim persists it (r.board or board !== stored).
+    board = retargetCourtPostings(board, uid, candidates, facts).board;
     if (command.operation === 'status') {
       const view = boardView(board, facts, board.seenThroughMs, tier);
       board = { ...board, seenThroughMs: Math.max(board.seenThroughMs, nowMs) };
