@@ -132,9 +132,11 @@ test('missing owned squad refuses resolver admission and callable exposes typed 
  try {await assert.rejects(()=>rivalBattleHost.run({auth:{uid},data:{...base,operation:'issue'}}),e=>e.code==='failed-precondition'&&e.details.rejectionCode==='squad_required');}
  finally{if(prior===undefined)delete process.env.HOLOCITY_RIVAL_ISSUE_RESOLVER;else process.env.HOLOCITY_RIVAL_ISSUE_RESOLVER=prior;}
 });
-test('existing 40% KO issue recovery remains and stored malformed resolver fails closed',async()=>{
- const uid=await setup({holobotVitals:{ace:{currentHealth:0,maxHealth:500}}});const i=await call(uid,{operation:'issue'});
- const b=await record(uid,i.battleId);assert.equal(b.issuedVitals.ace.currentHealth,i.playerCombatants[0].maxHealth*.4);
+// ko-return-25 (2026-11-12) removed the 40% KO issue recovery; the malformed-resolver half runs on a healthy issue.
+test('a KO bot is refused at issue (ko-return-25) and stored malformed resolver fails closed',async()=>{
+ const ko=await setup({holobotVitals:{ace:{currentHealth:0,maxHealth:150,hpUpdatedAt:now}}});await assert.rejects(()=>call(ko,{operation:'issue'}),/holobot_ko/);
+ const uid=await setup({holobotVitals:{ace:{currentHealth:60,maxHealth:150,hpUpdatedAt:now}}});const i=await call(uid,{operation:'issue'});
+ const b=await record(uid,i.battleId);assert.equal(b.issuedVitals.ace.currentHealth,60);
  assert.equal(b.duel.input.player[0].currentHealth,Math.floor(b.issuedVitals.ace.currentHealth));
  await db.doc(`rivalBattles/${uid}/battles/${i.battleId}`).update({'duel.input.seed':-1});
  await assert.rejects(()=>call(uid,{operation:'settle',battleId:i.battleId,playerIntents:['strike']},now+20000),/unavailable/);

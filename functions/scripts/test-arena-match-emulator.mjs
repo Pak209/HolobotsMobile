@@ -31,7 +31,7 @@ async function setup(extra = {}) {
     travelSquad: { schemaVersion: 'travel-squad-1', revision: 1, holobotIds: ['ace'] },
     buddyUnits: { light: 0, medium: 0, heavy: 0 }, arenaPassses: 3,
     holosTokens: 1000, syncPoints: 0, wins: 0, losses: 0, emergencyPatches: 3,
-    holobotVitals: { ace: { currentHealth: 60, maxHealth: 172 } }, ...extra,
+    holobotVitals: { ace: { currentHealth: 60, maxHealth: 172, hpUpdatedAt: T0 } }, ...extra,
   });
   return uid;
 }
@@ -134,9 +134,12 @@ test('invalid issue identities, affordability, KO and malformed vitals never deb
   const cases = [
     [{}, { holobotId: 'wolf' }, /invalid|unavailable|not_owned/],
     [{ holobots: [bot(), bot()] }, {}, /invalid|unavailable|ambiguous/],
-    [{ holobotVitals: { ace: { currentHealth: 0, maxHealth: 172 } } }, {}, /holobot_ko/],
+    [{ holobotVitals: { ace: { currentHealth: 0, maxHealth: 172, hpUpdatedAt: T0 } } }, {}, /holobot_ko/],
     [{ holobotVitals: { ace: { currentHealth: -1, maxHealth: 172 } } }, {}, /unavailable|invalid/],
     [{ holobotVitals: { ace: { currentHealth: 173, maxHealth: 172 } } }, {}, /unavailable|invalid/],
+    // auto-heal-1: stamped malformed rows (real damaged rows carry hpUpdatedAt) must fail raw validation before regen too.
+    [{ holobotVitals: { ace: { currentHealth: -1, maxHealth: 172, hpUpdatedAt: T0 } } }, {}, /unavailable|invalid/],
+    [{ holobotVitals: { ace: { currentHealth: 173, maxHealth: 172, hpUpdatedAt: T0 } } }, {}, /unavailable|invalid/],
     [{ holosTokens: 49 }, {}, /insufficient|afford|funds/],
     [{ arenaPassses: 0 }, { paymentMethod: 'pass' }, /insufficient|afford|passes/],
     [{}, { tierId: 'invented' }, /invalid/],
@@ -229,7 +232,7 @@ test('five concurrent settlements award once and every retry returns the durable
 
 test('paid A → paid B → A replay cannot repay A, overwrite B lease, or erase A receipt', async () => {
   const uid = await setup(); const a = await issue(uid, 'paid_match_a'); await start(uid, a.matchId);
-  const first = await settle(uid, a.matchId);
+  const first = await settle(uid, a.matchId, { playerFinalHealth: 50 });
   const b = await issue(uid, 'paid_match_b', {}, SETTLED + 1000);
   const before = await state(uid);
   const replay = await settle(uid, a.matchId, {}, SETTLED + 2000);
@@ -639,7 +642,7 @@ test('malformed current entrant progression fails before the XP loop or any sett
     await db.doc(`users/${uid}`).update({ holobots: [{ ...profile.holobots[0], ...fields }, profile.holobots[1]] });
     await settle(uid, issued.matchId);
     const ace = (await user(uid)).holobots[0];
-    assert.equal(ace.level, 4, JSON.stringify(fields)); assert.equal(ace.nextLevelExp, 2500, JSON.stringify(fields));
+    assert.equal(ace.level, 4, JSON.stringify(fields)); assert.equal(ace.nextLevelExp, 1800, JSON.stringify(fields));
   }
   const uid = await setup({ holobots: [{ name: 'UNRECOGNIZED_SPECIES', level: 1, experience: 0, nextLevelExp: 400, attributePoints: 0 }], holobotVitals: {} });
   await refused(uid, () => call(uid, issueData('unknown_owned_species', { holobotId: 'unrecognized_species' })), /invalid_request|unavailable/);
@@ -647,7 +650,7 @@ test('malformed current entrant progression fails before the XP loop or any sett
 
 test('altered valid-shaped terminal report replays the original ruling without touching a newer lease', async () => {
   const uid = await setup(); const a = await issue(uid, 'terminal_report_a'); await start(uid, a.matchId);
-  const original = await settle(uid, a.matchId);
+  const original = await settle(uid, a.matchId, { playerFinalHealth: 50 });
   const b = await issue(uid, 'terminal_report_b', {}, SETTLED + 1000);
   const before = await state(uid);
   const changed = await settle(uid, a.matchId, { playerFinalHealth: 0, opponentFinalHealth: 1, combosCompleted: 25, perfectDefenses: 25 }, SETTLED + 2000);
@@ -680,7 +683,7 @@ test('fresh-client resume without IDs discovers absent, open, expired and latest
   await discover(T0 + 3, a.matchId, 'active');
   const expired = a.record.expiresAtMs + 1;
   await discover(expired, a.matchId, 'active');
-  const cancelled = await call(uid, { operation: 'cancel', matchId: a.matchId, playerFinalHealth: 25 }, expired);
+  const cancelled = await call(uid, { operation: 'cancel', matchId: a.matchId, playerFinalHealth: 50 }, expired);
   const terminal = await discover(expired + 1, a.matchId, 'expired');
   assert.deepEqual(terminal.match.settlementReceipt, cancelled.match.settlementReceipt);
   const b = await issue(uid, 'discovery_match_b', {}, expired + 2);
@@ -787,7 +790,7 @@ test('KNOWN-BAD (hardening-2): a 0.5 s scripted win is still refused too_fast un
 
 test('S1 clamp: combos / perfect defenses are bounded by the recorded receipt length; the stored report and EXP use the clamped values', async () => {
   const uid = await setup();
-  const { issued, reply } = await played(uid, 'clamp_floor', { combosCompleted: 25, perfectDefenses: 25 });
+  const { issued, reply } = await played(uid, 'clamp_floor', { combosCompleted: 25, perfectDefenses: 25, playerFinalHealth: 50 });
   const combos = Math.floor(ARENA_MIN_SETTLE_MS_CPU / ARENA_MS_PER_COMBO), perfects = Math.floor(ARENA_MIN_SETTLE_MS_CPU / ARENA_MS_PER_PERFECT_DEFENSE);
   const r = issued.record.rules, receipt = reply.match.settlementReceipt;
   assert.deepEqual([receipt.report.combosCompleted, receipt.report.perfectDefenses], [combos, perfects]);
@@ -803,12 +806,12 @@ test('S1 clamp: combos / perfect defenses are bounded by the recorded receipt le
 
 test('S1 cap: ARENA_CPU_DAILY_PAYOUT_CAP paid settles per UTC day; the next settle closes with HP but pays nothing; the next UTC day pays again', async () => {
   const uid = await setup({ holosTokens: 5000 });
-  const first = await played(uid, 'cap_first');
+  const first = await played(uid, 'cap_first', { playerFinalHealth: 50 });
   assert.deepEqual(await payouts(uid), { schemaVersion: ARENA_CPU_PAYOUTS_SCHEMA, day: new Date(T0).toISOString().slice(0, 10), paidSettles: 1 });
   assert.equal(first.reply.match.settlementReceipt.settlement.payoutWithheld, undefined);
   // Fast-forward the server-only ledger to the cap boundary (the loop itself is covered above).
   await db.doc(`arenaMatches/${uid}/ledger/cpuPayouts`).set({ schemaVersion: ARENA_CPU_PAYOUTS_SCHEMA, day: new Date(T0).toISOString().slice(0, 10), paidSettles: ARENA_CPU_DAILY_PAYOUT_CAP - 1 });
-  const last = await played(uid, 'cap_last', {}, ARENA_MIN_SETTLE_MS_CPU, SETTLED + 1000);
+  const last = await played(uid, 'cap_last', { playerFinalHealth: 50 }, ARENA_MIN_SETTLE_MS_CPU, SETTLED + 1000);
   assert.equal(last.reply.match.settlementReceipt.settlement.holos, last.issued.record.rules.holos, 'the cap-th settle still pays');
   assert.equal((await payouts(uid)).paidSettles, ARENA_CPU_DAILY_PAYOUT_CAP);
   const before = await user(uid);

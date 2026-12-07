@@ -27,7 +27,7 @@ async function setup(extra = {}) {
   const uid = `hostcrawl_${Date.now()}_${serial++}`;
   await db.doc(`users/${uid}`).set({
     storyFlags: FLAGS,
-    holobots: [{ name: 'ACE', level: 4, experience: 1700, nextLevelExp: 2500, rank: 'Starter', attributePoints: 1, boostedAttributes: { attack: 3 } }],
+    holobots: [{ name: 'ACE', level: 4, experience: 1700, nextLevelExp: 1800, rank: 'Starter', attributePoints: 1, boostedAttributes: { attack: 3 } }],
     travelSquad: { schemaVersion: 'travel-squad-1', revision: 1, holobotIds: ['ace'] },
     buddyUnits: { light: 0, medium: 0, heavy: 0 }, arenaPassses: 3, holosTokens: 1000, syncPoints: 0, wins: 0, losses: 0,
     ...extra,
@@ -48,8 +48,9 @@ async function playWin(uid, holobotId = 'ace') {
 // ---- RC7: arena admission of legacy-shaped holobots --------------------------------------------------------------
 
 const LEGACY = {
-  // Web-era row: mobile config/holobots.ts wrote nextLevelExp 100 at LV1 (the server threshold is 400), no boosts.
-  webEra: { name: 'KUMA', level: 1, experience: 150, nextLevelExp: 100, rank: 'Rookie', attributePoints: 1 },
+  // Web-era row: mobile config/holobots.ts wrote nextLevelExp 100 at LV1 (the server threshold is 200), no boosts. 50 XP + the
+  // rookie win's 95 = 145: past the stale 100 (would level) but under the real 200 (must not).
+  webEra: { name: 'KUMA', level: 1, experience: 50, nextLevelExp: 100, rank: 'Rookie', attributePoints: 1 },
   missingBoosts: { name: 'ACE', level: 4, experience: 1700, nextLevelExp: 2500, rank: 'Starter', attributePoints: 1 },
   staleNextLevelExp: { name: 'ACE', level: 4, experience: 1700, nextLevelExp: 1600, rank: 'Starter', attributePoints: 1, boostedAttributes: { attack: 3 } },
   nullFields: { name: 'ACE', level: 4, experience: 1700, nextLevelExp: null, rank: 'Starter', attributePoints: null, boostedAttributes: null },
@@ -71,13 +72,18 @@ for (const [label, bot] of Object.entries(LEGACY)) {
     const expected = applyHolobotExperience(canonical, settled.match.settlementReceipt.settlement.awardedExp);
     assert.deepEqual(stored, expected);
     assert.ok(stored.level <= expected.level && stored.attributePoints === expected.attributePoints);
-    // A stale lower threshold no longer levels the bot early: the web-era LV1 row stays LV1 under 400.
-    if (label === 'webEra') { assert.equal(stored.level, 1); assert.equal(stored.nextLevelExp, 400); }
+    // A stale lower threshold no longer levels the bot early: 50 + 95 = 145 XP clears the stale 100 but not the real 200
+    // (early-progression-1), so the web-era LV1 row stays LV1 with next 200. Honouring the stale 100 would give LV2 / next 500.
+    if (label === 'webEra') {
+      assert.equal(settled.match.settlementReceipt.settlement.awardedExp, 95, 'the rookie CPU win row (no combos, no booster)');
+      assert.deepEqual([stored.level, stored.experience, stored.nextLevelExp, stored.rank, stored.attributePoints], [1, 145, 200, 'Rookie', 1]);
+    }
     const audit = await repairs(uid);
-    if (label === 'missingBoosts') { assert.deepEqual(audit, [], 'an absent boostedAttributes is already canonical'); return; }
+    if (label === 'missingBoosts') { assert.deepEqual(audit.map(a => a.changes), [[{ path: 'holobots.ace.nextLevelExp', before: 'number:2500', after: 'number:1800' }]], 'only the old-curve threshold is repaired'); return; }
     assert.equal(audit.length, 1, 'the heal is persisted at issue and audited once (settle finds it canonical)');
     assert.equal(audit[0].schemaVersion, 'account-repair-1');
     assert.equal(audit[0].source, 'arenaMatchHost.issue');
+    if (label === 'webEra') assert.deepEqual(audit[0].changes, [{ path: 'holobots.kuma.nextLevelExp', before: 'number:100', after: 'number:200' }], 'the stale 100 is replaced by the real 200 at issue');
   });
 }
 
@@ -89,7 +95,7 @@ test('RC7 a canonical holobot writes no repair entry', async () => {
 
 test('RC7 an unhealable record is refused as non-transient holobot_record_invalid with a reason, writing nothing', async () => {
   const cases = [
-    [{ name: 'ACE', level: 1, experience: 450, nextLevelExp: 500 }, 'experience_over_level'], // XP past LV1's 400: a heal would be a level grant.
+    [{ name: 'ACE', level: 1, experience: 450, nextLevelExp: 500 }, 'experience_over_level'], // XP past LV1's threshold (200; 400 on the old curve): a heal would be a level grant.
     [{ name: 'ACE', level: '4', experience: 1700 }, 'level_malformed'],
     [{ name: 'ACE', level: 4, experience: -1 }, 'experience_malformed'],
     [{ name: 'ACE', level: 4, experience: 1700, attributePoints: -2 }, 'attribute_points_malformed'],

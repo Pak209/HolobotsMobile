@@ -43,9 +43,9 @@ test('v3 settle{fielded} writes Holobot XP once; duplicates replay the progressi
   const i = await v3(uid, { operation: 'issue' }, T0 - L.RIVAL_MIN_WIN_MS);
   const s = await v3(uid, { operation: 'settle', battleId: i.battleId, didWin: true, fielded: ['ace', 'kuma'] });
   assert.equal(s.schemaVersion, 'rival-battle-3'); assert.equal(s.alreadyProcessed, false); assert.equal(s.tierAfter, 2);
-  assert.deepEqual(s.progression.map(r => [r.holobotId, r.expGained, r.levelBefore, r.levelAfter]), [['ace', 180, 4, 4], ['kuma', 180, 1, 2]]);
+  assert.deepEqual(s.progression.map(r => [r.holobotId, r.expGained, r.levelBefore, r.levelAfter]), [['ace', 180, 4, 5], ['kuma', 180, 1, 3]]);
   let u = await user(uid);
-  assert.deepEqual(u.holobots[0], P.applyHolobotExperience(bots()[0], 180)); assert.equal(u.holobots[1].level, 2); assert.equal(u.holobots[1].attributePoints, 1);
+  assert.deepEqual(u.holobots[0], P.applyHolobotExperience(bots()[0], 180)); assert.deepEqual(u.holobots[1], P.applyHolobotExperience(bots()[1], 180)); assert.equal(u.holobots[1].level, 3);
   assert.deepEqual(u.holobots[2], bots()[2]); assert.equal(u.rivalWins, 26); assert.deepEqual(u.buddyUnits, light(1));
   const dupes = await Promise.all(Array.from({ length: 4 }, () => v3(uid, { operation: 'settle', battleId: i.battleId, didWin: true, fielded: ['ace', 'kuma'] }, T0 + 1000)));
   for (const d of dupes) { assert.equal(d.alreadyProcessed, true); assert.deepEqual(d.progression, s.progression); }

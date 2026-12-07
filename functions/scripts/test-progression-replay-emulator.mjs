@@ -157,10 +157,10 @@ test('(c) a retried claim replays the stored receipt (alreadyProcessed), host an
   assert.equal(host.ok && legacy.ok, true);
   for (const legacyTimers of [true, false]) {
     const replayHost = await transactClaimQuestRun(db, uid, { questRunId: r.questRun.id }, T + MIN, { legacyTimers }, 0.99);
-    assert.deepEqual(replayHost, { ...host.value, alreadyProcessed: true }, 'same outcome, not re-rolled');
+    { const { partsGranted, ...rest } = host.value; assert.deepEqual(partsGranted, []); assert.deepEqual(replayHost, { ...rest, alreadyProcessed: true }, 'same outcome except partsGranted'); }
   }
   const replayLegacy = await transactClaimQuestRun(db, uid, { questRunId: 'quest_1792000000000_cccccc' }, T + MIN, LEGACY, 0.99);
-  assert.deepEqual(replayLegacy, { ...legacy.value, alreadyProcessed: true });
+  { const { partsGranted, ...rest } = legacy.value; assert.deepEqual(replayLegacy, { ...rest, alreadyProcessed: true }); }
   const t = await setup();
   await transactStartTrainingSession(db, t, { courseId: 'attack', holobotName: 'KUMA', requestId: 'receipt_t_01' }, T, 0);
   assert.deepEqual(await transactClaimTrainingSession(db, t, T + 30 * MIN, { legacyTimers: false }), { claimed: true });

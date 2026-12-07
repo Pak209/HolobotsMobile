@@ -35,8 +35,9 @@ test('known-bad (b2): KO ace -> Emergency Patch -> next rival issue is NOT below
  assert.equal(await issueAce(uid),r.result.currentHealth,'rival issue presents the healed value');
 });
 
-test('control: an UNHEALED KO bot still enters its next rival duel at the 40 % fallback (#57 unchanged)',async()=>{
- const {uid,max}=await aceAt(()=>0);assert.equal(await issueAce(uid),max*.4);
+// ko-return-25 + active-lead-ko-1 (2026-11-12) replaced the issue-time 40 % fallback (#57): an unhealed KO squad mate sits the duel out.
+test('control: an UNHEALED KO squad mate sits out its next rival duel and keeps 0 HP (ko-return-25)',async()=>{
+ const {uid}=await aceAt(()=>0);const i=await rival(uid,{operation:'issue',healthSchema:'rival-health-1'});assert.equal(i.playerCombatants.find(p=>p.holobotId==='ace'),undefined,'KO squad mate sits out');assert.deepEqual(i.playerCombatants.map(p=>p.holobotId),['shadow','kuma']);assert.equal((await get(uid)).holobotVitals.ace.currentHealth,0);
 });
 
 for(const [label,hpOf] of [['KO (0 HP)',()=>0],['wounded below the floor (20 %)',m=>Math.round(m*.2)],['healthy (60 %)',m=>Math.round(m*.6)]]){
@@ -71,7 +72,7 @@ test('duel_repair: a KO bench bot healed mid rival duel starts from the floor; s
 
 test('a non-multiple-of-five max (192) gets a clean host number: no float noise in the {hp}/{max} the client prints',async t=>{
  // 192*.4 + 192*.25 is 124.80000000000001 in doubles; Unity HealingItems.UsedLine prints result.currentHealth verbatim.
- const uid=await setup();await db.doc(`users/${uid}`).update({holobotVitals:{ace:{currentHealth:0,maxHealth:192}}});
+ const uid=await setup();await db.doc(`users/${uid}`).update({holobotVitals:{ace:{currentHealth:0,maxHealth:192,hpUpdatedAt:Date.now()}}});
  const r=await item(uid,'item.emergency_patch','ace','p192');t.diagnostic(`KO + Patch at max 192 = ${r.result.currentHealth}/${r.result.maxHealth}`);
  assert.equal(r.result.currentHealth,124.8);assert.equal((await get(uid)).holobotVitals.ace.currentHealth,124.8);
 });

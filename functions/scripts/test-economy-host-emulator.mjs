@@ -207,7 +207,7 @@ test('step 4: the Kit table is every boundary of the mobile rank table (1/2/11/2
 });
 
 test('step 4: Rookie -> Starter through a zone settle grants one Kit (known-bad main: 0)', async () => {
-  const uid = await setup({ holobots: [{ name: 'ACE', level: 1, experience: 399, nextLevelExp: 400, attributePoints: 0 }], travelSquad: squad(['ace']) });
+  const uid = await setup({ holobots: [{ name: 'ACE', level: 1, experience: 199, nextLevelExp: 200, attributePoints: 0 }], travelSquad: squad(['ace']) });
   await run(uid, 3, false, T0);
   const p = await user(uid);
   assert.equal(p.holobots[0].level, 2);

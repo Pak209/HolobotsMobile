@@ -115,7 +115,7 @@ test('review: new terminal replay request ID is reserved and cannot later buy or
 });
 test('review: actual callable maps KO and malformed shared-domain state to documented refusal',async()=>{
  process.env.HOLOCITY_ZONE_EXPEDITION_CONFIG=JSON.stringify(CONFIG);
- try{for(const [extra,expected] of [[{holobotVitals:{ace:{currentHealth:0,maxHealth:100}}},'holobot_ko'],[{storyFlags:{arenaGatheringSeen:true,tournamentsWon:3,arenaArcBuilt:true,holoZonesArcBuilt:false}},'zone_locked'],[{storyFlags:{arenaArcBuilt:true,tournamentsWon:0}},'unavailable'],[{travelSquad:{bad:true}},'unavailable'],[{itemStocks:{repair_kit:-1}},'unavailable']]){
+ try{for(const [extra,expected] of [[{holobotVitals:{ace:{currentHealth:0,maxHealth:100,hpUpdatedAt:Date.now()}}},'holobot_ko'],[{storyFlags:{arenaGatheringSeen:true,tournamentsWon:3,arenaArcBuilt:true,holoZonesArcBuilt:false}},'zone_locked'],[{storyFlags:{arenaArcBuilt:true,tournamentsWon:0}},'unavailable'],[{travelSquad:{bad:true}},'unavailable'],[{itemStocks:{repair_kit:-1}},'unavailable']]){
   const uid=await setup(extra);await assert.rejects(()=>holoZoneHost.run({auth:{uid},data:cmd('issue',{repairKits:0,carryExtractionCharge:false})}),e=>e.details?.rejectionCode===expected&&e.code!=='internal');
  }}finally{delete process.env.HOLOCITY_ZONE_EXPEDITION_CONFIG;}
 });

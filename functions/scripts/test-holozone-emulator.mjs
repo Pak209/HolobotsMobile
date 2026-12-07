@@ -42,7 +42,7 @@ test('issue → settle → replay: server uuid, travel squad snapshot, XP writte
   const results = await Promise.all(Array.from({ length: 5 }, () => call(uid, { operation: 'settle', runId: i.runId, kills: 3, bossDefeated: false, fielded: ['ace', 'kuma'] })));
   assert.equal(results.filter(r => !r.alreadyProcessed).length, 1, 'exactly one first settle');
   const s = results.find(r => !r.alreadyProcessed);
-  assert.deepEqual(s.progression.map(r => [r.holobotId, r.expGained, r.levelBefore, r.levelAfter]), [['ace', 123, 4, 4], ['kuma', 123, 1, 2]]);
+  assert.deepEqual(s.progression.map(r => [r.holobotId, r.expGained, r.levelBefore, r.levelAfter]), [['ace', 123, 4, 5], ['kuma', 123, 1, 2]]);
   for (const r of results) { assert.deepEqual(r.settlement, s.settlement); assert.deepEqual(r.progression, s.progression); }
   const u = await user(uid);
   assert.deepEqual(u.holobots[0], P.applyHolobotExperience(bots()[0], 123)); assert.equal(u.holobots[1].level, 2); assert.deepEqual(u.holobots[2], bots()[2]);
