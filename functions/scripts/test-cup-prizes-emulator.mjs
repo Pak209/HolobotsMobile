@@ -79,14 +79,23 @@ test('all three cups in order; Rare adds the Heavy Unit; the ledger stops a seco
   assert.equal(end.blueprints.ace, before.blueprints.ace + (paid.blueprints.holobotKey === 'ace' ? paid.blueprints.amount : 0));
 });
 
-test('malformed prize ledger fails closed: no win recorded, nothing paid', async () => {
+// Seed-collision fix: the bracket close commits the ordinary Arena match payout (Holos + blueprints for the defeated final
+// opponent's key) in its own transaction before the cup step reads the malformed ledger, the same payout the sibling tests
+// subtract. The old `blueprints.ace == 0` failed whenever the random bracket put ACE in the final. Only the cup prize is
+// refused: no win, ledger untouched, Holos and ACE blueprints move by the Arena share alone.
+test('malformed prize ledger fails closed: no win recorded, no cup prize paid', async () => {
   const uid = await setup();
   const id = (await issue(uid, 'starter')).matchId;
+  const before = await user(uid);
   let r = await call(uid, 'start', id);
   await db.doc(`cupPrizes/${uid}`).set({ schemaVersion: 'nope' });
   await assert.rejects(async () => { while (!r.bracket.done) r = await call(uid, 'advance', id, { expectedRound: r.bracket.round }); }, e => e.code === 'unavailable');
-  const u = await user(uid);
-  assert.equal(u.storyFlags.tournamentsWon, 0); assert.equal(u.blueprints?.ace ?? 0, 0);
+  const u = await user(uid), match = (await db.doc(`arenaMatches/${uid}/matches/${id}`).get()).data();
+  const paid = match.settlementReceipt.settlement, arenaAce = paid.blueprints.holobotKey === 'ace' ? paid.blueprints.amount : 0;
+  assert.equal(u.storyFlags.tournamentsWon, 0);
+  assert.deepEqual((await db.doc(`cupPrizes/${uid}`).get()).data(), { schemaVersion: 'nope' });
+  assert.equal(u.holosTokens, before.holosTokens + paid.holos, 'arena payout only');
+  assert.equal(u.blueprints?.ace ?? 0, (before.blueprints?.ace ?? 0) + arenaAce, 'arena payout only');
 });
 
 test('Workshop and purchase follow the cups on the real callable: locked is refused and not charged; a cup win opens it; owned parts stay', async () => {
