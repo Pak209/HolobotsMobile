@@ -87,3 +87,5 @@ export { cityEncounterHost } from "./city/cityEncounterHost";
 export { wildDuelHost } from "./city/wildDuelHost";
 // HoloCity Mission Board (Pak, 2026-11-07): the board postings Unity and Lite share (mission-board-1).
 export { missionBoardHost } from "./missionBoard/missionBoardHost";
+// desktop-telemetry-1 (ruling 4, 2026-12-02): the analytics + crash-report callable shipped desktop and phone Unity builds already call.
+export { desktopTelemetry } from "./desktop/desktopTelemetry";

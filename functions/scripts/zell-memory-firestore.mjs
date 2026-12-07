@@ -14,6 +14,7 @@ export function memoryFirestore() {
         const pending = []; let writing = false;
         const tx = {
           async get(ref) { if (writing) throw new Error('transaction read after write'); return snap(ref.path); },
+          async getAll(...refs) { return Promise.all(refs.map(ref => this.get(ref))); },
           set(ref, value) { writing = true; pending.push(['set', ref.path, clone(value)]); },
           update(ref, value) { writing = true; if (!rows.has(ref.path)) throw new Error('missing update'); pending.push(['update', ref.path, clone(value)]); },
           create(ref, value) { writing = true; if (rows.has(ref.path)) throw new Error('exists'); pending.push(['set', ref.path, clone(value)]); },

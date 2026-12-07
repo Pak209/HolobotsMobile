@@ -37,6 +37,7 @@ import { RIVAL_MIN_WIN_MS } from '../lib/rivalLadder';
 import { LEFT_BEFORE_FIGHT_FIELD, leftBeforeFightInWindow, readLeftBeforeFight } from '../lib/leftBeforeFight';
 import { rivalScalingEnabled } from '../lib/rivalScaling';
 import { FIRST_WIN_COLLECTION, FIRST_WIN_OF_DAY_MULTIPLIER, LIVE_WIN_BONUS_CAP, firstWinAvailable, firstWinRecord, firstWinWire, livePerformanceFromReceipt, utcDayOf } from '../lib/liveWinRewards';
+import { sweepDuelRun } from '../duels/duelRunLease';
 
 /**
  * early-progression-1 (Pak 2026-11-12): a NEW account's first Arena entry is free. createGenesisProfile writes the server-only
@@ -490,6 +491,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
     ...(c[FIGHT_INPUTS_CAPABILITY_FIELD] === undefined ? [] : [{duelInputs:c[FIGHT_INPUTS_CAPABILITY_FIELD]}]),...(c[FIGHT_RULES_CAPABILITY_FIELD] === undefined ? [] : [{fightRules:c[FIGHT_RULES_CAPABILITY_FIELD]}])])).digest('hex') : '';
   try {
     if (c.operation === 'issue' || c.operation === 'resume' || c.operation === 'settle') await sweepExpiredLiveMatch(firestore, uid, nowMs);
+    if (c.operation === 'issue') await sweepDuelRun(firestore, uid, nowMs, { supersedeUnbound: true });   // duel-run-lease-1: R2 / R3
     const fightPre = await preVerifyArenaFight(firestore, uid, c);
     const out = await firestore.runTransaction(async tx => {
       const userSnap = await tx.get(userRef);

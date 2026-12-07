@@ -110,7 +110,7 @@ test('after the intro chain: the first status issues three postings and persists
 
 test('candidates: citizens only after the Arena gathering; the 11 spots always; the garden KURAI never issued; none for a disabled session', () => {
   const p0 = baseUser();
-  assert.deepEqual(S.boardCandidates(UID, p0, undefined, false), { citizens: [], captureTargets: ALL_SPOTS });
+  assert.deepEqual(S.boardCandidates(UID, p0, undefined, false), { citizens: [], captureTargets: ALL_SPOTS, beastZones: ['tide_hollow', 'sky_reach'] });
   assert.equal(S.boardCandidates(UID, baseUser({ storyFlags: { arenaGatheringSeen: true } }), undefined, false).citizens.length, 8);
   const session = (ended) => ({ enabled: true, encounters: [{ encounterId: 'city_kurai_garden', holobotId: 'kurai', ended, captureOpen: true }] });
   assert.deepEqual(S.boardCandidates(UID, p0, session(false), true).captureTargets, ALL_SPOTS, 'the Research Garden KURAI is no longer issued');
@@ -139,6 +139,7 @@ async function boardWithPosting(db, kind, target, extraPosting = {}) {
   return p.postingId;
 }
 
+// Ruling 8: a court posting that a court win completed keeps the court (it is never retargeted) and pays as before.
 test('beast claim reads holoZoneRuns/{uid}: an earlier win is refused, a later win pays once and schedules the refill', async () => {
   const db = fakeDb();
   const id = await boardWithPosting(db, 'beast', 'guild_court', { reward: { holos: 100 } });
@@ -235,4 +236,112 @@ test('visit claim + refusals: unknown posting, missing user, malformed board fai
   db.put(`missionBoards/${UID}`, { schemaVersion: 'mission-board-1', slots: [] });
   await rejects(status(db), 'unavailable');
   await rejects(S.transactMissionBoard(db, 'ghost', { operation: 'status' }, T0, SEED), 'unavailable');
+});
+
+// ---- Ruling 8 (owner, 2026-12-02): beast postings point at HoloZone beasts; open court postings migrate in place.
+
+const F = require('../lib/story/storyFlags.js');
+const ZONES = ['tide_hollow', 'sky_reach'];
+/** A stored legacy court posting in slot 0 (the shape every pre-ruling-8 server issued), issued at T0. */
+async function boardWithCourtPosting(db, extra = {}) {
+  db.put(`users/${UID}`, baseUser({ holosTokens: 5, ...extra }));
+  db.put(`introQuests/${UID}`, completeIntro());
+  await status(db, T0);
+  const board = db.read(`missionBoards/${UID}`);
+  const s = board.slots[0].posting;
+  board.slots[0] = { posting: { ...s, kind: 'beast', title: 'Guild Court sweep', detail: 'Defeat an Error Beast at the Guild Court.', target: 'guild_court', holobotId: '', districtId: 'D04', reward: { holos: 100 }, issuedAtMs: T0 }, refillAtMs: null };
+  db.put(`missionBoards/${UID}`, board);
+  return s.postingId;
+}
+const zoneRun = (runId, zoneId, settledAtMs, o = {}) => ({ runId, zoneId, tier: zoneId === 'sky_reach' ? 2 : 1, squad: ['ace'], issuedAtMs: settledAtMs - 30_000, expiresAtMs: settledAtMs + 1e7, closedAtMs: null, progression: [],
+  settlement: { kind: 'beast', zoneId, tier: zoneId === 'sky_reach' ? 2 : 1, kills: 1, bossDefeated: false, fielded: ['ace'], didWin: true, combosCompleted: 1, perfectDefenses: 0, tableExp: 137, expPerHolobot: 137, expWithheld: false, settledAtMs, ...o } });
+
+test('ruling 8: status migrates a stored open guild_court posting in place and persists it; a zone win then completes it and the claim pays once', async () => {
+  const db = fakeDb();
+  const id = await boardWithCourtPosting(db);
+  const before = db.read(`missionBoards/${UID}`).slots[0].posting;
+  const st = await status(db, T0 + 10);
+  const p = st.postings[0];
+  assert.equal(p.postingId, id, 'same posting id');
+  assert.ok(ZONES.includes(p.target), `retargeted to a HoloZone: ${p.target}`);
+  assert.equal(p.kind, 'beast'); assert.equal(p.districtId, 'D07'); assert.equal(p.issuedAtMs, T0); assert.equal(p.state, 'open');
+  assert.equal(p.title, p.target === 'tide_hollow' ? 'Tide Hollow sweep' : 'Sky Reach sweep');
+  const stored = db.read(`missionBoards/${UID}`).slots[0].posting;
+  assert.deepEqual({ ...stored, target: before.target, title: before.title, detail: before.detail, districtId: before.districtId }, before, 'only target / title / detail / districtId changed');
+  assert.equal(stored.target, p.target, 'the migration is persisted');
+  const zone = p.target, other = ZONES.find(z => z !== zone);
+  // Another zone's win, a court win, a loss and a run settled before issue do not complete it.
+  db.put(`holoZoneRuns/${UID}`, { schemaVersion: 'holozone-runs-1', runs: [
+    zoneRun('11111111-1111-4111-8111-111111111111', other, T0 + 100), zoneRun('22222222-2222-4222-8222-222222222222', zone, T0 - 5),
+    zoneRun('33333333-3333-4333-8333-333333333333', zone, T0 + 200, { didWin: false }), zoneRun('44444444-4444-4444-8444-444444444444', 'guild_court', T0 + 300, { tier: 0 })] });
+  assert.equal((await status(db, T0 + 400)).postings[0].state, 'open');
+  await rejects(call(db, { operation: 'claim', postingId: id, requestId: 'z0' }, T0 + 400), 'not_complete');
+  assert.equal(db.read(`missionBoards/${UID}`).slots[0].posting.target, zone, 'a court win after the migration never moves it back');
+  // The zone's win after issue completes it; the claim pays 100 Holos + EXP once, and a replay is alreadyProcessed.
+  const runs = db.read(`holoZoneRuns/${UID}`).runs;
+  db.put(`holoZoneRuns/${UID}`, { schemaVersion: 'holozone-runs-1', runs: [...runs, zoneRun('55555555-5555-4555-8555-555555555555', zone, T0 + 500)] });
+  assert.equal((await status(db, T0 + 600)).postings[0].state, 'complete');
+  const r = await call(db, { operation: 'claim', postingId: id, requestId: 'z1' }, T0 + 700);
+  assert.deepEqual([r.alreadyProcessed, r.kind, r.granted.holos, r.granted.expPerHolobot], [false, 'beast', 100, 95]);
+  assert.equal(db.read(`users/${UID}`).holosTokens, 105);
+  const replay = await call(db, { operation: 'claim', postingId: id, requestId: 'z1' }, T0 + 800);
+  assert.equal(replay.alreadyProcessed, true); assert.equal(db.read(`users/${UID}`).holosTokens, 105);
+  await rejects(call(db, { operation: 'claim', postingId: id, requestId: 'z2' }, T0 + 800), 'already_claimed');
+});
+
+test('ruling 8: a claim persists the migration with its own write; a refused claim writes nothing', async () => {
+  const db = fakeDb();
+  const id = await boardWithCourtPosting(db);
+  // Slot 1 holds a visit posting (every other kind held, so the generator draws a visit).
+  const board = db.read(`missionBoards/${UID}`);
+  const visit = { ...M.generatePosting(UID, SEED, 91, ['beast', 'rival', 'capture'], { citizens: [], captureTargets: ALL_SPOTS }, T0), serial: 1 };
+  assert.equal(visit.kind, 'visit');
+  board.slots[1] = { posting: visit, refillAtMs: null };
+  db.put(`missionBoards/${UID}`, board);
+  await rejects(call(db, { operation: 'claim', postingId: id, requestId: 'n0' }, T0 + 10), 'not_complete');
+  assert.equal(db.read(`missionBoards/${UID}`).slots[0].posting.target, 'guild_court', 'refused: nothing written');
+  const r = await call(db, { operation: 'claim', postingId: visit.postingId, requestId: 'v9', destinationId: visit.target }, T0 + 20);
+  assert.equal(r.alreadyProcessed, false);
+  assert.ok(ZONES.includes(db.read(`missionBoards/${UID}`).slots[0].posting.target), 'the visit claim persisted the court posting\'s migration');
+  assert.ok(ZONES.includes(r.board.postings[0].target), 'and its reply shows it');
+  assert.equal(r.board.postings[0].postingId, id);
+});
+
+test('ruling 8: zones closed for the pilot: no beast posting on a fresh board, an open court posting untouched; open again: migrated', async () => {
+  const saved = F.STORY_HOLOZONES.openForAll;
+  F.STORY_HOLOZONES.openForAll = false;
+  try {
+    assert.deepEqual(S.boardCandidates(UID, baseUser(), undefined, false).beastZones, [], 'stored holoZonesArcBuilt false: no zone open');
+    assert.deepEqual(S.boardCandidates(UID, baseUser({ storyFlags: { holoZonesArcBuilt: true } }), undefined, false).beastZones, ZONES, 'control: the stored flag opens them');
+    for (let i = 0; i < 20; i++) {
+      const db = fakeDb();
+      const uid = `pilot_closed_${i}`;
+      db.put(`users/${uid}`, baseUser({ storyFlags: { holoZonesArcBuilt: false } }));
+      db.put(`introQuests/${uid}`, completeIntro());
+      const st = await S.transactMissionBoard(db, uid, { operation: 'status' }, T0, SEED);
+      assert.ok(st.postings.every(p => p.kind !== 'beast'), `${uid}: ${st.postings.map(p => p.kind)}`);
+    }
+    const db = fakeDb();
+    const id = await boardWithCourtPosting(db, { storyFlags: { holoZonesArcBuilt: false } });
+    const st = await status(db, T0 + 10);
+    assert.deepEqual([st.postings[0].postingId, st.postings[0].target, st.postings[0].districtId], [id, 'guild_court', 'D04'], 'left as it is');
+    // The same pilot once the zones open (the stored flag): the next status migrates it.
+    db.put(`users/${UID}`, { ...db.read(`users/${UID}`), storyFlags: { holoZonesArcBuilt: true } });
+    assert.ok(ZONES.includes((await status(db, T0 + 20)).postings[0].target));
+  } finally { F.STORY_HOLOZONES.openForAll = saved; }
+  assert.equal(F.STORY_HOLOZONES.openForAll, true, 'restored');
+});
+
+test('ruling 8: a court posting a court win completed keeps the court and pays; nothing issues the court again', async () => {
+  const db = fakeDb();
+  const id = await boardWithCourtPosting(db);
+  db.put(`holoZoneRuns/${UID}`, { schemaVersion: 'holozone-runs-1', runs: [zoneRun('66666666-6666-4666-8666-666666666666', 'guild_court', T0 + 50, { tier: 0 })] });
+  const st = await status(db, T0 + 60);
+  assert.deepEqual([st.postings[0].target, st.postings[0].state], ['guild_court', 'complete']);
+  assert.equal(db.read(`missionBoards/${UID}`).slots[0].posting.target, 'guild_court', 'stored as it was');
+  const r = await call(db, { operation: 'claim', postingId: id, requestId: 'c9' }, T0 + 70);
+  assert.equal(r.granted.holos, 100);
+  const after = await status(db, T0 + 70 + M.MISSION_BOARD_REFILL_MS);
+  assert.notEqual(after.postings[0].postingId, id, 'refilled');
+  for (const p of after.postings) assert.notEqual(p.target, 'guild_court');
 });

@@ -14,7 +14,8 @@ Fixture: `docs/contracts/mission-board-1.json`.
 
 | Ruling | Implementation |
 |---|---|
-| Four posting kinds | `beast` (defeat an Error Beast at a city spot), `rival` (beat a rival pilot), `capture` (link a wild Holobot), `visit` (go to a district landmark) |
+| Four posting kinds | `beast` (defeat an Error Beast in a HoloZone; see ruling 8 below), `rival` (beat a rival pilot), `capture` (link a wild Holobot), `visit` (go to a district landmark) |
+| Beast postings point at HoloZone beasts (ruling 8, 2026-12-02) | `target` is `tide_hollow` or `sky_reach` (district **D07**, Portal Terminal), drawn only while the HoloZones are open for the pilot (`holoZonesArcBuiltFor`, the zone gate's rule). The wire shape is unchanged (`kind` stays `beast`). Open `guild_court` postings are retargeted in place (see "Ruling 8 migration"). Copy approved by the owner: "Tide Hollow sweep" / "Defeat an Error Beast in Tide Hollow.", "Sky Reach sweep" / "Defeat an Error Beast in Sky Reach." |
 | Refill on clear | 3 slots per pilot, always filled. A claimed slot keeps its posting (`state:'claimed'`, `refillAtMs`) until `MISSION_BOARD_REFILL_MS` = 10 min after the claim. The next `status` / `claim` after that time puts up a new posting. |
 | Capture postings (2026-11-08) | **50 Holos + 1 Light Buddy Unit** (`MISSION_BOARD_CAPTURE_REWARD`, `reward.items: [{itemId:'buddy_light', quantity:1}]`), no EXP and no fragment. Granted through the Buddy Unit inventory (`withTierDelta`). A capture posting issued before this ruling also pays this. |
 | Rewards match existing payouts | beast / rival: `BATTLE_WIN_HOLOS` = **100 Holos** plus the battle table's win EXP at the pilot's **current rival tier** (`tierForWins(users/{uid}.rivalWins)`, the rival ladder's tier; no performance bonus: tier 0 = 95, 1 = 137, 2 = 180, …; EXP Booster doubles it) for **every travel-squad Holobot**. The tier is read at claim time; status shows `reward.exp` at the current tier (`rivalTier` on the reply), and a claimed posting shows what it paid (`granted.expTier`). About 1 in 3 also pays **1 `blueprint_fragment`** (shown in `reward.items` before the claim). Visits pay the intro visit amounts, **50 / 75 Holos**, with no EXP. Grants reuse `holosAfterGrant`, `awardBattleExperienceRaw` and `itemStocksAfterFragmentGrant` (the zone clear grant). |
@@ -43,8 +44,8 @@ Fixture: `docs/contracts/mission-board-1.json`.
                                                   // null once the intro chain is done; shown ahead of the postings
   "rivalTier": 2,                                 // the tier battle-posting EXP is ruled at
   "postings": [                                   // always 3, slot order, from day one
-    { "postingId": "mbp_0_9f…", "slot": 0, "kind": "beast", "title": "Guild Court sweep",
-      "detail": "Defeat an Error Beast at the Guild Court.", "target": "guild_court", "holobotId": "", "districtId": "D04",
+    { "postingId": "mbp_0_9f…", "slot": 0, "kind": "beast", "title": "Tide Hollow sweep",
+      "detail": "Defeat an Error Beast in Tide Hollow.", "target": "tide_hollow", "holobotId": "", "districtId": "D07",
       "reward": { "holos": 100, "exp": 180, "items": [{ "itemId": "blueprint_fragment", "quantity": 1 }] },
       "issuedAtMs": 1794067200000, "state": "open", "refillAtMs": null, "claimedAtMs": null },
     { "postingId": "mbp_1_…", "slot": 1, "kind": "visit", "target": "workshop", "holobotId": "", "districtId": "D08",
@@ -93,7 +94,7 @@ client-writable `users/{uid}` is never read for completion.
 
 | Kind | Target | Source | Rule |
 |---|---|---|---|
-| `beast` | `guild_court` | `holoZoneRuns/{uid}.runs[]` (the last 10 runs) | a settlement with `zoneId == target`, `didWin`, not `expWithheld` (a run under 20 s doesn't count), `settledAtMs > issuedAtMs` |
+| `beast` | `tide_hollow` · `sky_reach` (legacy: `guild_court`) | `holoZoneRuns/{uid}.runs[]` (the last 10 runs) | a settlement with `zoneId == target`, `didWin`, not `expWithheld` (a run under 20 s doesn't count), `settledAtMs > issuedAtMs`. A zone run is won with `kills >= 1` or the boss (the zone host's rule). Expedition clears (zone-run-3..6) write no `runs[].settlement` and don't count |
 | `rival` | `town_rival` · a citizen `citizenId` · `any` | `rivalBattles/{uid}/battles/*` where `settlement.settledAtMs > issuedAtMs` (ordered, limit 100) | `settlement.didWin` and `lineup.opponentPilot.pilotId` matches: `town_rival` = `rival_tier_<n>` (the ladder / Kaz row), a citizen id = that id exactly, `any` = any pilot (including Zell) |
 | `capture` | a spot id (`hare_harbor` … `gama_courtside`, or `kurai_garden`) | `wildEncounterSessions/{uid}/receipts/*` where `reply.captureResult.encounterId ==` each of the spot's encounter ids (the current cycle and the two before it; `city_kurai_garden` for the garden; limit 50 each) | `captureResult.captured` and the receipt's Firestore **createTime** `> issuedAtMs` (receipts have no timestamp field of their own) |
 | `visit` | `mission_board` · `marketplace` · `workshop` · `harbor` · `portal_terminal` | the request | `destinationId == target` (low-stakes trust, like the intro visits) |
@@ -105,10 +106,13 @@ and the target candidates. `seed` is random hex, stored when the board doc is fi
 the transaction, so retries draw the same postings. `serial` counts up for each posting. There is no `Math.random`.
 
 - **Kind:** chosen from the available kinds not held by another open slot. `capture` is available only when there
-  is a capture target. beast, rival and visit always are, so the 3 open slots never repeat a kind.
-- **beast:** `guild_court`, district **D04** (Guild + Dome): the plan site `sites.guildCourt` (22.5, -58.5) lies in
-  D04's zone polygon. It's a city court, so no HoloZone story gate applies. Neon Forest is left out because it is
-  gated by `holoZonesArcBuilt`.
+  is a capture target, and `beast` only while a HoloZone is open for the pilot. rival and visit always are, so the 3 open
+  slots never repeat a kind.
+- **beast (ruling 8):** `BEAST_TARGETS[pick % n]` over the zones open to the pilot (`BoardCandidates.beastZones`; omitted =
+  all), in this fixed order: `tide_hollow` (zone tier 1), `sky_reach` (zone tier 2). Both district **D07** (Portal Terminal,
+  (1, 118)): a shipped client that does not know the zone ids falls back to D07's visit point, the city's zone-travel
+  district. Neon Forest is left out (the first zone, reached through the city portal; not a ruling-8 target).
+  `guild_court` (D04, the Lite court) is never issued again (`LEGACY_COURT_TARGET`).
 - **rival:** `town_rival` (district D04, the Arena dome at (-22, -52.8)), `any` and the pilot's 8 Arena-gathering
   citizens from `gatheringRoster(uid)` (district D09, the Arena Gate kiosk at (-120, 70)); citizens only once
   `storyFlags.arenaGatheringSeen` is set.
@@ -121,6 +125,25 @@ the transaction, so retries draw the same postings. `serial` counts up for each 
   Terminal (1, 118) D07.
 - **Fragment:** byte 8 of the digest `% 3 == 0` adds 1 `blueprint_fragment` to a beast or rival posting.
 - **`postingId`:** `mbp_<serial>_<12 hex>`.
+
+## Ruling 8 migration (`retargetCourtPostings`)
+
+On every `status` and `claim`, after the fact reads (no extra read: an open court posting is a beast posting, so
+`holoZoneRuns` is already read), each slot whose posting is `kind:'beast'`, `target:'guild_court'`, unclaimed and not
+complete is retargeted **in place** to the zone the generator would draw for its serial (digest bytes 4..7 over the open
+zones). `postingId`, `serial`, `issuedAtMs`, `reward` and `claim:null` are kept; `target`, `title`, `detail` and `districtId`
+change. `status` persists it with its usual write; a successful `claim` persists it with the claim (a refused claim writes
+nothing, so the next `status` persists it).
+
+| Stored posting | Result |
+|---|---|
+| open court posting, no court win since issue | retargeted to `tide_hollow` / `sky_reach`, same `postingId` |
+| court posting already `complete` (a Lite court win after issue) | kept; claimable; its refill draws a zone posting |
+| claimed court posting, ledger rows | untouched |
+| zones closed for the pilot | no beast posting drawn; open court postings left as they are |
+
+Keeping `issuedAtMs` means a zone win already settled after the posting went up counts at once. An old server reading a
+migrated doc completes it by the same `zoneId == target` rule (rollback-safe); it never issues a zone posting itself.
 
 ## Districts
 
@@ -198,7 +221,8 @@ never reset. Grants go to `users/{uid}` (`holosTokens`, `holobots`, `itemStocks.
 transaction as the board write.
 
 Deploy (when Pak says so): `firebase deploy --project holobots-24046 --only functions:missionBoardHost,functions:cityEncounterHost`
-plus the rules (`firestore:rules`). The rival query uses the automatic single-field index on `settlement.settledAtMs`. The
+plus the rules (`firestore:rules`). Ruling 8 alone needs only `functions:missionBoardHost` (open court postings migrate on the
+first status / claim after it). The rival query uses the automatic single-field index on `settlement.settledAtMs`. The
 capture queries are one equality filter each. No composite index is needed.
 
 ## Daily district pickups (`dailyStatus` / `dailyClaim`, city-daily-2)

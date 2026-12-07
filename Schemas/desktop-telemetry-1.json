@@ -1,0 +1,209 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://holobots.local/schemas/desktop-telemetry-1.json",
+  "title": "desktopTelemetry callable: request and reply (desktop-telemetry-1)",
+  "description": "HolobotsMobile desktopTelemetry (ruling 4, 2026-12-02). The request is exactly what Unity's DesktopTelemetry (Telemetry/DesktopTelemetry.cs) sends from desktop and phone builds: {kind, sessionId, build, items}, plus the optional additive schemaVersion and platform (accepted from day one; Unity part B4 sends platform). Signed-in pilots only; the uid comes from the callable's auth, never from data. The envelope is strict: an unknown top-level key, a bad kind / sessionId / schemaVersion / platform, 0 or too many items, or more than 64,000 chars of JSON.stringify(item) in total is refused with invalid-argument {rejectionCode: invalid_request} and nothing is written. build is lenient (anything but printable ASCII of 64 chars or fewer is stored as \"unknown\"). Items are lenient: an item that breaks its shape below (or is over 4,096 chars raw) is dropped and counted in the reply, never the batch; only the listed keys are stored; crash text is truncated to the maxLength below and every stored string is PII-scrubbed (emails, JWTs, API keys, opaque tokens of 40+ chars, home and app-container paths, IPv4, the caller's uid). Limits per uid: 120 calls per UTC hour, 5,000 event items and 50 crash docs per UTC day; over a limit the reply is a success with throttled: true and nothing is written. With the HOLOCITY_TELEMETRY_OFF=1 kill switch the reply has off: true. Storage (server only, no client read path): telemetry/{uid} (limits meta), telemetry/{uid}/telemetryBatches (one doc per events call, 30 d) and telemetry/{uid}/telemetryCrashes (one doc per crash, 90 d), each with a TTL expireAt; account deletion removes the tree. Byte-identical in HolobotsMobile and HolobotsUnity.",
+  "oneOf": [
+    {
+      "$ref": "#/definitions/eventsRequest"
+    },
+    {
+      "$ref": "#/definitions/crashRequest"
+    }
+  ],
+  "definitions": {
+    "schemaVersion": {
+      "const": "desktop-telemetry-1"
+    },
+    "sessionId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{8,64}$",
+      "description": "Random per app process (Unity: Guid N, 32 lowercase hex). On the phone it spans every visit until the app is killed."
+    },
+    "build": {
+      "type": "string",
+      "description": "Application.version + \"/\" + buildGUID[0..8]. Lenient: stored as \"unknown\" unless printable ASCII of 1-64 chars."
+    },
+    "platform": {
+      "enum": [
+        "desktop",
+        "phone"
+      ]
+    },
+    "eventItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "n",
+        "t"
+      ],
+      "properties": {
+        "n": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,40}$"
+        },
+        "t": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 31536000,
+          "description": "Whole seconds since the client's telemetry session started."
+        },
+        "a": {
+          "type": "object",
+          "maxProperties": 8,
+          "propertyNames": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,23}$"
+          },
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ],
+            "maxLength": 64
+          },
+          "description": "Game ids, numbers and booleans only. The server drops (does not refuse) an entry that breaks this shape and keeps at most 8."
+        }
+      }
+    },
+    "crashItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "m",
+        "s",
+        "scene",
+        "up",
+        "log"
+      ],
+      "properties": {
+        "m": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Error or exception message (the client caps it at 400)."
+        },
+        "s": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Stack trace (the client caps it at 2000)."
+        },
+        "scene": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_ .()-]{0,64}$"
+        },
+        "up": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 31536000,
+          "description": "Whole seconds since the telemetry session started."
+        },
+        "log": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "The last log lines joined by newlines (the client caps it at 1500)."
+        }
+      }
+    },
+    "eventsRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "sessionId",
+        "build",
+        "items"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/definitions/schemaVersion"
+        },
+        "kind": {
+          "const": "events"
+        },
+        "sessionId": {
+          "$ref": "#/definitions/sessionId"
+        },
+        "build": {
+          "$ref": "#/definitions/build"
+        },
+        "platform": {
+          "$ref": "#/definitions/platform"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/definitions/eventItem"
+          }
+        }
+      }
+    },
+    "crashRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "sessionId",
+        "build",
+        "items"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/definitions/schemaVersion"
+        },
+        "kind": {
+          "const": "crash"
+        },
+        "sessionId": {
+          "$ref": "#/definitions/sessionId"
+        },
+        "build": {
+          "$ref": "#/definitions/build"
+        },
+        "platform": {
+          "$ref": "#/definitions/platform"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": {
+            "$ref": "#/definitions/crashItem"
+          }
+        }
+      }
+    },
+    "reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "stored",
+        "dropped"
+      ],
+      "description": "Clients ignore it today (DesktopTelemetry.cs never reads the reply).",
+      "properties": {
+        "schemaVersion": {
+          "$ref": "#/definitions/schemaVersion"
+        },
+        "stored": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50
+        },
+        "dropped": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50
+        },
+        "throttled": {
+          "const": true
+        },
+        "off": {
+          "const": true
+        }
+      }
+    }
+  }
+}

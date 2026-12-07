@@ -5,6 +5,7 @@ import { readHoloZoneRuns, HOLOZONE_RECORD_SCHEMA } from '../lib/holoZoneRuns';
 import { readOpenBattles } from '../lib/rivalLadder';
 import { healingStock } from '../lib/repairItems';
 import { zoneSignaturesEnabled } from '../config/zoneExpedition';
+import { sweepDuelRun } from '../duels/duelRunLease';
 import { FIGHT_REPLAY_FLAG } from '../shared/fightReplayContract';
 import { FightReplayError, verifyFightReplay } from '../sim/fight/replay';
 import { ExpeditionConfig, ExpeditionError, ZONE_EXTRACT_SCHEMA, ZONE_RUN_SCHEMA, ZONE_RUN_SCHEMA_V4, ZONE_RUN_SCHEMA_V5, ZONE_RUN_SCHEMA_V6, ZONE_REALTIME_FLAG, ZoneRunWire, advanceExpedition, advanceRealtimeExpedition, advanceReply, buyExpedition,
@@ -36,6 +37,8 @@ export async function transactExpedition(db:Firestore,uid:string,raw:unknown,now
       catch(e){if(e instanceof FightReplayError)throw new ExpeditionError(e.code==='invalid_log'?'invalid_request':e.code==='invalid_issue'?'unavailable':'replay_mismatch',e.detail);throw e;}
     }
   }
+  // duel-run-lease-1: an expedition issue / buy sweeps a lapsed duel-healing run (R2) or an open unbound one (R3) first.
+  if(c.operation==='issue'||c.operation==='buy')await sweepDuelRun(db,uid,now,{supersedeUnbound:true});
   return db.runTransaction(async tx=>{
     const user=await tx.get(userRef),lease=await tx.get(parent),saved=requestRef?await tx.get(requestRef):null;
     if(!user.exists)throw new ExpeditionError('unavailable');

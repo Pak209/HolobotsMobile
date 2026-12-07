@@ -10,6 +10,7 @@ import { db } from '../admin';
 import { projectFirstTravelHolobot } from '../acquisition/captureOwnership';
 import { readBuddyInventory } from '../lib/buddyUnits';
 import { buildDesktopAccountReply, DESKTOP_ACCOUNT_V1, DESKTOP_ACCOUNT_V2, DESKTOP_ACCOUNT_V3, desktopAccountVersionOf, desktopZoneScenesOf } from './desktopAccountReply';
+import { desktopPilotLookOf, readPilotLookFor, withPilotLook } from './desktopPilotLook';
 
 export { DESKTOP_ACCOUNT_V1, DESKTOP_ACCOUNT_V2, DESKTOP_ACCOUNT_V3 };
 
@@ -49,9 +50,14 @@ export const desktopAccountSnapshot = onCall(async request => {
     try { onboardingIntent = validateOnboardingIntent(data!.onboarding); }
     catch (e) { if (e instanceof OnboardingError) throw new HttpsError('invalid-argument','invalid_request',{rejectionCode:'invalid_request'}); throw e; }
   }
+  // pilot-look-1 (owner ruling 2): optional boolean pilotLook on the plain read only (the ack allowlists above refuse it); malformed is refused.
+  const wantLook = ack || ackOnboarding ? false : desktopPilotLookOf(data);
+  if (wantLook === null) throw new HttpsError('invalid-argument','invalid_request',{rejectionCode:'invalid_request'});
   const nowMs = Date.now();
   const userRef = db.doc(`users/${uid}`);
-  return db.runTransaction(async tx => {
+  // One wardrobe point read, started first and kept outside the transaction; it never rejects (null = the field is omitted).
+  const lookRead = wantLook ? readPilotLookFor(db, uid) : Promise.resolve(null);
+  return withPilotLook(await db.runTransaction(async tx => {
     const snapshot = await tx.get(userRef);
     if (!snapshot.exists) throw new HttpsError('not-found', 'Account profile not found.');
     const profile = snapshot.data()!;
@@ -100,5 +106,5 @@ export const desktopAccountSnapshot = onCall(async request => {
     if (Object.keys(updates).length) tx.update(userRef, updates);
     recordAccountRepair(db, tx, uid, 'desktopAccountSnapshot', [...economy.changes, ...levels.changes], nowMs);
     return buildDesktopAccountReply({ ...profile, ...updates }, uid, version, inv.units, Date.now(), zoneScenes);
-  });
+  }), await lookRead);
 });

@@ -7,6 +7,8 @@ import { pinFlags, withFlags } from './lib/flag-env.mjs';
 // pinned in the ON tests at the end of this file.
 pinFlags({ HOLOCITY_READINESS_ACCRUE: undefined, HOLOCITY_FIGHT_ATTRS: undefined });
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { fakeDb } from './lib/fake-firestore.mjs';
 const require = createRequire(import.meta.url);
 const S = require('../lib/desktop/desktopAccountReply.js');
 const E = require('../lib/lib/progressionEconomy.js');
@@ -320,4 +322,156 @@ test('production flags ON: READINESS_ACCRUE adds syncReadiness to every version 
       assert.deepEqual(h.displayStats, P.getHolobotDisplayStats(h.name, h.level, h.boostedAttributes));
     }
   });
+});
+
+// ---- pilot-look-1 (owner ruling 2, 2026-12-02): the optional pilotLook field (pilot-look-1 S1-S4, S6) ----
+// The module is required lazily so that on a tree without it only these tests fail.
+const PL = () => require('../lib/desktop/desktopPilotLook.js');
+const WR = require('../lib/lib/wardrobe.js');
+const SAVED_LOOK = () => JSON.parse(readFileSync(new URL('../../Schemas/fixtures/pilot-look-1.saved.json', import.meta.url), 'utf8'));
+/** The wardrobes/{uid} document whose pilotLookView is Schemas/fixtures/pilot-look-1.saved.json (test-wardrobe.mjs S7 builds the same one). */
+const SAVED_STATE = () => ({
+  schemaVersion: 'wardrobe-3', entitlements: [],
+  identity: {
+    preset: 'Kenji', heightScale: 0.95,
+    faceLayers: { head: 'Head_AnimeYoung', body: 'Body_AnimeBasic', bodyType: null, eyes: 'Eyes_AnimeBasic', pupil: 'Pupil_Round', eyeShine: 'EyeShine_DoubleRound', eyeBrows: 'Brows_ThickBrows', eyeLashes: 'EyeLashes_ShortLashes', teeth: 'Teeth_AnimeBasicTeeth', makeUpCheeks: null, makeUpEyes: null, makeUpLips: null, faceDetails: null, faceTexture: null, underUpper: 'UnderUpper_SimpleUnderShirt', underLower: 'UnderLower_SimpleBoxers' },
+    shapes: { BodyType: 45, Muscle: 20, Sharpness: 60, EyeRoundness: 30 }, colors: { skin: '#F5CAB0', hair: '#AA3300' },
+  },
+  loadouts: { city: { parts: { hairFront: 'hairfront_lynxfringe', hairBack: 'hairback_messyhair', top: 'top_simplehoodie', bottom: 'bottom_skinnyjeans', feet: 'feet_simplesneakers', gloves: null, hat: null, headAcc: null, upperFace: null, lowerFace: null, neck: null, leggings: null, socks: null }, colors: { top: ['#1F8FFF'] } }, field: null },
+});
+
+test('pilot-look-1 S1: request pilotLook: absent → false; a boolean → itself; anything else → null (the callable answers invalid_request)', () => {
+  const { desktopPilotLookOf } = PL();
+  for (const data of [undefined, null, {}, { schemaVersion: 'desktop-account-3' }, { operation: 'snapshot' }]) assert.equal(desktopPilotLookOf(data), false, JSON.stringify(data));
+  assert.equal(desktopPilotLookOf({ pilotLook: true }), true); assert.equal(desktopPilotLookOf({ pilotLook: false }), false);
+  for (const bad of [1, 0, 'yes', 'true', null, {}, [], [true]]) assert.equal(desktopPilotLookOf({ pilotLook: bad }), null, JSON.stringify(bad));
+});
+
+test('pilot-look-1 S2: withPilotLook adds exactly one key (pilotLook, last), every other key unchanged; null returns the same reply object', () => {
+  const { withPilotLook } = PL();
+  const p = profiles()[2], inv = readBuddyInventory(p);
+  const reply = S.buildDesktopAccountReply(structuredClone(p), 'uid-1', 'desktop-account-3', inv.units);
+  const before = JSON.stringify(reply);
+  const look = WR.pilotLookView(SAVED_STATE());
+  const out = withPilotLook(reply, look);
+  assert.deepEqual(Object.keys(out), [...Object.keys(reply), 'pilotLook']);
+  assert.equal(out.pilotLook, look);
+  const { pilotLook: _dropped, ...rest } = out;
+  assert.equal(JSON.stringify(rest), before, 'every other key byte-equal');
+  assert.equal(JSON.stringify(reply), before, 'the input reply is not mutated');
+  assert.equal(withPilotLook(reply, null), reply, 'null → the same reference (byte-identical reply)');
+});
+
+test('pilot-look-1 S3 (guard): the reply builder never adds pilotLook itself, for every profile, version and zone switch', () => {
+  let n = 0;
+  for (const open of [false, true]) withHoloZones(open, () => {
+    for (const profile of profiles()) {
+      const inv = readBuddyInventory(profile);
+      for (const version of ['desktop-account-1', 'desktop-account-2', 'desktop-account-3']) {
+        for (const zs of [undefined, new Set(['HoloZone_TideHollow'])]) {
+          assert.equal('pilotLook' in S.buildDesktopAccountReply(structuredClone(profile), 'uid-1', version, inv.units, Date.now(), zs), false, version);
+          n++;
+        }
+      }
+    }
+  });
+  assert.equal(n, 60);
+});
+
+test('pilot-look-1 S4: readPilotLookFor makes exactly one wardrobes/<uid> get; no doc → never saved; a saved doc → its view; malformed or a failed read → null, never rejects', async () => {
+  const { readPilotLookFor } = PL();
+  const fake = (result) => {
+    const calls = [];
+    return { calls, doc(path) { calls.push(path); return { get: async () => { calls.push('get'); if (result instanceof Error) throw result; return result; } }; } };
+  };
+  const none = fake({ exists: false, data: () => undefined });
+  const v = await readPilotLookFor(none, 'u1');
+  assert.deepEqual(none.calls, ['wardrobes/u1', 'get'], 'one point read, nothing else');
+  assert.deepEqual(Object.keys(v), ['schemaVersion', 'saved', 'sanitized', 'loadouts']);
+  assert.deepEqual(v.saved, { city: false, field: false }); assert.deepEqual(v.sanitized, { city: false, field: false });
+  assert.deepEqual(v.loadouts.city, WR.defaultRecipe()); assert.deepEqual(v.loadouts.field, WR.defaultRecipe());
+  const saved = fake({ exists: true, data: () => SAVED_STATE() });
+  assert.deepEqual(await readPilotLookFor(saved, 'u2'), SAVED_LOOK());
+  assert.deepEqual(saved.calls, ['wardrobes/u2', 'get']);
+  const malformed = fake({ exists: true, data: () => ({ ...SAVED_STATE(), schemaVersion: 'wardrobe-2' }) });
+  assert.equal(await readPilotLookFor(malformed, 'u3'), null);
+  assert.equal(await readPilotLookFor(fake({ exists: true, data: () => ({ ...SAVED_STATE(), identity: null }) }), 'u3'), null, 'saved outfit without identity');
+  assert.equal(await readPilotLookFor(fake(new Error('unavailable')), 'u4'), null, 'a rejected get');
+  assert.equal(await readPilotLookFor({ doc() { throw new Error('boom'); } }, 'u5'), null, 'a throwing doc()');
+});
+
+// The real callable against the in-memory Firestore double: the admin db's doc / collection / runTransaction are pointed at
+// the double before every call (and the emulator host at a closed loopback port), so nothing here can reach a Firestore.
+let snapshotCallable = null;
+const snapshotOnDouble = () => {
+  process.env.GCLOUD_PROJECT = 'demo-holobots-desktop-unit';
+  process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:9';
+  const admin = require('../lib/admin.js');
+  const fake = fakeDb();
+  const paths = [];
+  admin.db.doc = (p) => { paths.push(p); return fake.doc(p); };
+  admin.db.collection = (p) => { paths.push(p); return fake.collection(p); };
+  admin.db.runTransaction = (fn) => fake.runTransaction(fn);
+  snapshotCallable ??= require('../lib/desktop/desktopAccountSnapshot.js').desktopAccountSnapshot;
+  return { fake, paths, run: (data, uid = 'u-pl') => snapshotCallable.run({ auth: { uid }, data }) };
+};
+const REFUSED = e => e.code === 'invalid-argument' && e.details?.rejectionCode === 'invalid_request';
+
+test('pilot-look-1 (callable, in-memory double): a plain read with pilotLook:true carries the wardrobe view as the last key; never saved, saved and operation "snapshot" alike', async () => {
+  const s = snapshotOnDouble();
+  s.fake.put('users/u-pl', { holobots: [ace()] });
+  const plain = await s.run({ schemaVersion: 'desktop-account-3' });
+  const fresh = await s.run({ schemaVersion: 'desktop-account-3', pilotLook: true });
+  assert.deepEqual(Object.keys(fresh), [...Object.keys(plain), 'pilotLook']);
+  assert.deepEqual(fresh.pilotLook, WR.pilotLookView(undefined), 'no wardrobe doc → never saved');
+  assert.equal(fresh.pilotLook.saved.city, false);
+  s.fake.put('wardrobes/u-pl', SAVED_STATE());
+  for (const data of [{ schemaVersion: 'desktop-account-3', pilotLook: true }, { schemaVersion: 'desktop-account-3', operation: 'snapshot', pilotLook: true }, { pilotLook: true }]) {
+    const r = await s.run(data);
+    assert.deepEqual(r.pilotLook, SAVED_LOOK(), JSON.stringify(data));
+  }
+  assert.ok(s.paths.includes('wardrobes/u-pl'));
+});
+
+test('pilot-look-1 (callable, in-memory double): a non-boolean pilotLook is invalid_request before any Firestore access', async () => {
+  const s = snapshotOnDouble();
+  s.fake.put('users/u-pl', { holobots: [ace()] });
+  for (const bad of [1, 'yes', null, {}, [true]]) {
+    await assert.rejects(() => s.run({ schemaVersion: 'desktop-account-3', pilotLook: bad }), REFUSED, JSON.stringify(bad));
+    await assert.rejects(() => s.run({ schemaVersion: 'desktop-account-3', operation: 'snapshot', pilotLook: bad }), REFUSED, JSON.stringify(bad));
+  }
+  assert.deepEqual(s.paths, [], 'refused before reading users/ or wardrobes/');
+});
+
+test('pilot-look-1 S6 (guard): ackTournamentUnlock and ackOnboarding keep their exact allowlists and refuse pilotLook (true or false)', async () => {
+  const s = snapshotOnDouble();
+  s.fake.put('users/u-pl', { holobots: [ace()] });
+  for (const pilotLook of [true, false]) {
+    await assert.rejects(() => s.run({ schemaVersion: 'desktop-account-3', operation: 'ackTournamentUnlock', tournamentId: 'arena_cup_1', pilotLook }), REFUSED);
+    await assert.rejects(() => s.run({ schemaVersion: 'desktop-account-3', operation: 'ackOnboarding', onboarding: { skip: true }, pilotLook }), REFUSED);
+  }
+  assert.deepEqual(s.paths, []);
+  // Control: the same ack without the key passes the allowlist and reaches the account read.
+  await s.run({ schemaVersion: 'desktop-account-3', operation: 'ackOnboarding', onboarding: { skip: true } }).catch(() => {});
+  assert.ok(s.paths.includes('users/u-pl'), 'control: the allowlist alone refused the keyed acks');
+});
+
+test('pilot-look-1 (guard): without the flag, or with pilotLook:false, the reply has no pilotLook and the wardrobe is never read; a broken wardrobe never fails the snapshot', async () => {
+  const s = snapshotOnDouble();
+  s.fake.put('users/u-pl', { holobots: [ace()] });
+  s.fake.put('wardrobes/u-pl', SAVED_STATE());
+  for (const data of [{ schemaVersion: 'desktop-account-3' }, { schemaVersion: 'desktop-account-3', pilotLook: false }, {}, { schemaVersion: 'desktop-account-2', zoneScenes: ['HoloZone_TideHollow'] }]) {
+    const r = await s.run(data);
+    assert.equal('pilotLook' in r, false, JSON.stringify(data));
+  }
+  assert.equal(s.paths.includes('wardrobes/u-pl'), false, 'no extra read for clients that do not ask');
+  // Control for the omission rule: malformed doc and a failing read both omit the field, the snapshot still answers.
+  s.fake.put('wardrobes/u-pl', { ...SAVED_STATE(), entitlements: 'x' });
+  const malformed = await s.run({ schemaVersion: 'desktop-account-3', pilotLook: true });
+  assert.equal('pilotLook' in malformed, false); assert.equal(malformed.uid, 'u-pl');
+  const admin = require('../lib/admin.js');
+  const doc = admin.db.doc;
+  admin.db.doc = (p) => p.startsWith('wardrobes/') ? { get: async () => { throw new Error('deadline-exceeded'); } } : doc(p);
+  const failed = await s.run({ schemaVersion: 'desktop-account-3', pilotLook: true });
+  assert.equal('pilotLook' in failed, false); assert.equal(failed.uid, 'u-pl');
 });

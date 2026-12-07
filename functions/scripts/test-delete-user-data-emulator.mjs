@@ -24,12 +24,16 @@ test('deleteUserData removes pilot trees including Arena leases, matches and rec
     await db.doc(`arenaBrackets/${u}`).set({schemaVersion:'arena-bracket-1'});
     await db.doc(`arenaBrackets/${u}/brackets/am_delete_fixture`).set({round:2,playerAlive:true});
     await db.doc(`arenaBrackets/${u}/brackets/am_delete_fixture/receipts/round_1`).set({winnerId:'player'});
+    // desktop-telemetry-1: the limits meta doc and both TTL subcollections.
+    await db.doc(`telemetry/${u}`).set({ schemaVersion: 'desktop-telemetry-meta-1', hourCalls: 1 });
+    await db.doc(`telemetry/${u}/telemetryBatches/b1`).set({ items: [{ n: 'session_start', t: 0 }] });
+    await db.doc(`telemetry/${u}/telemetryCrashes/c1`).set({ m: 'NullReferenceException', fp: '0123456789abcdef' });
   }
   assert.equal((await db.doc(`holoZoneRuns/${uid}`).get()).exists, true, 'HoloZone runs doc exists');
   assert.equal((await db.collection(`rivalBattles/${uid}/battles`).get()).size, 1);
   assert.equal((await db.doc(`rivalBattles/${uid}`).get()).exists, true, 'open-battle ledger exists');
   await deleteUserData(db, uid);
-  for (const path of [`users/${uid}`, `users/${uid}/fitness_daily/2026-10-01`, `wildEncounterSessions/${uid}`, `wildEncounterSessions/${uid}/receipts/r1`, `rivalBattles/${uid}`, `holoZoneRuns/${uid}`, `arenaMatches/${uid}`, `arenaMatches/${uid}/matches/am_delete_fixture`, `arenaMatches/${uid}/requests/entry_1`, `arenaBrackets/${uid}`, `arenaBrackets/${uid}/brackets/am_delete_fixture`, `arenaBrackets/${uid}/brackets/am_delete_fixture/receipts/round_1`]) {
+  for (const path of [`users/${uid}`, `users/${uid}/fitness_daily/2026-10-01`, `wildEncounterSessions/${uid}`, `wildEncounterSessions/${uid}/receipts/r1`, `rivalBattles/${uid}`, `holoZoneRuns/${uid}`, `arenaMatches/${uid}`, `arenaMatches/${uid}/matches/am_delete_fixture`, `arenaMatches/${uid}/requests/entry_1`, `arenaBrackets/${uid}`, `arenaBrackets/${uid}/brackets/am_delete_fixture`, `arenaBrackets/${uid}/brackets/am_delete_fixture/receipts/round_1`, `telemetry/${uid}`, `telemetry/${uid}/telemetryBatches/b1`, `telemetry/${uid}/telemetryCrashes/c1`]) {
     assert.equal((await db.doc(path).get()).exists, false, path);
   }
   assert.equal((await db.collection(`rivalBattles/${uid}/battles`).get()).size, 0);
@@ -43,6 +47,7 @@ test('deleteUserData removes pilot trees including Arena leases, matches and rec
   assert.equal((await db.doc(`arenaBrackets/${other}`).get()).exists,true);
   assert.equal((await db.doc(`arenaBrackets/${other}/brackets/am_delete_fixture`).get()).exists,true);
   assert.equal((await db.doc(`arenaBrackets/${other}/brackets/am_delete_fixture/receipts/round_1`).get()).exists,true);
+  for (const path of [`telemetry/${other}`, `telemetry/${other}/telemetryBatches/b1`, `telemetry/${other}/telemetryCrashes/c1`]) assert.equal((await db.doc(path).get()).exists, true, path);
 });
 
 // Firestore does not cascade subcollections when a parent doc is already absent.

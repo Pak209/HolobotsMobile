@@ -455,6 +455,11 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // desktop-telemetry-1: analytics + crash reports, written only by desktopTelemetry (Admin SDK). Never read by clients.
+    match /telemetry/{uid}/{document=**} {
+      allow read, write: if false;
+    }
+
     // ---- default deny ------------------------------------------------------
     match /{document=**} {
       allow read, write: if false;

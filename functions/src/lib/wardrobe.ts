@@ -401,6 +401,24 @@ function view(state: WardrobeState, holos: number): WardrobeView {
   return { entitlements: [...state.entitlements], loadouts: read.loadouts, saved: { city: state.loadouts.city !== null, field: state.loadouts.field !== null }, sanitized: read.sanitized, holosTokens: holos };
 }
 
+/**
+ * pilot-look-1 (owner ruling 2, 2026-12-02): the `pilotLook` field of desktopAccountSnapshot (Schemas/pilot-look-1.json),
+ * exactly the loadouts / saved / sanitized subset of WardrobeView (no catalog, Holos or entitlements).
+ */
+export type PilotLookView = { schemaVersion: typeof WARDROBE_SCHEMA; saved: Record<LoadoutId, boolean>; sanitized: Record<LoadoutId, boolean>; loadouts: Record<LoadoutId, Recipe> };
+
+/**
+ * pilot-look-1: what `status` reports for loadouts / saved / sanitized, built by the same view(), so the two can never
+ * drift. raw = the wardrobes/{uid} document data, undefined when there is none (saved {false, false}; city = defaultRecipe(),
+ * field = a copy). A malformed document (readWardrobeState: unavailable) gives null. Pure; writes nothing.
+ */
+export function pilotLookView(raw: unknown): PilotLookView | null {
+  let state: WardrobeState;
+  try { state = readWardrobeState(raw); } catch (e) { if (e instanceof WardrobeError) return null; throw e; }
+  const v = view(state, 0);
+  return { schemaVersion: WARDROBE_SCHEMA, saved: v.saved, sanitized: v.sanitized, loadouts: v.loadouts };
+}
+
 export type ItemView = WardrobeItem & { owned: boolean; usable: boolean };
 export function wardrobeCatalogView(owned: readonly string[]) {
   return {
