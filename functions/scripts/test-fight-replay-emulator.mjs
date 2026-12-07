@@ -11,6 +11,9 @@ const { db } = require('../lib/admin.js');
 const { transactRivalBattle: host } = require('../lib/rival/rivalBattleStore.js');
 const { rivalBattleHost } = require('../lib/rival/rivalBattleHost.js');
 const D = require('../lib/lib/duelResolver.js');
+const LW = require('../lib/lib/liveWinRewards.js');
+const { getBattleBaseRewards } = require('../lib/lib/battleSettlement.js');
+const { applyHolobotExperience } = require('../lib/lib/progression.js');
 
 const now = Date.UTC(2026, 9, 19), seed = () => 0.4, later = now + 20000;
 const base = { schemaVersion: 'rival-battle-3' };
@@ -92,6 +95,7 @@ test('R2 issue uses host readiness/streak and CPU tier SYNC; first verified sett
 
 test('settle: the host replays the log and settles ITS outcome; forged didWin/health/fielded/damage are ignored', async () => {
   const uid = await setup({ level: 99, bench: true });
+  await db.doc(`firstWinOfDay/${uid}`).set({ schemaVersion: 'first-win-1', day: new Date(now).toISOString().slice(0, 10) });
   const issue = await issueInputLog(uid);
   const log = clientLog(issue.duel);
   const expected = verifyFightReplay(issue.duel, log, { battleId: issue.battleId }).receipt;
@@ -173,7 +177,10 @@ test('tampered seed / rules hash / CPU rank: refused by field and (server-ruling
 
 test('economy parity: an input-log win and a resolver win pay through the same ladder/economy rows', async () => {
   const a = await setup({ level: 99 }), b = await setup({ level: 99 });
-  const ia = await issueInputLog(a);
+  await db.doc(`firstWinOfDay/${a}`).set({ schemaVersion: 'first-win-1', day: new Date(now).toISOString().slice(0, 10) });
+  // A pinned fight seed (test-only host option, like early-progression's) makes the replay deterministic: with it the
+  // Legendary-driven ACE lands exactly 1 counter and 1 perfect guard, so the win bonus is > 1 and not capped.
+  const ia = await issueInputLog(a, {}, { ...ON, fightSeed: () => '44'.repeat(32) });
   const log = clientLog(ia.duel);
   const verdict = verifyFightReplay(ia.duel, log, { battleId: ia.battleId }).receipt;
   assert.equal(verdict.winner, 'player', 'a level-99 Legendary-driven ACE beats the tier-0 rival');
@@ -184,9 +191,21 @@ test('economy parity: an input-log win and a resolver win pay through the same l
   const rbs = await call(b, { operation: 'settle', battleId: ib.battleId, playerIntents: ['strike'], didWin: false }, later);
   const pa = await user(a), pb = await user(b);
   for (const k of ['didWin', 'holosGranted', 'buddyUnitsGranted', 'tierBefore', 'tierAfter']) assert.deepEqual(ra[k], rbs[k], k);
-  assert.deepEqual(ra.progression.map(x => [x.holobotId, x.experienceGained ?? x.xpGained ?? null]), rbs.progression.map(x => [x.holobotId, x.experienceGained ?? x.xpGained ?? null]));
   for (const k of ['holosTokens', 'rivalWins', 'buddyUnits', 'pilotRank', 'rivalRewardDay']) assert.deepEqual(pa[k], pb[k], k);
-  assert.deepEqual(pa.holobots, pb.holobots, 'same XP ruling for the same fielded bot');
+  // early-progression-1 (lib/liveWinRewards.ts): both wins pay the same battle-table row; only the VERIFIED input-log win adds
+  // the win bonus from the host's own replay receipt (counters / perfect guards, capped x2).
+  const tier = (await record(a, ia.battleId)).tier; assert.equal(rb.tier, tier); assert.equal(tier, 0);
+  const row = 95; assert.equal(getBattleBaseRewards(tier).exp, row, 'the tier-0 battle-table EXP row');
+  // Literal anchor, worked by hand: 1 + 0.05 x 1 perfect guard + 0.1 x 1 counter = 1.15 (under the x2 cap); floor(95 x 1.15) = 109.
+  const perf = LW.livePerformanceFromReceipt(verdict);
+  assert.deepEqual(perf, { perfectDefenses: 1, combosCompleted: 1 }, 'the pinned seed\'s witness counts');
+  assert.deepEqual(ra.winBonus, { perfectDefenses: 1, combosCompleted: 1, multiplier: 1 + 0.05 * 1 + 0.1 * 1 });
+  assert.equal('winBonus' in rbs, false, 'a resolver win carries no live bonus');
+  assert.deepEqual(rbs.progression.map(x => [x.holobotId, x.expGained]), [['ace', row]], 'the resolver win pays the plain table row');
+  assert.deepEqual(ra.progression.map(x => [x.holobotId, x.expGained]), [['ace', 109]], 'the input-log win pays the same row x the receipt bonus');
+  const bot = { name: 'ACE', level: 99, experience: 0, nextLevelExp: 400, attributePoints: 0 };
+  assert.deepEqual(pb.holobots, [applyHolobotExperience(bot, row)]);
+  assert.deepEqual(pa.holobots, [applyHolobotExperience(bot, 109)], 'same XP ruling for the same fielded bot, plus the receipt bonus');
   assert.equal(pa.holobotVitals.ace.currentHealth, Math.min((await record(a, ia.battleId)).issuedVitals.ace.currentHealth, verdict.playerFinal[0].currentHealth), 'HP from the replay');
 });
 

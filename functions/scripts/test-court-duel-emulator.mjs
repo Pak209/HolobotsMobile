@@ -88,7 +88,7 @@ test('a Holobot outside the squad and a knocked-out fighter are refused with not
   const uid = await setup();
   await assert.rejects(() => call(uid, { operation: 'issue', zoneId: 'guild_court', duelSchema: 'duel-receipt-1', holobotId: 'wolf' }), /invalid_request/);
   assert.equal(await ledger(uid), undefined);
-  const ko = await setup({ holobotVitals: { ace: { currentHealth: 0, maxHealth: 150 } } });
+  const ko = await setup({ holobotVitals: { ace: { currentHealth: 0, maxHealth: 150, hpUpdatedAt: T0 } } });
   await assert.rejects(() => issue(ko), /holobot_ko/);
 });
 

@@ -56,7 +56,7 @@ test('a host-started quest pays once at its real end from the recorded power; th
   assert.deepEqual(u.rewardSystem.availableQuestIds, ['forest_patrol', 'factory_raid']); assert.equal(u.rewardSystem.syncBoostEnabled, true);
   assert.equal(u.syncPoints, 15); assert.equal(u.holobots[0].experience, 50);
   // training-reward-replay-proof-1: a second claim replays the stored receipt (was: refused not_started_on_host).
-  assert.deepEqual(await transactClaimQuestRun(db, uid, { questRunId: r.questRun.id }, r.questRun.endsAtMs + 1, { legacyTimers: false }, 0.99), { ...claim, alreadyProcessed: true });
+  { const { partsGranted, ...rest } = claim; assert.deepEqual(partsGranted, []); assert.deepEqual(await transactClaimQuestRun(db, uid, { questRunId: r.questRun.id }, r.questRun.endsAtMs + 1, { legacyTimers: false }, 0.99), { ...rest, alreadyProcessed: true }); }
   assert.equal((await user(uid)).syncPoints, 15, 'a second claim pays nothing');
 });
 

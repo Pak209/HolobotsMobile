@@ -100,7 +100,7 @@ test('host-checked skip-forward: step 4 only when Holos < the cheapest kit; step
   await assert.rejects(() => ack(rich, { advance: 5 }), e => code(e) === 'not_eligible');
   const poor = await setup({ ...atStep(4), holosTokens: 25 });
   assert.equal((await ack(poor, { advance: 5 })).onboarding.step, 5);
-  await db.doc(`users/${poor}`).update({ holobotVitals: { ace: { currentHealth: 40, maxHealth: 160 } } });
+  await db.doc(`users/${poor}`).update({ holobotVitals: { ace: { currentHealth: 40, maxHealth: 160, hpUpdatedAt: Date.now() } } });
   await assert.rejects(() => ack(poor, { advance: 6 }), e => code(e) === 'not_eligible');
   await db.doc(`users/${poor}`).update({ holobotVitals: { ace: { currentHealth: 160, maxHealth: 160 } } });
   assert.equal((await ack(poor, { advance: 6 })).onboarding.step, 6);
@@ -157,8 +157,8 @@ test('mentor LOSS: no HP change, no cooldown, loss Holos paid, step → 4; the n
 test('control: a NON-mentor loss writes the HP and starts the cooldown (the mentor test is pointed at the rule)', async () => {
   const uid = await setup({ rivalWins: 0, holobotVitals: { ace: { currentHealth: 120, maxHealth: 160 } } });
   const issue = await rival(uid, { operation: 'issue', healthSchema: 'rival-health-1' }, T0);
-  await rival(uid, { operation: 'settle', battleId: issue.battleId, didWin: false, healthSchema: 'rival-health-1', health: [{ holobotId: 'ace', currentHealth: 10 }] }, T0 + 1000);
-  assert.equal((await user(uid)).holobotVitals.ace.currentHealth, 10);
+  await rival(uid, { operation: 'settle', battleId: issue.battleId, didWin: false, healthSchema: 'rival-health-1', health: [{ holobotId: 'ace', currentHealth: 50 }] }, T0 + 1000);
+  assert.equal((await user(uid)).holobotVitals.ace.currentHealth, 50);
   const pilotId = (await record(uid, issue.battleId)).lineup.opponentPilot.pilotId;
   assert.equal((await ledger(uid)).rivalLastSettledAtMs[pilotId], T0 + 1000);
   await assert.rejects(() => rival(uid, { operation: 'issue', healthSchema: 'rival-health-1' }, T0 + 2000), e => e.code === 'rival_cooldown');
@@ -229,21 +229,21 @@ test('repair advances 5 → 6: the genesis Repair Kit used from desktopItemsHost
   // DECISIONS #72.1 "floor + item" (Mobile #160, which landed while this suite was still in review): a heal starts FROM the 40 % KO
   // fallback when the bot is below it. ACE 40/160 is 25 %, under the 64 floor, so the Repair Kit (50 % = 80) lands at
   // 64 + 80 = 144, not the pre-#72.1 40 + 80 = 120.
-  const kit = await setup({ ...atStep(5), itemStocks: { repair_kit: 1 }, holobotVitals: { ace: { currentHealth: 40, maxHealth: 160 } } });
+  const kit = await setup({ ...atStep(5), itemStocks: { repair_kit: 1 }, holobotVitals: { ace: { currentHealth: 40, maxHealth: 160, hpUpdatedAt: Date.now() } } });
   const used = await transactDesktopItems(db, kit, { schemaVersion: 'desktop-items-2', operation: 'use', itemId: 'item.repair_kit', holobotId: 'ace', requestId: 'use1' });
   assert.equal(used.result.kind, 'repair');
   const k = await user(kit);
   assert.equal(k.onboarding.step, 6); assert.deepEqual(k.itemStocks, { repair_kit: 0 }); assert.equal(k.holobotVitals.ace.currentHealth, 144);
   // Pins the floor itself on the literal knocked-out case: 0/160 + Kit = max(0, 64) + 80 = 144 (it was 0 + 80 = 80 before #72.1).
-  const ko = await setup({ ...atStep(5), itemStocks: { repair_kit: 1 }, holobotVitals: { ace: { currentHealth: 0, maxHealth: 160 } } });
+  const ko = await setup({ ...atStep(5), itemStocks: { repair_kit: 1 }, holobotVitals: { ace: { currentHealth: 0, maxHealth: 160, hpUpdatedAt: Date.now() } } });
   await transactDesktopItems(db, ko, { schemaVersion: 'desktop-items-2', operation: 'use', itemId: 'item.repair_kit', holobotId: 'ace', requestId: 'use1' });
   const koAfter = await user(ko);
   assert.equal(koAfter.holobotVitals.ace.currentHealth, 64 + 80, 'a KO heal starts from the 40 % floor (64), then adds the Kit (80)');
   assert.equal(koAfter.onboarding.step, 6);
-  const ws = await setup({ ...atStep(5), holobotVitals: { ace: { currentHealth: 40, maxHealth: 160 } } });
+  const ws = await setup({ ...atStep(5), holobotVitals: { ace: { currentHealth: 40, maxHealth: 160, hpUpdatedAt: Date.now() } } });
   await transactWorkshopHeal(db, ws, { schemaVersion: 'healing-workshop-1', operation: 'heal', requestId: 'ws1' });
   assert.equal((await user(ws)).onboarding.step, 6);
-  const early = await setup({ ...atStep(4), itemStocks: { repair_kit: 1 }, holobotVitals: { ace: { currentHealth: 40, maxHealth: 160 } } });
+  const early = await setup({ ...atStep(4), itemStocks: { repair_kit: 1 }, holobotVitals: { ace: { currentHealth: 40, maxHealth: 160, hpUpdatedAt: Date.now() } } });
   await transactDesktopItems(db, early, { schemaVersion: 'desktop-items-2', operation: 'use', itemId: 'item.repair_kit', holobotId: 'ace', requestId: 'use1' });
   assert.equal((await user(early)).onboarding.step, 4, 'a kit used at the market beat leaves the market beat');
 });
@@ -255,6 +255,12 @@ test('full genesis spine: sign-up → acks → mentor loss → can\'t afford ski
   const issue = await transactRivalBattle(db, uid, { schemaVersion: 'rival-battle-3', operation: 'issue', healthSchema: 'rival-health-1' }, Date.now(), () => 0.4, { issueLegacy: true });
   assert.equal(issue.encounter.opponentSquad.length, 1); assert.equal(issue.encounter.opponentSquad[0].holobotId, 'wolf');
   await transactRivalBattle(db, uid, { schemaVersion: 'rival-battle-3', operation: 'settle', battleId: issue.battleId, didWin: false, healthSchema: 'rival-health-1', health: [{ holobotId: 'kuma', currentHealth: 0 }] }, Date.now() + L.RIVAL_MIN_XP_MS + 1, () => 0.4, { allowLegacySettlement: true });
+  // A5 (new-player economy): a real new account holds 300 starter Holos + the mentor loss Holos, so it CAN afford a kit and the
+  // "can't afford" skip-forward is refused on the natural spine. Pin that, then force 25 Holos to walk the rest of the spine.
+  assert.equal((await user(uid)).holosTokens, 300 + L.BATTLE_LOSS_HOLOS, 'starter Holos + the mentor loss Holos');
+  await assert.rejects(() => ack(uid, { advance: 5 }), e => code(e) === 'not_eligible', 'a fresh account can afford a kit: no skip-forward');
+  assert.equal((await user(uid)).onboarding.step, 4, 'the refused skip-forward writes nothing');
+  await db.doc(`users/${uid}`).update({ holosTokens: 25 });
   const mid = await snap(uid);
   assert.equal(mid.onboarding.stepId, 'market');
   assert.equal(mid.holobots.length, 1);
