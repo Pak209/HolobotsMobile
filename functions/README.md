@@ -35,6 +35,21 @@ for DECISIONS #48, see `Documentation/QA/2026-10-03-pilot-wardrobe/CONTRACT.md`;
 `Documentation/QA/2026-10-03-intro-quests-vendors/CONTRACT.md`. 2026-09-30: `rivalBattleHost`
 added for DECISIONS #43; see `Documentation/QA/2026-09-30-buddy-units/CONTRACT.md`).
 
+Scheduled function (C4.2, 2026-12-09): `arenaCupLeaseSweep` closes expired cup leases with the player's own
+close calls, every 15 minutes in `us-central1` (`src/arena/cupLeaseSweep.ts`, `src/arena/cupLeaseSweepHost.ts`).
+It is the project's first scheduled function, so deploy it on its own:
+
+```bash
+firebase deploy --project holobots-24046 --only functions:arenaCupLeaseSweep
+```
+
+- The first deploy turns on the Cloud Scheduler API for the project if it is off, and creates the scheduler job.
+- It ships **report-only** (`CUP_LEASE_SWEEP_WRITES = false`): each run logs one line of counts
+  (`"event":"arena_cup_lease_sweep"`, no ids) and closes nothing. A later one-line change sets it to `true`.
+- Its only own doc is `arenaCupLeaseSweep/state` (where a capped run stopped; server-only in `firestore.rules`).
+- Remove it with `firebase functions:delete arenaCupLeaseSweep --region us-central1 --project holobots-24046`
+  (this also deletes its scheduler job).
+
 `revenuecatWebhook` requires the `REVENUECAT_WEBHOOK_AUTH` secret to exist
 before its first deploy (`firebase functions:secrets:set
 REVENUECAT_WEBHOOK_AUTH` — the same value goes into the RevenueCat webhook's
