@@ -3,6 +3,7 @@ import { ArenaError, readArenaMatchRecord } from '../arena/arenaMatchStore';
 import { ARENA_TOURNAMENT_SCHEMA, requireNextTournament, tournamentIndex, tournamentLevel } from './arenaTournament';
 import { StoryError, storyFlagsForReply } from './storyFlags';
 import { BATTLE_PROGRESSION_SCHEMA } from '../lib/battleProgression';
+import { firstRead } from '../lib/txFirstRead';
 import { applyCupPrize, CUP_PRIZE_SCHEMA, CupId, cupPrizeView, readCupPrizeLedger } from '../lib/cupRewards';
 
 /** Consumes only an authenticated account's host-issued, tournament-tagged win.
@@ -25,10 +26,12 @@ export async function transactTournamentResult(db: Firestore, uid: string, raw: 
   tournamentIndex(c.tournamentId);
   const matchId = c.matchId;
   return db.runTransaction(async tx => {
-    const userRef = db.doc(`users/${uid}`), snap = await tx.get(userRef);
+    const userRef = db.doc(`users/${uid}`), matchRef = db.doc(`arenaMatches/${uid}/matches/${matchId}`), ledgerRef = db.doc(`cupPrizes/${uid}`);
+    const read = await firstRead(tx, [userRef, matchRef, ledgerRef]);   // C4.1 lock order: one first read
+    const snap = await read(userRef);
     if (!snap.exists) throw new StoryError('unavailable');
     const flags = requireNextTournament(snap.data()!.storyFlags,c.tournamentId);
-    const matchRef = db.doc(`arenaMatches/${uid}/matches/${matchId}`), matchSnap = await tx.get(matchRef);
+    const matchSnap = await read(matchRef);
     if (!matchSnap.exists) throw new StoryError('unknown_match');
     let m;
     try { m = readArenaMatchRecord(matchSnap.data(),matchId); }
@@ -40,7 +43,7 @@ export async function transactTournamentResult(db: Firestore, uid: string, raw: 
     // TODO: a later HoloZones story lane owns holoZonesArcBuilt. Preserve it here.
     const storyFlags = {...flags,tournamentsWon,arenaArcBuilt:tournamentsWon >= 3};
     const cupId = c.tournamentId as CupId;
-    const ledgerRef = db.doc(`cupPrizes/${uid}`), ledgerSnap = await tx.get(ledgerRef);
+    const ledgerSnap = await read(ledgerRef);
     const ledger = readCupPrizeLedger(ledgerSnap.exists ? ledgerSnap.data() : undefined);
     if (!ledger) throw new StoryError('unavailable');
     const paid = ledger.prizes[cupId];

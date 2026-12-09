@@ -9,6 +9,8 @@
 // E15: the run settle and the rival settle of one battle sent together, in both commit orders: both succeed, with no
 // lock deadlock (before the fix the rival settle failed INVALID_ARGUMENT "Transaction is invalid or closed" about 9 s in; wall-clock
 // bounds). The two commit-race tests are characterisation tests: they pass without the fix too.
+// E16 (C4.3, lapse heal drop): a bot that FOUGHT, was benched and healed, then the run lapses before the receipt settle ('capped'):
+// it keeps its paid heal (fight row + heal, R1's number), on the live input-log and the resolver branches. Red on 51155cf..dbe3be7.
 // The lease module is not imported: on the unfixed tree each test runs and fails on its own assertion (red per test).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -504,15 +506,17 @@ test('E15 characterisation: the rival settle loses a commit race (both already h
 });
 
 test('E15 characterisation: the run settle loses a commit race (the rival settle commits first, an old build\'s rows): the run settle replays, no HP twice', async () => {
-  // The common real order: the rival settle has read users/{uid} and the run and is held at its battle read until the run settle's
-  // callback is done, so both hold both docs when they commit. The run commit waits first and is the one aborted; its fresh attempt
-  // reads the run that R1 closed and replays that settlement. A characterisation test: the code before the fix passes it too (there
-  // the rival's late run read waits on the run commit instead, the same one lock timeout, and the run commit again loses and replays),
-  // so it pins the outcome of this order, not the read order.
+  // The common real order: the rival settle has read users/{uid} and the run (C4.1: with every other doc it reads, in its one first
+  // read) and is held before its commit until the run settle's callback is done, so both hold both docs when they commit. The run
+  // commit waits first and is the one aborted; its fresh attempt reads the run that R1 closed and replays that settlement. A
+  // characterisation test: the code before the fix passes it too (there the rival's late run read waits on the run commit instead,
+  // the same one lock timeout, and the run commit again loses and replays), so it pins the outcome of this order, not the read order.
+  // (Before C4.1 the hold sat at the rival's separate battle read; that read is now part of its first read, so the hold moved to the
+  // rival's commit, the mirror of the characterisation test above.)
   const now = Date.now(), d = await raceDuel(now), at = now + 30_000, g = gate();
   let healAttempts = 0;
   const healDb = hookedDb({ read: (_p, n) => { healAttempts = Math.max(healAttempts, n); }, done: n => { if (n === 1) g.commit.resolve(); } });
-  const rivalDb = hookedDb({ read: holdAtRead('rivalBattles', g) });
+  const rivalDb = hookedDb({ beforeCommit: async n => { if (n === 1) { g.reached.resolve(); await g.commit.promise; await sleep(HOLD_MS); } } });
   const [heal, riv] = await Promise.all([g.reached.promise.then(() => timed(() => d.runSettle(healDb, at))), timed(() => d.rivalSettle(rivalDb, d.oldRows, at))]);
   await assertRaceSettled(d, heal, riv, RACE_MS, d.oldRows, at);
   assert.equal((await runDoc(d.uid)).closedBy, 'battle_closed', 'the rival settle landed first: R1 closed the run');
@@ -687,4 +691,88 @@ test('E10 control: a WELL-FORMED bound open run: R1 writes the receipt HP and cl
   assert.equal(hp(await get(uid), 'ace'), s.duelReceipt.playerFinal[0].currentHealth, 'today: the ledger is left at the issue row');
   const doc = await runDoc(uid);
   assert.deepEqual([doc.open, doc.closedBy], [false, 'battle_closed']);
+});
+
+// ---------------------------------------------------------------- E16 (C4.3) the lapse heal drop on the 'capped' receipt branches
+
+/** A live duel where the healed bot FOUGHT: the run fields SHADOW, then benches it (deploy ACE, after which the 3 s switch lock ends)
+ * and a Repair Kit heals SHADOW on the bench. The fixed-seed log below fields SHADOW, so the replay has a row for it. */
+async function liveDuelHealedFighter(now) {
+  const { uid } = await hurtSquad(now, { holobots: LIVE_BOTS, holosTokens: 0, buddyUnits: { light: 0, medium: 0, heavy: 0 } });
+  const issue = await rival(uid, { operation: 'issue', duelInputs: 'duel-inputs-2' }, now + 1000, LIVE);
+  assert.equal(issue.duel.mode, 'input-log');
+  const run = await duel(uid, { operation: 'issue', fielded: ['shadow'] }, now + 2000);
+  await duel(uid, { operation: 'deploy', runId: run.runId, fielded: ['ace'] }, now + 2500);
+  const healed = await item(uid, 'item.repair_kit', 'shadow', 'bench_shadow', now + 6000);
+  assert.equal(healed.result.kind, 'duel_repair');
+  const before = run.vitals.shadow.currentHealth, healEnd = healed.result.currentHealth;
+  assert.ok(healEnd > before, 'a paid heal on SHADOW');
+  return { uid, issue, delta: healEnd - before, healEnd, runIssuedAt: now + 2000, issuedAt: now + 1000 };
+}
+/** R1's number for a healed bot with a receipt row: its row on the ledger scale (capped at issue) + its paid heal, at most max and its heal end. */
+function healedRowR1(battle, final, delta, healEnd) {
+  const issued = battle.issuedVitals[final.holobotId], row = Math.min(issued.currentHealth, ledgerHealthAfterFight(final.currentHealth, final.maxHealth, issued));
+  return { row, expected: Math.min(issued.maxHealth, Math.round((row + delta) * 1e6) / 1e6, healEnd) };
+}
+const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-6, `${msg}: ${a} vs ${b}`);
+const battleDoc = async (uid, battleId) => (await db.doc(`rivalBattles/${uid}/battles/${battleId}`).get()).data();
+
+test('E16 capped (C4.3): the run lapses before the live settle; SHADOW fought, was benched and healed: it keeps its paid heal (fight row + heal, as R1)', async () => {
+  const now = Date.now(), { uid, issue, delta, healEnd, runIssuedAt } = await liveDuelHealedFighter(now);
+  const at = runIssuedAt + LEASE_MS + 1000;   // the run is past its lease; the live battle (2 h TTL) is still open
+  const settled = await rival(uid, { operation: 'settle', battleId: issue.battleId, inputLog: liveLog(issue.duel) }, at, LIVE);
+  const doc = await runDoc(uid);
+  assert.deepEqual([doc.open, doc.closedBy], [false, 'lapsed'], 'the settle\'s own sweep closed the run: the capped branch');
+  const final = settled.fightReceipt.playerFinal.find(f => f.holobotId === 'shadow');
+  assert.equal(final.fielded, true, 'SHADOW fought in this fixed-seed log, so the replay has a row for it');
+  const { row, expected } = healedRowR1(await battleDoc(uid, issue.battleId), final, delta, healEnd);
+  assert.ok(expected > row, 'the fixture has a heal to lose');
+  const got = hp(await get(uid), 'shadow');
+  assert.notEqual(got, row, 'the lapse\'s heal dropped: SHADOW is back on its fight row (dbe3be7)');
+  near(got, expected, 'SHADOW: its fight row + the paid heal, capped at its heal end (R1\'s number)');
+});
+
+test('E16 control (R1): the same duel settled inside the lease writes the same SHADOW number (green before and after C4.3)', async () => {
+  const now = Date.now(), { uid, issue, delta, healEnd, issuedAt } = await liveDuelHealedFighter(now);
+  const settled = await rival(uid, { operation: 'settle', battleId: issue.battleId, inputLog: liveLog(issue.duel) }, issuedAt + 30_000, LIVE);
+  assert.deepEqual([(await runDoc(uid)).open, (await runDoc(uid)).closedBy], [false, 'battle_closed'], 'R1');
+  const { expected } = healedRowR1(await battleDoc(uid, issue.battleId), settled.fightReceipt.playerFinal.find(f => f.holobotId === 'shadow'), delta, healEnd);
+  near(hp(await get(uid), 'shadow'), expected, 'SHADOW under R1');
+});
+
+/** A resolver (plan-and-send) rival duel with a 3-bot squad, the run bound to it, and a Repair Kit on KUMA on the bench. */
+async function resolverDuelBenchHeal(now) {
+  const { uid } = await hurtSquad(now, { holobots: LIVE_BOTS, holosTokens: 0, buddyUnits: { light: 0, medium: 0, heavy: 0 } });
+  const issue = await transactRivalBattle(db, uid, { schemaVersion: 'rival-battle-3', duelSchema: 'duel-receipt-1', operation: 'issue', healthSchema: 'rival-health-1' }, now + 1000, () => 0.4, RESOLVER);
+  assert.equal(issue.duel.mode, 'resolver');
+  const run = await duel(uid, { operation: 'issue', fielded: ['shadow'] }, now + 2000);
+  assert.equal((await runDoc(uid)).rivalBattleId, issue.battleId, 'bound to the resolver battle');
+  const healed = await item(uid, 'item.repair_kit', 'kuma', 'bench_kuma', now + 3000);
+  assert.equal(healed.result.kind, 'duel_repair');
+  const before = run.vitals.kuma.currentHealth, healEnd = healed.result.currentHealth;
+  assert.ok(healEnd > before, 'a paid heal on KUMA');
+  const settle = at => transactRivalBattle(db, uid, { schemaVersion: 'rival-battle-3', duelSchema: 'duel-receipt-1', operation: 'settle', battleId: issue.battleId, playerIntents: ['strike'] }, at, () => 0.4, RESOLVER);
+  return { uid, issue, settle, delta: healEnd - before, healEnd, runIssuedAt: now + 2000, issuedAt: now + 1000 };
+}
+
+test('E16 capped resolver (C4.3): the run lapses before the plan-and-send settle; KUMA, healed on the bench, has a receipt row and keeps its paid heal', async () => {
+  const now = Date.now(), { uid, issue, settle, delta, healEnd, runIssuedAt } = await resolverDuelBenchHeal(now);
+  const settled = await settle(runIssuedAt + LEASE_MS + 1000);
+  const doc = await runDoc(uid);
+  assert.deepEqual([doc.open, doc.closedBy], [false, 'lapsed'], 'the capped branch');
+  const final = settled.duelReceipt.playerFinal.find(f => f.holobotId === 'kuma');
+  assert.ok(final, 'the resolver receipt lists every squad bot, KUMA included');
+  const { row, expected } = healedRowR1(await battleDoc(uid, issue.battleId), final, delta, healEnd);
+  assert.ok(expected > row, 'the fixture has a heal to lose');
+  const got = hp(await get(uid), 'kuma');
+  assert.notEqual(got, row, 'the lapse\'s heal dropped: KUMA is back on its receipt row (dbe3be7)');
+  near(got, expected, 'KUMA: its receipt row + the paid heal, capped at its heal end (R1\'s number)');
+});
+
+test('E16 control resolver (R1): the same duel settled inside the lease writes the same KUMA number (green before and after C4.3)', async () => {
+  const now = Date.now(), { uid, issue, settle, delta, healEnd, issuedAt } = await resolverDuelBenchHeal(now);
+  const settled = await settle(issuedAt + 30_000);
+  assert.equal((await runDoc(uid)).closedBy, 'battle_closed', 'R1');
+  const { expected } = healedRowR1(await battleDoc(uid, issue.battleId), settled.duelReceipt.playerFinal.find(f => f.holobotId === 'kuma'), delta, healEnd);
+  near(hp(await get(uid), 'kuma'), expected, 'KUMA under R1');
 });

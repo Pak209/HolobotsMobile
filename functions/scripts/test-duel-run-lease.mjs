@@ -262,3 +262,43 @@ test('L6 closedRunCeilings (\'capped\' legacy rows): a healed bot\'s row is capp
   assert.deepEqual(R.closedRunCeilings(r2Issued, { ...lapsed.record, settlement: { vitals: { kuma: { currentHealth: 80, maxHealth: 200 } } } }), r2Issued);
   assert.deepEqual(R.closedRunCeilings(undefined, lapsed.record), {});
 });
+
+// L7 (C4.3, lapse heal drop): the 'capped' receipt branches (input-log replay, resolver). The lease close wrote each paid heal, but a
+// receipt row carries none, so min(ledger, row) put a healed bot that fought back on its fight row. cappedReceiptHeals gives each
+// healed bot WITH a row what R1 gives it: row + delta, at most max and its heal end, never below the settled row.
+test('L7 cappedReceiptHeals: a healed bot with a receipt row gets row + its paid heal (capped at max and its heal end); nothing else moves', () => {
+  // SHADOW fought (row 51 after the fight), was benched and healed 66 -> 116 (delta 50); KUMA healed on the bench, no row; ACE no heal
+  const lapsedRun = run({ squad: ['shadow', 'ace', 'kuma'], fielded: ['ace'], open: false, closedBy: 'lapsed',
+    vitals: { shadow: { currentHealth: 66, maxHealth: 166 }, ace: { currentHealth: 60, maxHealth: 150 }, kuma: { currentHealth: 40, maxHealth: 150 } },
+    heals: [heal('shadow', 66, 116), heal('kuma', 40, 90)] });
+  const settled = { shadow: { currentHealth: 51, maxHealth: 166 }, ace: { currentHealth: 30, maxHealth: 150 }, kuma: { currentHealth: 90, maxHealth: 150 } };
+  const rows = [{ holobotId: 'shadow', currentHealth: 51 }, { holobotId: 'ace', currentHealth: 30 }];
+  const out = R.cappedReceiptHeals(lapsedRun, settled, rows);
+  assert.deepEqual(out.shadow, { currentHealth: 101, maxHealth: 166 }, 'SHADOW: its fight row 51 + its paid 50 (R1 writes the same); before: 51');
+  assert.deepEqual(out.ace, settled.ace, 'ACE: a row but no heal');
+  assert.deepEqual(out.kuma, settled.kuma, 'KUMA: no row (its ledger already holds the close\'s heal)');
+  assert.deepEqual(settled.shadow, { currentHealth: 51, maxHealth: 166 }, 'the input is not mutated');
+  // the heal end stops it: a row that lost little, + the whole delta, would pass the HP the heal ended at
+  assert.equal(R.cappedReceiptHeals(lapsedRun, { ...settled, shadow: { currentHealth: 90, maxHealth: 166 } }, rows).shadow.currentHealth, 116, '90 + 50 stops at the heal end 116');
+  // max stops it
+  const nearMax = run({ squad: ['shadow'], vitals: { shadow: { currentHealth: 100, maxHealth: 166 } }, heals: [heal('shadow', 100, 166)] });
+  assert.equal(R.cappedReceiptHeals(nearMax, { shadow: { currentHealth: 150, maxHealth: 166 } }, [{ holobotId: 'shadow' }]).shadow.currentHealth, 166, 'capped at max');
+  // never below the settled row: a row already above its heal end stays where settleVitals put it
+  assert.equal(R.cappedReceiptHeals(lapsedRun, { ...settled, shadow: { currentHealth: 130, maxHealth: 166 } }, rows).shadow.currentHealth, 130, 'never lowered');
+  // HP only rises, by at most the paid heal
+  for (const hp of [0, 1, 51, 65.5, 116, 166]) {
+    const v = R.cappedReceiptHeals(lapsedRun, { ...settled, shadow: { currentHealth: hp, maxHealth: 166 } }, rows).shadow.currentHealth;
+    assert.ok(v >= hp && v <= hp + 50, `row ${hp}: ${v} stays within [row, row + delta]`);
+  }
+});
+
+test('L7 cappedReceiptHeals guards: a max mismatch, a malformed run or row, and a bot outside the rows are left as settled', () => {
+  const r = run({ squad: ['shadow'], vitals: { shadow: { currentHealth: 66, maxHealth: 166 } }, heals: [heal('shadow', 66, 116)] });
+  const settled = { shadow: { currentHealth: 51, maxHealth: 166 } }, rows = [{ holobotId: 'shadow' }];
+  assert.deepEqual(R.cappedReceiptHeals(r, { shadow: { currentHealth: 51, maxHealth: 200 } }, rows).shadow, { currentHealth: 51, maxHealth: 200 }, 'max mismatch with the run row');
+  assert.deepEqual(R.cappedReceiptHeals(r, settled, []), settled, 'no receipt row');
+  for (const bad of [undefined, null, 'run', [], { ...r, heals: 'x' }, { ...r, squad: undefined }, { ...r, vitals: [] }]) assert.deepEqual(R.cappedReceiptHeals(bad, settled, rows), settled, JSON.stringify(bad));
+  assert.deepEqual(R.cappedReceiptHeals(r, { shadow: { currentHealth: -1, maxHealth: 166 } }, rows), { shadow: { currentHealth: -1, maxHealth: 166 } }, 'a malformed settled row is not touched');
+  assert.deepEqual(R.cappedReceiptHeals(run({ squad: ['shadow'], vitals: { shadow: { currentHealth: 66, maxHealth: 166 } }, heals: [heal('shadow', 66, 60)] }), settled, rows), settled, 'a non-heal event');
+  assert.deepEqual(R.cappedReceiptHeals(run({ squad: ['ace'], vitals: { shadow: { currentHealth: 66, maxHealth: 166 } }, heals: [heal('shadow', 66, 116)] }), settled, rows), settled, 'a heal on a bot outside the run squad');
+});

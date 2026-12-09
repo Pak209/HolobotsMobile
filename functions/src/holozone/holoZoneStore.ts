@@ -1,7 +1,7 @@
 import { ActivityError, expeditionOpen, leaseHolder } from '../lib/arenaActivity';
 import {withRankHealingReward} from "../lib/rankHealingReward";
 import { randomBytes, randomUUID } from 'node:crypto';
-import { Firestore, Transaction } from 'firebase-admin/firestore';
+import { Firestore } from 'firebase-admin/firestore';
 import { readTravelSquad } from '../acquisition/captureOwnership';
 import { closeCourtRunNoPay, CourtLivePre, courtSettleCommand, isCityCourtZone, HOLOZONE_COOLDOWN_MS, HOLOZONE_LAST_SETTLED_FIELD, HOLOZONE_RECORD_SCHEMA, holoZoneLastSettledAfterExpiry, holoZoneLastSettledAfterSettle, HoloZoneRunRecord, readHoloZoneLastSettled, requireHoloZoneOffCooldown, HoloZoneError, holoZoneStatus, issueHoloZoneRun, readHoloZoneRuns, settleHoloZoneRun, validateHoloZoneCommand } from '../lib/holoZoneRuns';
 import { holoZonesArcBuiltFor, readStoryFlags, StoryError } from '../story/storyFlags';
@@ -13,6 +13,7 @@ import { LEFT_BEFORE_FIGHT_CLOSED_BY, leftBeforeFightInWindow } from '../lib/lef
 import { FIGHT_PLAUSIBILITY_COLLECTION } from '../rival/rivalBattleStore';
 import { FIRST_WIN_COLLECTION, firstWinAvailable, firstWinRecord, livePerformanceFromReceipt } from '../lib/liveWinRewards';
 import { sweepDuelRun } from '../duels/duelRunLease';
+import { firstRead, TxRead } from '../lib/txFirstRead';
 
 /**
  * DECISIONS #53 amendment 1 HoloZone run host (lib/holoZoneRuns.ts has the rules). Runs live at
@@ -39,8 +40,8 @@ function requireArenaClosed(raw: unknown): void {
   if (open) throw new HoloZoneError('activity_conflict');
 }
 /** The single account-parent lease read (Arena match OR duel-healing run), inside the issue transaction. */
-async function requireLeaseFree(tx: Transaction, db: Firestore, uid: string): Promise<void> {
-  const arena = (await tx.get(db.doc(`arenaMatches/${uid}`))).data(), duel = (await tx.get(db.doc(`duelHealingRuns/${uid}`))).data();
+async function requireLeaseFree(read: TxRead, db: Firestore, uid: string): Promise<void> {
+  const arena = (await read(db.doc(`arenaMatches/${uid}`))).data(), duel = (await read(db.doc(`duelHealingRuns/${uid}`))).data();
   let holder: 'arena' | 'duel' | null;
   try {
     holder = leaseHolder(arena, duel);
@@ -134,10 +135,12 @@ export async function transactHoloZoneRun(db: Firestore, uid: string, raw: unkno
   const userRef = db.doc(`users/${uid}`);
   const runsRef = db.doc(`holoZoneRuns/${uid}`);
   const out = await db.runTransaction(async tx => {
-    const user = await tx.get(userRef);
+    // C4.1 lock order: every doc read by a fixed path in one first read (an issue: the runs ledger and both lease docs).
+    const read = await firstRead(tx, [userRef, runsRef, ...(command.operation === 'issue' ? [db.doc(`arenaMatches/${uid}`), db.doc(`duelHealingRuns/${uid}`)] : [])]);
+    const user = await read(userRef);
     if (!user.exists) throw new HoloZoneError('unavailable');
     const profile = user.data()!;
-    const ledger = (await tx.get(runsRef)).data();
+    const ledger = (await read(runsRef)).data();
     let runs = readHoloZoneRuns(ledger);
     if(command.operation!=='status'&&expeditionOpen(ledger))throw new HoloZoneError('activity_conflict');
     if (command.operation === 'status') return holoZoneStatusReplyForVersion(holoZoneStatus(runs, nowMs), command.schemaVersion);
@@ -148,7 +151,7 @@ export async function transactHoloZoneRun(db: Firestore, uid: string, raw: unkno
       // LITE CITY: the Guild Court is a city court, not a portal zone (lib/holoZoneRuns.ts).
       if (!isCityCourtZone(command.zoneId)) requireHoloZonesArcBuilt(profile);
       // Arena and every zone issue (including health flag-off clients) share this transaction read.
-      await requireLeaseFree(tx, db, uid);
+      await requireLeaseFree(read, db, uid);
       let lastSettled = readHoloZoneLastSettled(ledger, runs);
       requireHoloZoneOffCooldown(lastSettled, command.zoneId, nowMs);
       // forfeit-is-loss (Pak 2026-11-11, court supersede): a new issue while a live run is open closes that run as the forfeit's loss
