@@ -2,8 +2,10 @@
 // open: true, past expiresAtMs + grace) is closed by the scheduled sweep with the player's own close, and the account can play again.
 // Red on the unfixed tree for the stated reason: there functions/src/arena/cupLeaseSweep.ts is missing, the tick below runs
 // nothing, the expired cup lease stays open and the next Arena issue is refused activity_conflict with the fee still spent.
-// The module ships report-only (CUP_LEASE_SWEEP_WRITES = false): `tick` passes writes: true to test the closes, and the report-only
-// tests run the deployed default (`tickDeployed`, no writes option) and check that every doc in the database is byte-equal after it.
+// The module ships report-only (CUP_LEASE_SWEEP_WRITES = false). `tick` passes writes through: true by default to test the closes,
+// false in the report-only tests, which check that every doc in the database is byte-equal after the run. One more test runs the
+// deployed default (`tickDeployed`, no writes option) and checks it follows the constant, so the later flip to true is the constant
+// and its unit pin only, with no change here.
 // The sweep reads EVERY open lease in the database, so this file needs its own emulator project (npm run
 // test:cup-lease-sweep:emulator): it refuses to start when another file's open lease is present, and deletes its own accounts and
 // the sweep's cursor doc after each test so every count below is exact.
@@ -23,9 +25,9 @@ try { S = require('../lib/arena/cupLeaseSweep.js'); } catch (e) { if (e?.code !=
 const TTL = A.ARENA_MATCH_TTL_MS, GRACE = S?.CUP_LEASE_SWEEP_GRACE_MS ?? 600_000, MIN = 60_000;
 const STATE = S?.CUP_LEASE_SWEEP_STATE_PATH ?? 'arenaCupLeaseSweep/state';
 const T0 = Date.UTC(2026, 11, 9, 9), NOW = T0 + TTL + GRACE + 1;
-/** One scheduled run at `now` with the closes on (writes: true) unless the options say otherwise. On the unfixed tree: nothing runs (null). */
+/** One scheduled run at `now`; options.writes passes through (true when not given). On the unfixed tree: nothing runs (null). */
 const tick = (now = NOW, options = {}) => (S ? S.sweepExpiredCupLeases(db, now, { writes: true, ...options }) : Promise.resolve(null));
-/** One scheduled run on the deployed default for writes (no writes option): report-only. */
+/** One scheduled run on the deployed default for writes (no writes option): CUP_LEASE_SWEEP_WRITES. */
 const tickDeployed = (now = NOW, options = {}) => (S ? S.sweepExpiredCupLeases(db, now, options) : Promise.resolve(null));
 const MISSING = 'no sweep ran (functions/src/arena/cupLeaseSweep.ts is missing on this tree)';
 
@@ -352,7 +354,7 @@ test('S11 the wrap: a cup that sorts before the saved cursor closes in the same 
   assert.equal(await cursor(), null, 'a finished circle clears the cursor');
 });
 
-test('report-only, the deployed default: the counts name every close it would make, and every doc in the database is byte-equal after the run', async () => {
+test('report-only (writes: false): the counts name every close it would make, and every doc in the database is byte-equal after the run', async () => {
   const u = await setup('roa'), iu = await issueCup(u);
   const b = await boundDamagedCup('rob');
   await staleLeases('roc', 1);
@@ -360,23 +362,36 @@ test('report-only, the deployed default: the counts name every close it would ma
   const bad = await setup('roe'); await db.doc(`arenaMatches/${bad}`).set({ schemaVersion: 'arena-healing-1', open: true, matchId: 42 });
   const noUser = await setup('rof'); await issueCup(noUser); await db.doc(`users/${noUser}`).delete();
   const before = await dumpAll();
-  const r = await tickDeployed();
+  const r = await tick(NOW, { writes: false });
   const after = await dumpAll();
   assert.ok(r, MISSING);
-  assert.deepEqual(after, before, 'report-only: the deployed default wrote to the database (every lease, match, bracket, user and receipt must be byte-equal, and no cursor doc)');
+  assert.deepEqual(after, before, 'report-only wrote to the database (every lease, match, bracket, user and receipt must be byte-equal, and no cursor doc)');
   expectCounts(r, { writes: false, scanned: 6, unexpired: 1, expiredNonCup: 1, malformed: 1, expiredCups: 3, toRefund: 2, toForfeit: 1 }, 'report-only counts');
   const post = await docs(u, iu.matchId), postBound = await docs(b.uid, b.id);
   assert.deepEqual([post.lease.open, postBound.lease.open, postBound.bracket.cancelled, post.user.holosTokens], [true, true, false, 1000 - iu.match.entryReceipt.amount], 'the cups stay open; the fee stays spent');
 });
 
+test('the deployed default (no writes option) follows CUP_LEASE_SWEEP_WRITES: on this branch report-only, so the run writes nothing', async () => {
+  const u = await setup('dda'), iu = await issueCup(u);
+  const before = await dumpAll();
+  const r = await tickDeployed();
+  const after = await dumpAll();
+  assert.ok(r, MISSING);
+  const on = S.CUP_LEASE_SWEEP_WRITES;
+  assert.equal(r.writes, on, 'the run\'s default is not the module\'s switch');
+  if (on) assert.equal((await docs(u, iu.matchId)).lease.open, false);
+  else assert.deepEqual(after, before, 'report-only: the deployed default wrote to the database');
+  expectCounts(r, { writes: on, scanned: 1, expiredCups: 1, toRefund: 1, refunded: on ? 1 : 0 }, 'deployed default counts');
+});
+
 test('report-only past the cap: only the sweep\'s own cursor doc changes, and the next report-only run counts the cup behind the stale leases', async () => {
-  const opts = { pageSize: 2, maxPages: 2 };
+  const opts = { writes: false, pageSize: 2, maxPages: 2 };
   const stale = await staleLeases('rpa', 5);
   const cup = await cups('rpz', 1);
   const before = await dumpAll();
-  const r1 = await tickDeployed(NOW, opts);
+  const r1 = await tick(NOW, opts);
   const mid = await dumpAll();
-  const r2 = await tickDeployed(NOW + 15 * MIN, opts);
+  const r2 = await tick(NOW + 15 * MIN, opts);
   const after = await dumpAll();
   assert.ok(r1 && r2, MISSING);
   assert.deepEqual(withoutState(mid), withoutState(before), 'report-only: run 1 wrote something other than the cursor doc');
