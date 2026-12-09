@@ -89,3 +89,5 @@ export { wildDuelHost } from "./city/wildDuelHost";
 export { missionBoardHost } from "./missionBoard/missionBoardHost";
 // desktop-telemetry-1 (ruling 4, 2026-12-02): the analytics + crash-report callable shipped desktop and phone Unity builds already call.
 export { desktopTelemetry } from "./desktop/desktopTelemetry";
+// C4.2 (Pak 2026-12-08 "Yes, add the sweep"): scheduled close of expired cup leases with the player's own close calls.
+export { arenaCupLeaseSweep } from "./arena/cupLeaseSweepHost";
