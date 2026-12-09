@@ -450,6 +450,12 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // C4.2 cup lease sweep: the sweep's own place between runs (arenaCupLeaseSweep/state), written only by the scheduled
+    // arenaCupLeaseSweep (Admin SDK). No client read or write. Same effect as the default deny.
+    match /arenaCupLeaseSweep/{document=**} {
+      allow read, write: if false;
+    }
+
     // DECISIONS #54-1: Zell's story phase is host-owned; clients use rivalBattleHost.
     match /storyProgress/{uid}/{document=**} {
       allow read, write: if false;
