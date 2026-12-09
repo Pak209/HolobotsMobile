@@ -6,6 +6,7 @@ import { readOpenBattles } from '../lib/rivalLadder';
 import { healingStock } from '../lib/repairItems';
 import { zoneSignaturesEnabled } from '../config/zoneExpedition';
 import { sweepDuelRun } from '../duels/duelRunLease';
+import { firstRead } from '../lib/txFirstRead';
 import { FIGHT_REPLAY_FLAG } from '../shared/fightReplayContract';
 import { FightReplayError, verifyFightReplay } from '../sim/fight/replay';
 import { ExpeditionConfig, ExpeditionError, ZONE_EXTRACT_SCHEMA, ZONE_RUN_SCHEMA, ZONE_RUN_SCHEMA_V4, ZONE_RUN_SCHEMA_V5, ZONE_RUN_SCHEMA_V6, ZONE_REALTIME_FLAG, ZoneRunWire, advanceExpedition, advanceRealtimeExpedition, advanceReply, buyExpedition,
@@ -40,7 +41,10 @@ export async function transactExpedition(db:Firestore,uid:string,raw:unknown,now
   // duel-run-lease-1: an expedition issue / buy sweeps a lapsed duel-healing run (R2) or an open unbound one (R3) first.
   if(c.operation==='issue'||c.operation==='buy')await sweepDuelRun(db,uid,now,{supersedeUnbound:true});
   return db.runTransaction(async tx=>{
-    const user=await tx.get(userRef),lease=await tx.get(parent),saved=requestRef?await tx.get(requestRef):null;
+    // C4.1 lock order: every doc read by a fixed path in one first read (issue/buy: the other activities' lease docs; an advance: its run).
+    const read=await firstRead(tx,[userRef,parent,requestRef,...(c.operation==='issue'||c.operation==='buy'?[db.doc(`arenaMatches/${uid}`),db.doc(`duelHealingRuns/${uid}`),db.doc(`rivalBattles/${uid}`)]
+      :c.operation!=='layout'&&c.operation!=='status'?[parent.collection('expeditions').doc(id!)]:[])]);
+    const user=await read(userRef),lease=await read(parent),saved=requestRef?await read(requestRef):null;
     if(!user.exists)throw new ExpeditionError('unavailable');
     if(saved?.exists){if(saved.data()!.identity!==identity)throw new ExpeditionError('request_conflict');return {...saved.data()!.reply,alreadyProcessed:true};}
     const profile=user.data()!,parentData=lease.data(),open=expeditionOpen(parentData);
@@ -60,7 +64,7 @@ export async function transactExpedition(db:Firestore,uid:string,raw:unknown,now
       if(open)throw new ExpeditionError('expedition_open');
       if(!configured)throw new ExpeditionError('expedition_unavailable');
       const config=expeditionConfig(configured);
-      const arena=await tx.get(db.doc(`arenaMatches/${uid}`)),duel=await tx.get(db.doc(`duelHealingRuns/${uid}`)),rival=await tx.get(db.doc(`rivalBattles/${uid}`));
+      const arena=await read(db.doc(`arenaMatches/${uid}`)),duel=await read(db.doc(`duelHealingRuns/${uid}`)),rival=await read(db.doc(`rivalBattles/${uid}`));
       if(arenaOpen(arena.data())||duelOpen(duel.data())||Object.keys(readOpenBattles(rival.data(),now)).length||readHoloZoneRuns(parentData).some(r=>r.closedAtMs===null&&r.settlement===null&&now<=r.expiresAtMs))throw new ExpeditionError('activity_conflict');
       if(c.operation==='buy'){
         updates=buyExpedition(profile,c.itemId!,config);
@@ -72,7 +76,7 @@ export async function transactExpedition(db:Firestore,uid:string,raw:unknown,now
         reply={schemaVersion:wire,operation:'issue',run:runView(result.run,wire),...(wire===ZONE_RUN_SCHEMA_V6?{serverNowMs:now}:{}),alreadyProcessed:false};
       }
     }else{
-      const runRef=parent.collection('expeditions').doc(id!),snapshot=await tx.get(runRef);
+      const runRef=parent.collection('expeditions').doc(id!),snapshot=await read(runRef);
       if(!snapshot.exists)throw new ExpeditionError('unknown_run');
       const previous=readExpedition(snapshot.data());
       const lastFight=previous.lastFight;

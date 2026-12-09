@@ -9,6 +9,7 @@ import { PilotRankError } from '../account/pilotRank';
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { DocumentReference, Firestore, Transaction } from 'firebase-admin/firestore';
+import { firstRead, TxRead } from '../lib/txFirstRead';
 import { ActivityError, arenaOpen, duelOpen } from '../lib/arenaActivity';
 import { withRankHealingReward } from '../lib/rankHealingReward';
 import { applyPartBoosts, equippedPartBoosts, ledgerHealthAfterFight, partBoostsChangeFight } from '../lib/partStats';
@@ -428,9 +429,9 @@ const THROW_AFTER_COMMIT = '__throwAfterCommit';
  * or its expiry unplayed) is recorded as a loss: `losses` + 1 (wins unchanged) and one settle counted toward the daily CPU cap
  * (cpuPayouts, as a lost settle under the cap counts). Never paid: no EXP, Sync, Holos, blueprints, daily-mission count or rank kit;
  * the fee stays kept and the HP ledger keeps the issue-time value. Its only read precedes every write the caller makes. */
-async function liveForfeitLoss(tx: Transaction, parentRef: DocumentReference, profile: Data, nowMs: number): Promise<Data> {
+async function liveForfeitLoss(tx: Transaction, parentRef: DocumentReference, profile: Data, nowMs: number, read: TxRead = ref => tx.get(ref)): Promise<Data> {
   const payoutsRef = parentRef.collection('ledger').doc('cpuPayouts');
-  const paid = paidToday((await tx.get(payoutsRef)).data(), nowMs);
+  const paid = paidToday((await read(payoutsRef)).data(), nowMs);
   const losses = counter(profile,'losses') + 1;
   if (paid < ARENA_CPU_DAILY_PAYOUT_CAP) tx.set(payoutsRef,{schemaVersion:ARENA_CPU_PAYOUTS_SCHEMA,day:utcDay(nowMs),paidSettles:paid+1});
   return { losses };
@@ -494,32 +495,39 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
     if (c.operation === 'issue') await sweepDuelRun(firestore, uid, nowMs, { supersedeUnbound: true });   // duel-run-lease-1: R2 / R3
     const fightPre = await preVerifyArenaFight(firestore, uid, c);
     const out = await firestore.runTransaction(async tx => {
-      const userSnap = await tx.get(userRef);
+      // C4.1 lock order: every doc this request reads by a fixed path, in one first read (the issue's lease/guard docs, or the
+      // named match with its parent and ledgers); a doc whose id comes from an earlier read is still read where it is needed.
+      const ledgerDoc = (id: string) => parentRef.collection('ledger').doc(id);
+      const read = await firstRead(tx, c.operation === 'issue'
+        ? [userRef, parentRef.collection('requests').doc(c.requestId), parentRef, firestore.doc(`rivalBattles/${uid}`), firestore.doc(`holoZoneRuns/${uid}`),
+          firestore.doc(`duelHealingRuns/${uid}`), ledgerDoc(ARENA_STARTER_ENTRY_DOC), ledgerDoc('cpuPayouts')]
+        : [userRef, parentRef, ...(c.matchId !== undefined ? [parentRef.collection('matches').doc(c.matchId), ledgerDoc('cpuPayouts'), firestore.doc(`${FIRST_WIN_COLLECTION}/${uid}`)] : [])]);
+      const userSnap = await read(userRef);
       if (!userSnap.exists) return fail('unavailable');
       const profile = userSnap.data()!;
       if (c.operation === 'issue') {
         const requestRef = parentRef.collection('requests').doc(c.requestId);
-        const request = await tx.get(requestRef);
+        const request = await read(requestRef);
         // hardening-2: issue replies carry payoutCapped so a client can warn before the fee. Advisory, read in this
         // transaction from the server-only cpuPayouts ledger (malformed -> unavailable, as settle). Never a refusal
         // (Pak call), and the fee is still charged: the persisted admission cannot express a free entry
         // (match(): rules.entryFeeHolos and entryReceipt.amount must be > 0 and equal the tier quote).
         // A tournament issue is never capped: it settles through the host bracket, outside the CPU cap.
         const payoutCapped = async () => c.tournamentId === undefined
-          && paidToday((await tx.get(parentRef.collection('ledger').doc('cpuPayouts'))).data(), nowMs) >= ARENA_CPU_DAILY_PAYOUT_CAP;
+          && paidToday((await read(parentRef.collection('ledger').doc('cpuPayouts'))).data(), nowMs) >= ARENA_CPU_DAILY_PAYOUT_CAP;
         if (request.exists) {
           if (request.data()!.identity !== identity) return fail('request_conflict');
           const id = request.data()!.matchId;
           if (typeof id !== 'string' || !/^am_[a-f0-9]{32}$/.test(id)) return fail('unavailable');
-          const saved = match((await tx.get(parentRef.collection('matches').doc(id))).data(),id);
+          const saved = match((await read(parentRef.collection('matches').doc(id))).data(),id);
           if (saved.requestId !== c.requestId) return fail('unavailable');
           return {...reply(saved,true), payoutCapped: await payoutCapped()};
         }
-        const lease = await tx.get(parentRef);
+        const lease = await read(parentRef);
         if (arenaOpen(lease.data())) return fail('activity_conflict');
-        const rival = await tx.get(firestore.doc(`rivalBattles/${uid}`));
-        const zone = await tx.get(firestore.doc(`holoZoneRuns/${uid}`));
-        const duel = await tx.get(firestore.doc(`duelHealingRuns/${uid}`));
+        const rival = await read(firestore.doc(`rivalBattles/${uid}`));
+        const zone = await read(firestore.doc(`holoZoneRuns/${uid}`));
+        const duel = await read(firestore.doc(`duelHealingRuns/${uid}`));
         if(expeditionOpen(zone.data()))return fail('activity_conflict');
         guardOtherActivities(rival.data(),zone.data(),duel.data(),nowMs);
         const entrant = uniqueEntrant(profile,c.holobotId), owned = entrant.bot;
@@ -536,7 +544,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         const field = c.paymentMethod === 'pass' ? 'arenaPassses' : 'holosTokens';
         // early-progression-1: the account's one starter entry (never a cup) charges nothing.
         const starterRef = parentRef.collection('ledger').doc(ARENA_STARTER_ENTRY_DOC);
-        const starterFree = c.tournamentId === undefined && arenaStarterEntryAvailable((await tx.get(starterRef)).data());
+        const starterFree = c.tournamentId === undefined && arenaStarterEntryAvailable((await read(starterRef)).data());
         const amount = starterFree ? 0 : c.paymentMethod === 'pass' ? 1 : tier.entryFeeHolos;
         const before = counter(profile,field);
         if (before < amount) return fail('insufficient_funds');
@@ -600,13 +608,13 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
       let requestedId = c.matchId;
       let discoveredOpen: boolean|undefined;
       if (c.operation === 'resume' && requestedId === undefined) {
-        const current = (await tx.get(parentRef)).data();
+        const current = (await read(parentRef)).data();
         if (current === undefined) return {schemaVersion:ARENA_MATCH_SCHEMA,matchId:null,alreadyProcessed:true,match:null};
         discoveredOpen = arenaOpen(current); // Validate even a closed parent; never infer unlock from time.
         if (current.recordSchemaVersion !== ARENA_MATCH_SCHEMA || !/^am_[a-f0-9]{32}$/.test(current.matchId)) return fail('unavailable');
         requestedId = current.matchId;
       }
-      const matchRef = parentRef.collection('matches').doc(requestedId), snap = await tx.get(matchRef);
+      const matchRef = parentRef.collection('matches').doc(requestedId), snap = await read(matchRef);
       if (!snap.exists) return fail(discoveredOpen !== undefined ? 'unavailable' : 'unknown_match');
       const m = match(snap.data(),requestedId);
       if (discoveredOpen !== undefined && discoveredOpen === terminal(m)) return fail('unavailable');
@@ -617,7 +625,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
       if (m.bracket && ['start','settle','cancel'].includes(c.operation)) return fail('bracket_bound');
       // Every new tournament outcome must use the host bracket, including old active admissions.
       if (m.tournament && (c.operation === 'start' || c.operation === 'settle')) return fail('bracket_required');
-      const parent = (await tx.get(parentRef)).data();
+      const parent = (await read(parentRef)).data();
       if (!arenaOpen(parent) || parent?.matchId !== m.matchId || parent?.recordSchemaVersion !== ARENA_MATCH_SCHEMA) return fail('unavailable');
       if (c.operation === 'start') {
         if (nowMs > m.expiresAtMs) return fail('match_expired');
@@ -689,7 +697,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         const vitals = settleVitals(profile,issued,[{holobotId:m.entrant.holobotId,currentHealth:finalHealth}],nowMs);
         if (duelOutcome || fightVerdict) {
           const payoutsRef = parentRef.collection('ledger').doc('cpuPayouts');
-          const paid = paidToday((await tx.get(payoutsRef)).data(), nowMs);
+          const paid = paidToday((await read(payoutsRef)).data(), nowMs);
           const withheld = paid >= ARENA_CPU_DAILY_PAYOUT_CAP ? 'daily_cap' as const : undefined;
           const fightOpponent = fightVerdict?.receipt.opponentFinal[0];
           const won = duelOutcome ? duelOutcome.winner === 'player' : fightVerdict!.receipt.winner === 'player';
@@ -701,7 +709,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
           // (lib/liveWinRewards.livePerformanceFromReceipt), capped by that quote; the day's first live win doubles EXP + Holos.
           const perf = fightVerdict && won && m.rules.winBonusCap !== undefined ? livePerformanceFromReceipt(fightVerdict.receipt) : {perfectDefenses:0,combosCompleted:0};
           const firstWinRef = firestore.doc(`${FIRST_WIN_COLLECTION}/${uid}`);
-          const firstWin = !!fightVerdict && won && withheld === undefined && firstWinAvailable((await tx.get(firstWinRef)).data(), nowMs);
+          const firstWin = !!fightVerdict && won && withheld === undefined && firstWinAvailable((await read(firstWinRef)).data(), nowMs);
           const result = rewards(profile,m,{...c,combosCompleted:perf.combosCompleted,perfectDefenses:perf.perfectDefenses},nowMs,won,withheld,firstWin);
           updates = withRankHealingReward(profile, result.updates);
           progression = result.progression;
@@ -721,7 +729,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
           // arena-live-1: a log that failed replay pays nothing and closes the match as the after-start forfeit (fee kept, HP as
           // issued, lease freed); replay_mismatch is reported after the commit. forfeit-is-loss: counted as that forfeit's loss.
           receipt = {matchId:m.matchId,outcome:'forfeit',refunded:false,settlement:null,report:{playerFinalHealth:finalHealth},closedAtMs:nowMs,closedBy:'replay_mismatch',replayRejection:mismatch,countedAsLoss:true};
-          Object.assign(updates, await liveForfeitLoss(tx, parentRef, profile, nowMs));
+          Object.assign(updates, await liveForfeitLoss(tx, parentRef, profile, nowMs, read));
           nextState = 'cancelled';
         } else if (c.operation === 'settle') {
           if (nowMs > m.expiresAtMs) return fail('match_expired');
@@ -733,7 +741,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
             combosCompleted: Math.min(c.combosCompleted, m.rules.maxPerformanceEvents, Math.floor(elapsedMs / ARENA_MS_PER_COMBO)),
             perfectDefenses: Math.min(c.perfectDefenses, m.rules.maxPerformanceEvents, Math.floor(elapsedMs / ARENA_MS_PER_PERFECT_DEFENSE))};
           const payoutsRef = parentRef.collection('ledger').doc('cpuPayouts');
-          const paid = paidToday((await tx.get(payoutsRef)).data(), nowMs);
+          const paid = paidToday((await read(payoutsRef)).data(), nowMs);
           const withheld = elapsedMs < ARENA_MIN_SETTLE_MS_CPU ? 'under_floor' : paid >= ARENA_CPU_DAILY_PAYOUT_CAP ? 'daily_cap' : undefined;
           const result = rewards(profile,m,reported,nowMs,undefined,withheld);
           updates = withRankHealingReward(profile, result.updates); // #72 rank-tier Kit, moved off the closed legacy settle.
@@ -747,7 +755,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
           // (timing out is a loss: the wait-then-cancel case). A resolver or legacy cancel closes exactly as before.
           const countedAsLoss = live;
           receipt = {matchId:m.matchId,outcome:'forfeit',refunded:false,settlement:null,report:{playerFinalHealth:finalHealth},closedAtMs:nowMs,...(countedAsLoss ? {countedAsLoss:true} : {})};
-          if (countedAsLoss) Object.assign(updates, await liveForfeitLoss(tx, parentRef, profile, nowMs));
+          if (countedAsLoss) Object.assign(updates, await liveForfeitLoss(tx, parentRef, profile, nowMs, read));
           nextState = nowMs > m.expiresAtMs ? 'expired' : 'cancelled';
         }
         updates.holobotVitals = commitVitals(profile.holobotVitals,vitals,nowMs);

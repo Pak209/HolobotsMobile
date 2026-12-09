@@ -21,6 +21,7 @@ import { buildFightReplayIssue, inputLogCombatant, withSignatureMove } from './f
 import { liveMoveRanksFor } from '../lib/liveMoveRanks';
 import { FIGHT_LOG_OMITTED_FIELD, ReplayValidation, replayDryRunLine, validateReplay } from '../sim/fight/validateReplay';
 import { FieldValue, Firestore, Timestamp, Transaction } from 'firebase-admin/firestore';
+import { firstRead, TxRead } from '../lib/txFirstRead';
 import { readTravelSquad } from '../acquisition/captureOwnership';
 import { applyPartBoosts, equippedPartBoosts, ledgerHealthAfterFight } from '../lib/partStats';
 import { closeRivalBattleNoPay, RIVAL_SCHEMA_V3, RivalLiveSettle } from '../lib/rivalLadder';
@@ -89,9 +90,9 @@ function requireArenaClosed(raw: unknown): void {
   if (open) throw new RivalError('activity_conflict');
 }
 /** The single account-parent lease read (Arena match OR duel-healing run), inside the issue transaction. */
-async function requireLeaseFree(tx: Transaction, db: Firestore, uid: string): Promise<void> {
-  if(expeditionOpen((await tx.get(db.doc(`holoZoneRuns/${uid}`))).data()))throw new RivalError('activity_conflict');
-  const arena = (await tx.get(db.doc(`arenaMatches/${uid}`))).data(), duel = (await tx.get(db.doc(`duelHealingRuns/${uid}`))).data();
+async function requireLeaseFree(read: TxRead, db: Firestore, uid: string): Promise<void> {
+  if(expeditionOpen((await read(db.doc(`holoZoneRuns/${uid}`))).data()))throw new RivalError('activity_conflict');
+  const arena = (await read(db.doc(`arenaMatches/${uid}`))).data(), duel = (await read(db.doc(`duelHealingRuns/${uid}`))).data();
   let holder: 'arena' | 'duel' | null;
   try {
     holder = leaseHolder(arena, duel);
@@ -208,13 +209,19 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
     // A settle reads the duel-healing run in the SAME first read as users/{uid}. duelHealingHost's settle reads and
     // writes both docs; a run read made later, while this transaction already held users/{uid}, could wait on that commit while the
     // commit waited on this transaction (a lock deadlock; on the emulator the timed-out read is re-sent on its closed transaction).
-    const settleReads = command.operation === 'settle' ? await tx.getAll(userRef, runRef) : undefined;
-    const user = settleReads ? settleReads[0] : await tx.get(userRef);
+    // C4.1 lock order: every doc this request reads by a fixed path in that same first read (issue: the lease docs and the
+    // open-battle ledger; settle: the run, the battle, the ledger, the story, first-win, Arena and zone docs).
+    const storyRef = db.doc(`storyProgress/${uid}`);
+    const leaseRefs = [db.doc(`holoZoneRuns/${uid}`), db.doc(`arenaMatches/${uid}`)];
+    const read = await firstRead(tx, command.operation === 'settle'
+      ? [userRef, runRef, battleRef, ledgerRef, storyRef, db.doc(`${FIRST_WIN_COLLECTION}/${uid}`), ...leaseRefs]
+      : command.operation === 'issue' ? [userRef, ...(story.requested ? [storyRef] : []), ...leaseRefs, runRef, ledgerRef] : [userRef, ...(story.requested ? [storyRef] : [])]);
+    const settleReads = command.operation === 'settle' ? [await read(userRef), await read(runRef)] : undefined;
+    const user = settleReads ? settleReads[0] : await read(userRef);
     if (!user.exists) throw new RivalError('unavailable');
     const profile = user.data()!;
-    const storyRef = db.doc(`storyProgress/${uid}`);
     // All story reads happen before any Firestore write. Ordinary requests do not touch this path.
-    let storyState = story.requested ? readZellStory((await tx.get(storyRef)).data()) : undefined;
+    let storyState = story.requested ? readZellStory((await read(storyRef)).data()) : undefined;
     const withStory = (reply: object) => story.requested ? { ...reply, story: zellStoryView(storyState!, zellEnabled) } : reply;
     if (command.operation === 'status') {
       const r = rivalStatus(profile, nowMs);
@@ -224,8 +231,8 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
     if (command.operation === 'issue') {
       // Read the same parent the Arena issue creates, so either transaction retries on a race.
       // This applies to legacy wire versions and flag-off issues too: they still open activity.
-      await requireLeaseFree(tx, db, uid);
-      const ledgerData = (await tx.get(ledgerRef)).data();
+      await requireLeaseFree(read, db, uid);
+      const ledgerData = (await read(ledgerRef)).data();
       const open = readOpenBattles(ledgerData, nowMs);
       const lastSettled = readRivalLastSettled(ledgerData);
       let i = 0;
@@ -297,15 +304,15 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
           player:r.battle.duel.input.player,opponent:r.battle.duel.input.opponent}
         : r.battle.duel.mode === 'input-log' ? {...r.battle.duel} : {mode:'legacy'}});
     }
-    const battle = await tx.get(battleRef);
-    const ledger = await tx.get(ledgerRef);
+    const battle = await read(battleRef);
+    const ledger = await read(ledgerRef);
     // duel-run-lease-1: the ONE read of the duel-healing run for every settle branch (rivalSettleHp decides its HP rule),
     // taken with users/{uid} in this transaction's first read (see the read above).
     const duelRun = settleReads![1].data();
     const runHp = rivalSettleHp(duelRun, command.battleId);
     const issued = battle.exists ? battle.data() as StoryRivalRecord : undefined;
     const isStoryBattle = issued?.storySchema === ZELL_STORY_SCHEMA && issued.storyRivalId === 'zell';
-    if (isStoryBattle && !storyState) storyState = readZellStory((await tx.get(storyRef)).data());
+    if (isStoryBattle && !storyState) storyState = readZellStory((await read(storyRef)).data());
     const record = battle.exists ? battle.data() as RivalBattleRecord : undefined;
     const withReceipt = (reply: object, receipt?: DuelReceipt, fight?: FightReceiptWire) => fight ? {...reply,[FIGHT_RECEIPT_FIELD]:fight} : receipt ? {...reply,duelReceipt:receipt} : reply;
     // Replays need no new intents/legacy flag/log and never recompute combat or write a grant.
@@ -361,7 +368,7 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       settleCommand = {...command,didWin:fightReceipt.winner === 'player',fielded:fightPre.verdict.fieldedHolobotIds};
       // early-progression-1: the verified receipt's win counts (capped multiplier) and, for a win, today's first-live-win ledger.
       const firstWin = fightReceipt.winner === 'player' && record.source !== PVP_ASYNC_SOURCE
-        && firstWinAvailable((await tx.get(db.doc(`${FIRST_WIN_COLLECTION}/${uid}`))).data(), nowMs);
+        && firstWinAvailable((await read(db.doc(`${FIRST_WIN_COLLECTION}/${uid}`))).data(), nowMs);
       liveSettle = { performance: livePerformanceFromReceipt(fightReceipt), firstWin };
     } else if (record.duel?.mode === 'resolver') {
       let intents;
@@ -397,8 +404,8 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       Object.assign(r.userUpdates, fightLearningAfterSettle(profile, fielded, !!r.battleUpdates.settlement?.didWin, opponentLevel));
     }
     // A delayed pre-Arena battle must not settle rewards/HP into the current Arena activity.
-    requireArenaClosed((await tx.get(db.doc(`arenaMatches/${uid}`))).data());
-    if(expeditionOpen((await tx.get(db.doc(`holoZoneRuns/${uid}`))).data()))throw new RivalError('activity_conflict');
+    requireArenaClosed((await read(db.doc(`arenaMatches/${uid}`))).data());
+    if(expeditionOpen((await read(db.doc(`holoZoneRuns/${uid}`))).data()))throw new RivalError('activity_conflict');
     if (r.battleUpdates && fightPre?.dryRun && record.replayGate === 'dry_run') {
       const d = fightPre.dryRun;
       r.battleUpdates.replayDryRun = { verdict: d.verdict, reason: d.reason ?? null, bytes: d.bytes, claimedWin: typeof request.didWin === 'boolean' ? request.didWin : null, atMs: nowMs };

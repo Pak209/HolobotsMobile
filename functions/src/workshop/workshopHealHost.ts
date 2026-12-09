@@ -11,6 +11,7 @@ import {readOpenBattles,buildPlayerCombatants} from '../lib/rivalLadder';
 import {readHoloZoneRuns} from '../lib/holoZoneRuns';
 import {onboardingAfterEvent} from '../lib/onboarding';
 import {sweepDuelRun} from '../duels/duelRunLease';
+import {firstRead} from '../lib/txFirstRead';
 /**
  * workshop-daily-1 (Pak 2026-11-12): the free full-squad heal is once per UTC day per account. The day it was used lives in
  * the server-only doc workshopHeals/{uid} (no client rule: firestore.rules' default deny; deleteUserData already removes
@@ -47,9 +48,12 @@ export async function transactWorkshopHeal(firestore:Firestore,uid:string,raw:un
  await sweepDuelRun(firestore,uid,now,{supersedeUnbound:true});   // duel-run-lease-1: R2 lapse / R3 an open unbound run
  const userRef=firestore.doc(`users/${uid}`),dailyRef=firestore.doc(`workshopHeals/${uid}`),receiptRef=firestore.doc(`workshopHeals/${uid}/receipts/${c.requestId}`);
  return firestore.runTransaction(async tx=>{
-  const user=await tx.get(userRef),receipt=await tx.get(receiptRef);
+  // C4.1 lock order: all seven docs in one first read.
+  const arenaRef=firestore.doc(`arenaMatches/${uid}`),duelRef=firestore.doc(`duelHealingRuns/${uid}`),rivalRef=firestore.doc(`rivalBattles/${uid}`),zoneRef=firestore.doc(`holoZoneRuns/${uid}`);
+  const read=await firstRead(tx,[userRef,receiptRef,arenaRef,duelRef,rivalRef,zoneRef,dailyRef]);
+  const user=await read(userRef),receipt=await read(receiptRef);
   if(!user.exists)throw new RepairError('unavailable');if(receipt.exists)return {...receipt.data()!.reply,alreadyProcessed:true};
-  const arena=await tx.get(firestore.doc(`arenaMatches/${uid}`)),duel=await tx.get(firestore.doc(`duelHealingRuns/${uid}`)),rival=await tx.get(firestore.doc(`rivalBattles/${uid}`)),zone=await tx.get(firestore.doc(`holoZoneRuns/${uid}`)),daily=await tx.get(dailyRef);
+  const arena=await read(arenaRef),duel=await read(duelRef),rival=await read(rivalRef),zone=await read(zoneRef),daily=await read(dailyRef);
   if(arenaOpen(arena.data()))throw new RepairError('arena_no_heal');
   if(expeditionOpen(zone.data())||duelOpen(duel.data())||Object.keys(readOpenBattles(rival.data(),now)).length||readHoloZoneRuns(zone.data()).some(r=>r.settlement===null&&r.closedAtMs===null&&now<=r.expiresAtMs))throw new RepairError('battle_open');
   const profile=user.data()!;requireLivingVitals(profile,[],now);const squad=readTravelSquad(profile).holobotIds;if(!squad.length)throw new RepairError('no_squad');
