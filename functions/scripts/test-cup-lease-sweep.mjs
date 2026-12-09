@@ -1,5 +1,5 @@
 // C4.2 cup lease sweep (Pak 2026-12-08 "Yes, add the sweep"): the pure rule of functions/src/arena/cupLeaseSweep.ts (which close,
-// if any, the sweep makes for one open account lease), its two new numbers, the report-only switch, the production bounds, the
+// if any, the sweep makes for one open account lease), its two new numbers, the writes switch, the production bounds, the
 // paging cursor and the saved cursor (on a small in-memory stand-in for the one query), and the scheduled export. The emulator
 // file test-cup-lease-sweep-emulator.mjs runs the closes themselves. Red on the unfixed tree: the module does not exist.
 import test from 'node:test';
@@ -19,10 +19,12 @@ const bound = (extra = {}) => issued({ state: 'active', startedAtMs: T + 1, brac
 const bracket = (extra = {}, cancelled = false) => ({ schemaVersion: 'arena-bracket-1', cancelled, bracket: { matchId: ID, playerAlive: true, done: false, round: 1, ...extra } });
 const act = (p, m, b, now = PAST, grace) => S.cupLeaseAction(p, m, b, now, grace);
 
-test('the new numbers (not Pak rulings): every 15 minutes, 10 min grace; ships report-only; the 30 min lease is unchanged', () => {
+// The writes switch is pinned on ONE line below; every other test reads S.CUP_LEASE_SWEEP_WRITES. The flip PR is the constant in
+// cupLeaseSweep.ts plus that one line.
+test('the new numbers (not Pak rulings): every 15 minutes, 10 min grace; the writes switch; the 30 min lease is unchanged', () => {
   assert.equal(S.CUP_LEASE_SWEEP_SCHEDULE, 'every 15 minutes');
   assert.equal(S.CUP_LEASE_SWEEP_GRACE_MS, 600_000);
-  assert.equal(S.CUP_LEASE_SWEEP_WRITES, false, 'the first production deploy is report-only; a later one-line change sets it to true');
+  assert.equal(S.CUP_LEASE_SWEEP_WRITES, false, 'the one pin of the writes switch (false = report-only, the first production deploy)');
   assert.equal(ARENA_MATCH_TTL_MS, 30 * 60_000);
 });
 
@@ -70,7 +72,7 @@ test('a run with no options uses the production bounds: 10 pages of 200 distinct
   const r = await quiet(() => S.sweepExpiredCupLeases(f.db, T, { clock: () => 0 }));
   assert.deepEqual(f.log.queries.map(q => q.limit), Array(10).fill(200));
   assert.deepEqual(f.log.scanned, f.ids.slice(0, 2000), 'each page starts after the last id of the page before (no lease scanned twice)');
-  assert.deepEqual([r.scanned, r.unexpired, r.pages, r.stoppedBy, r.resumed, r.wrapped, r.writes], [2000, 2000, 10, 'page_cap', false, false, false]);
+  assert.deepEqual([r.scanned, r.unexpired, r.pages, r.stoppedBy, r.resumed, r.wrapped, r.writes], [2000, 2000, 10, 'page_cap', false, false, S.CUP_LEASE_SWEEP_WRITES]);
   assert.deepEqual(f.state(), { schemaVersion: S.CUP_LEASE_SWEEP_STATE_SCHEMA, cursor: f.ids[1999], updatedAtMs: T });
 });
 
@@ -97,16 +99,44 @@ test('the saved cursor: each run starts after it, wraps to the first lease once,
   assert.deepEqual(await run(9), [[6, 7, 0, 1, 2, 3, 4, 5], true, true, 'end', null]);
 });
 
-test('the state doc: never written while one run covers every lease; a foreign or broken one is ignored', async () => {
+test('a resumed run that covers every open lease once says end, even when its last wrap page is full and lands on the cap', async () => {
+  // 5 open leases, saved cursor u00002, 3 a page, 2 pages: after the cursor u00003-u00004 (a short page, so it turns), then
+  // u00000-u00002 (a full page that ends at the cursor, on the cap). Every lease is scanned once: the circle is done.
+  const f = fakeDb(5, { schemaVersion: S.CUP_LEASE_SWEEP_STATE_SCHEMA, cursor: 'u00002', updatedAtMs: T - 1 });
+  const opts = { pageSize: 3, maxPages: 2, clock: () => 0 };
+  const r = await quiet(() => S.sweepExpiredCupLeases(f.db, T, opts));
+  assert.deepEqual([num(f.log.scanned), r.scanned, r.pages, r.resumed, r.wrapped, r.stoppedBy], [[3, 4, 0, 1, 2], 5, 2, true, true, 'end'],
+    'a full circle that ends on the cap must say end (not page_cap, which would keep the same cursor and rescan forever)');
+  assert.deepEqual(f.log.writes, [{ schemaVersion: S.CUP_LEASE_SWEEP_STATE_SCHEMA, cursor: null, updatedAtMs: T }], 'the finished circle clears the cursor');
+  // With pages to spare there is no probe query after the cursor lease: 2 queries, not 3.
+  const g = fakeDb(5, { schemaVersion: S.CUP_LEASE_SWEEP_STATE_SCHEMA, cursor: 'u00002', updatedAtMs: T - 1 });
+  const rg = await quiet(() => S.sweepExpiredCupLeases(g.db, T, { ...opts, maxPages: 9 }));
+  assert.deepEqual([num(g.log.scanned), rg.pages, g.log.queries.length, rg.stoppedBy, g.state().cursor], [[3, 4, 0, 1, 2], 2, 2, 'end', null]);
+  // The next run starts at the first lease, covers all 5 in one circle, and writes nothing.
+  f.log.scanned.length = 0;
+  const r2 = await quiet(() => S.sweepExpiredCupLeases(f.db, T, opts));
+  assert.deepEqual([num(f.log.scanned), r2.resumed, r2.stoppedBy, f.log.writes.length], [[0, 1, 2, 3, 4], false, 'end', 1]);
+});
+
+test('the state doc: never written while one run covers every lease; a foreign or broken one counts as no cursor and is rewritten', async () => {
   const small = fakeDb(3);
   for (let k = 0; k < 3; k++) assert.equal((await quiet(() => S.sweepExpiredCupLeases(small.db, T))).stoppedBy, 'end');
   assert.deepEqual([small.log.writes.length, small.state()], [0, undefined], 'no write when the place does not change');
-  for (const bad of [{ schemaVersion: 'other', cursor: 'u00001' }, { schemaVersion: S.CUP_LEASE_SWEEP_STATE_SCHEMA, cursor: 42 },
-    { schemaVersion: S.CUP_LEASE_SWEEP_STATE_SCHEMA, cursor: '' }, [{ cursor: 'u00001' }]]) {
+  const own = S.CUP_LEASE_SWEEP_STATE_SCHEMA;
+  // A cursor that is not a plain document id (a slash above all) would make every run's first query throw (query_error for good).
+  for (const bad of [{ schemaVersion: 'other', cursor: 'u00001' }, { schemaVersion: own, cursor: 42 }, { schemaVersion: own, cursor: '' },
+    { schemaVersion: own }, [{ cursor: 'u00001' }], { schemaVersion: own, cursor: 'u00001/x' }, { schemaVersion: own, cursor: 'a/b' },
+    { schemaVersion: own, cursor: '..' }, { schemaVersion: own, cursor: '__u00001__' }, { schemaVersion: own, cursor: 'u' + 'é'.repeat(750) }]) {
     const f = fakeDb(3, bad);
     const r = await quiet(() => S.sweepExpiredCupLeases(f.db, T));
-    assert.deepEqual([num(f.log.scanned), r.resumed, f.log.writes.length], [[0, 1, 2], false, 0], JSON.stringify(bad));
+    assert.deepEqual([num(f.log.scanned), r.resumed, r.stoppedBy, f.log.writes], [[0, 1, 2], false, 'end', [{ schemaVersion: own, cursor: null, updatedAtMs: T }]],
+      `${JSON.stringify(bad).slice(0, 60)}: treated as no cursor, then rewritten as a good doc`);
+    assert.equal((await quiet(() => S.sweepExpiredCupLeases(f.db, T))).resumed, false);
+    assert.equal(f.log.writes.length, 1, 'once repaired, the next run writes nothing');
   }
+  // A good doc with no cursor (what a finished circle writes) is not rewritten.
+  const clean = fakeDb(3, { schemaVersion: own, cursor: null, updatedAtMs: T - 1 });
+  assert.deepEqual([(await quiet(() => S.sweepExpiredCupLeases(clean.db, T))).stoppedBy, clean.log.writes.length], ['end', 0]);
 });
 
 test('an expired cup never started is refunded; one with a live bound bracket is forfeited', () => {
