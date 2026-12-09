@@ -506,15 +506,17 @@ test('E15 characterisation: the rival settle loses a commit race (both already h
 });
 
 test('E15 characterisation: the run settle loses a commit race (the rival settle commits first, an old build\'s rows): the run settle replays, no HP twice', async () => {
-  // The common real order: the rival settle has read users/{uid} and the run and is held at its battle read until the run settle's
-  // callback is done, so both hold both docs when they commit. The run commit waits first and is the one aborted; its fresh attempt
-  // reads the run that R1 closed and replays that settlement. A characterisation test: the code before the fix passes it too (there
-  // the rival's late run read waits on the run commit instead, the same one lock timeout, and the run commit again loses and replays),
-  // so it pins the outcome of this order, not the read order.
+  // The common real order: the rival settle has read users/{uid} and the run (C4.1: with every other doc it reads, in its one first
+  // read) and is held before its commit until the run settle's callback is done, so both hold both docs when they commit. The run
+  // commit waits first and is the one aborted; its fresh attempt reads the run that R1 closed and replays that settlement. A
+  // characterisation test: the code before the fix passes it too (there the rival's late run read waits on the run commit instead,
+  // the same one lock timeout, and the run commit again loses and replays), so it pins the outcome of this order, not the read order.
+  // (Before C4.1 the hold sat at the rival's separate battle read; that read is now part of its first read, so the hold moved to the
+  // rival's commit, the mirror of the characterisation test above.)
   const now = Date.now(), d = await raceDuel(now), at = now + 30_000, g = gate();
   let healAttempts = 0;
   const healDb = hookedDb({ read: (_p, n) => { healAttempts = Math.max(healAttempts, n); }, done: n => { if (n === 1) g.commit.resolve(); } });
-  const rivalDb = hookedDb({ read: holdAtRead('rivalBattles', g) });
+  const rivalDb = hookedDb({ beforeCommit: async n => { if (n === 1) { g.reached.resolve(); await g.commit.promise; await sleep(HOLD_MS); } } });
   const [heal, riv] = await Promise.all([g.reached.promise.then(() => timed(() => d.runSettle(healDb, at))), timed(() => d.rivalSettle(rivalDb, d.oldRows, at))]);
   await assertRaceSettled(d, heal, riv, RACE_MS, d.oldRows, at);
   assert.equal((await runDoc(d.uid)).closedBy, 'battle_closed', 'the rival settle landed first: R1 closed the run');
