@@ -44,11 +44,13 @@ firebase deploy --project holobots-24046 --only functions:arenaCupLeaseSweep
 ```
 
 - The first deploy turns on the Cloud Scheduler API for the project if it is off, and creates the scheduler job.
-- It ships **report-only** (`CUP_LEASE_SWEEP_WRITES = false`): each run logs one line of counts
-  (`"event":"arena_cup_lease_sweep"`, no ids) and closes nothing. A later one-line change sets it to `true`.
+- Its first deploy is **report-only** (`CUP_LEASE_SWEEP_WRITES = false`): each run logs one line of counts
+  (`"event":"arena_cup_lease_sweep"`, no ids) and closes nothing. Turning closes on is that one constant
+  plus its one pin in `scripts/test-cup-lease-sweep.mjs`.
 - Its only own doc is `arenaCupLeaseSweep/state` (where a capped run stopped; server-only in `firestore.rules`).
 - Remove it with `firebase functions:delete arenaCupLeaseSweep --region us-central1 --project holobots-24046`
-  (this also deletes its scheduler job).
+  (this also deletes its scheduler job). The `arenaCupLeaseSweep/state` doc stays if a run ever wrote it;
+  delete it by hand if wanted.
 
 `revenuecatWebhook` requires the `REVENUECAT_WEBHOOK_AUTH` secret to exist
 before its first deploy (`firebase functions:secrets:set
