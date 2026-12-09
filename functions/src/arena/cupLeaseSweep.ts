@@ -22,9 +22,23 @@ export const CUP_LEASE_SWEEP_SCHEDULE = 'every 15 minutes';
 /** How long past the 30 min lease (ARENA_MATCH_TTL_MS, unchanged) a cup stays open before the sweep closes it. New number
  * (not a Pak ruling): Pak may change it. Worst case a stuck cup frees about 30 + 10 + 15 = 55 min after its issue. */
 export const CUP_LEASE_SWEEP_GRACE_MS = 10 * 60_000;
-/** false = report-only: the run reads and logs the same counts (toRefund / toForfeit) but closes nothing. */
-export const CUP_LEASE_SWEEP_WRITES = true;
+/** false = report-only: the run reads and logs the same counts (toRefund / toForfeit) but closes nothing. The first production
+ * deploy is report-only; a later one-line change sets this to true once that run's counts are read. */
+export const CUP_LEASE_SWEEP_WRITES = false;
 export const CUP_LEASE_SWEEP_EVENT = 'arena_cup_lease_sweep';
+/** The production bounds of one run: 200 leases a page, at most 10 pages (2000 leases), a 240 s soft budget checked before each
+ * account, all inside the host's 300 s timeout. */
+export const CUP_LEASE_SWEEP_PAGE_SIZE = 200;
+export const CUP_LEASE_SWEEP_MAX_PAGES = 10;
+export const CUP_LEASE_SWEEP_BUDGET_MS = 240_000;
+export const CUP_LEASE_SWEEP_TIMEOUT_SECONDS = 300;
+/** The sweep's own place between runs (server-only; firestore.rules denies every client). `cursor` is the last lease id a run
+ * scanned before a cap stopped it: the next run starts after it, goes to the last open lease, then wraps to the first one and stops
+ * at the cursor. null = start at the first open lease. Written only by the sweep (report-only too: it is not a player doc), and only
+ * when the place changes, so while one run can cover every open lease this doc is never written. Without it, leases the sweep never
+ * closes (an abandoned non-cup lease, an old active cup) would fill every run's cap and hide the cups behind them for good. */
+export const CUP_LEASE_SWEEP_STATE_PATH = 'arenaCupLeaseSweep/state';
+export const CUP_LEASE_SWEEP_STATE_SCHEMA = 'cup-lease-sweep-state-1';
 
 export type CupLeaseAction = 'refund' | 'forfeit' | null;
 type Data = Record<string, any>;
@@ -51,29 +65,46 @@ export type CupLeaseSweepCounts = {
   scanned: number; unexpired: number; expiredNonCup: number; expiredCups: number;
   toRefund: number; toForfeit: number; refunded: number; forfeited: number; alreadyClosed: number;
   skipped: number; refused: number; malformed: number; failed: number; failedCodes: Record<string, number>;
-  pages: number; stoppedBy: 'end' | 'page_cap' | 'budget' | 'query_error'; queryError?: string;
+  pages: number; resumed: boolean; wrapped: boolean; stoppedBy: 'end' | 'page_cap' | 'budget' | 'query_error'; queryError?: string; cursorError?: string;
 };
 
+/** The saved cursor, or null (start at the first open lease) when there is none or it is not one this module wrote. */
+function savedCursor(state: unknown): string | null {
+  return plain(state) && state.schemaVersion === CUP_LEASE_SWEEP_STATE_SCHEMA && typeof state.cursor === 'string'
+    && state.cursor.length > 0 && state.cursor.length <= 1500 ? state.cursor : null;
+}
+
 /**
- * One sweep run. Pages through every open account lease (`open == true`, by document id: the automatic single-field index, no
+ * One sweep run. Pages through the open account leases (`open == true`, by document id: the automatic single-field index, no
  * composite index), at most `maxPages` pages of `pageSize`, one account at a time, and stops early at the soft time budget.
- * Every close uses `nowMs` (the run's start). Logs one count line and returns it.
+ * It starts after the saved cursor and makes at most one full circle: to the last open lease, then (when it started after a
+ * cursor) from the first one up to and including the cursor. A run the caps stop saves where it stopped; a run that finishes the
+ * circle clears the cursor. resumed = started after a saved cursor; wrapped = reached the last lease and turned to the first.
+ * Every close uses `nowMs` (the run's start). Logs one count line (no ids, never the cursor) and returns it.
  */
 export async function sweepExpiredCupLeases(db: Firestore, nowMs: number = Date.now(), options: CupLeaseSweepOptions = {}): Promise<CupLeaseSweepCounts> {
-  const graceMs = options.graceMs ?? CUP_LEASE_SWEEP_GRACE_MS, pageSize = options.pageSize ?? 200, maxPages = options.maxPages ?? 10;
-  const budgetMs = options.budgetMs ?? 240_000, writes = options.writes ?? CUP_LEASE_SWEEP_WRITES, clock = options.clock ?? Date.now;
+  const graceMs = options.graceMs ?? CUP_LEASE_SWEEP_GRACE_MS, pageSize = options.pageSize ?? CUP_LEASE_SWEEP_PAGE_SIZE, maxPages = options.maxPages ?? CUP_LEASE_SWEEP_MAX_PAGES;
+  const budgetMs = options.budgetMs ?? CUP_LEASE_SWEEP_BUDGET_MS, writes = options.writes ?? CUP_LEASE_SWEEP_WRITES, clock = options.clock ?? Date.now;
   if (![nowMs, graceMs, budgetMs].every(whole) || !Number.isSafeInteger(pageSize) || pageSize < 1 || !Number.isSafeInteger(maxPages) || maxPages < 1) throw new RangeError('sweep options');
   const n: CupLeaseSweepCounts = { event: CUP_LEASE_SWEEP_EVENT, writes, graceMs, scanned: 0, unexpired: 0, expiredNonCup: 0, expiredCups: 0,
-    toRefund: 0, toForfeit: 0, refunded: 0, forfeited: 0, alreadyClosed: 0, skipped: 0, refused: 0, malformed: 0, failed: 0, failedCodes: {}, pages: 0, stoppedBy: 'end' };
+    toRefund: 0, toForfeit: 0, refunded: 0, forfeited: 0, alreadyClosed: 0, skipped: 0, refused: 0, malformed: 0, failed: 0, failedCodes: {},
+    pages: 0, resumed: false, wrapped: false, stoppedBy: 'end' };
   const startedAt = clock();
-  let lastId: string | undefined;
+  const stateRef = db.doc(CUP_LEASE_SWEEP_STATE_PATH);
+  let from: string | null;
+  try { from = savedCursor((await stateRef.get()).data()); } catch (e) {
+    n.stoppedBy = 'query_error'; n.queryError = errorCode(e); console.error(JSON.stringify(n)); return n;
+  }
+  n.resumed = from !== null;
+  let wrap = false, place = from; // place: the last lease id scanned in the current segment (null = the segment's start)
   sweep: for (;;) {
     if (n.pages >= maxPages) { n.stoppedBy = 'page_cap'; break; }
     let page;
     try {
-      let q = db.collection('arenaMatches').where('open', '==', true).orderBy(FieldPath.documentId()).limit(pageSize);
-      if (lastId !== undefined) q = q.startAfter(lastId);
-      page = await q.get();
+      let q = db.collection('arenaMatches').where('open', '==', true).orderBy(FieldPath.documentId());
+      if (place !== null) q = q.startAfter(place);
+      if (wrap && from !== null) q = q.endAt(from);
+      page = await q.limit(pageSize).get();
     } catch (e) {
       // e.g. FAILED_PRECONDITION (an index exemption on `open`): log it and close nothing. Never deploy an index from here.
       n.stoppedBy = 'query_error'; n.queryError = errorCode(e); break;
@@ -83,11 +114,18 @@ export async function sweepExpiredCupLeases(db: Firestore, nowMs: number = Date.
       if (clock() - startedAt > budgetMs) { n.stoppedBy = 'budget'; break sweep; }
       n.scanned++;
       await sweepOne(db, snap, nowMs, graceMs, writes, n);
+      place = snap.id;
     }
-    if (page.docs.length < pageSize) break;
-    lastId = page.docs[page.docs.length - 1].id;
+    if (page.docs.length < pageSize) {
+      // The end of a segment. After a saved cursor, turn to the first lease and stop at the cursor; otherwise the circle is done.
+      if (!wrap && from !== null) { wrap = true; n.wrapped = true; place = null; continue; }
+      place = null; break;
+    }
   }
-  if (n.stoppedBy === 'query_error') console.error(JSON.stringify(n)); else console.info(JSON.stringify(n));
+  if (place !== from) {
+    try { await stateRef.set({ schemaVersion: CUP_LEASE_SWEEP_STATE_SCHEMA, cursor: place, updatedAtMs: nowMs }); } catch (e) { n.cursorError = errorCode(e); }
+  }
+  if (n.stoppedBy === 'query_error' || n.cursorError !== undefined) console.error(JSON.stringify(n)); else console.info(JSON.stringify(n));
   return n;
 }
 
