@@ -163,6 +163,25 @@ export function closedRunCeilings(issued: unknown, run: unknown): Record<string,
   }
   return out;
 }
+/**
+ * C4.3 (lapse heal drop): the 'capped' RECEIPT branches of the rival settle (input-log replay, resolver). The lease close already
+ * wrote each paid bench heal on the ledger, but a receipt row never carries a bench heal (heals are outside the sim), so
+ * settleVitals' min(ledger, row) put a healed bot that has a row back on its fight row and the paid heal was lost. Each healed bot
+ * WITH a row gets what R1 gives it: its settled row + its heal delta, at most its max and its last heal end, never below the
+ * settled row (so HP only rises, by at most the paid heal). A bot without a row keeps its settled row (the ledger already holds
+ * the close's heal). A run that is not shaped like a duel-healing-1 record, a row of another max, or a bot with no heal: unchanged.
+ */
+export function cappedReceiptHeals<V extends Row>(run: unknown, settled: Record<string, V>, rows: readonly { holobotId: string }[]): Record<string, V> {
+  if (!plainObject(run) || !Array.isArray(run.squad) || !Array.isArray(run.heals) || !plainObject(run.vitals)) return settled;
+  const r = run as { squad: string[]; heals: unknown[]; vitals: Record<string, unknown> };
+  const deltas = healDeltas(r), ends = healEnds(r), out: Record<string, V> = { ...settled };
+  for (const { holobotId: id } of rows) {
+    const delta = deltas[id], row = out[id], issued = r.vitals[id];
+    if (!delta || !validRow(row) || !validRow(issued) || row.maxHealth !== issued.maxHealth) continue;
+    out[id] = { ...row, currentHealth: Math.max(row.currentHealth, Math.min(row.maxHealth, clean(row.currentHealth + delta), ends[id] ?? Infinity)) };
+  }
+  return out;
+}
 /** R2 / R3: why the sweep closes this record now, or null (not well-formed, not lapsed, and not a supersedable unbound run). */
 export function sweepReason(raw: unknown, nowMs: number, supersedeUnbound: boolean): DuelRunClosedBy | null {
   if (!wellFormedRun(raw)) return null;

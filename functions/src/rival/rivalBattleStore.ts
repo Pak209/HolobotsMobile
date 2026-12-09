@@ -11,7 +11,7 @@ import {withRankHealingReward} from "../lib/rankHealingReward";
 import { allyAfterZellVictory, bindZellLineup, meetZell, readZellStory, storyRequest, StoryRivalRecord, ZELL_STORY_SCHEMA, zellStoryView } from '../lib/zellStory';
 import {fightReadySquad,issueVitals,requireLivingVitals,settleVitals,RIVAL_HEALTH_SCHEMA,HealthError,Vitals} from "../lib/rivalHealth";
 import {commitVitals,effectiveVitals} from "../lib/autoHeal";
-import { capAtIssue, closedRunCeilings, closeRunWrites, DuelRunRecord, rivalSettleHp, rowHealDeltas, sweepDuelRun } from '../duels/duelRunLease';
+import { capAtIssue, cappedReceiptHeals, closedRunCeilings, closeRunWrites, DuelRunRecord, rivalSettleHp, rowHealDeltas, sweepDuelRun } from '../duels/duelRunLease';
 import { onboardingAfterEvent, onboardingMentorActive } from '../lib/onboarding';
 import { applyOnboardingMentor, isOnboardingMentorBattle } from './onboardingMentor';
 import { randomBytes, randomInt } from 'node:crypto';
@@ -421,8 +421,10 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
         // ledgerHealthAfterFight): the fight max may carry part HP and, on duel-rules-5, the #72.80 fight-row HP delta, so the raw
         // fight number is not ledger HP. A bot that never fought is not written (its ledger row stays as issued).
         const rows = fightReceipt.playerFinal.filter(f => f.fielded).map(f => ({holobotId:f.holobotId,currentHealth:ledgerHealthAfterFight(f.currentHealth,f.maxHealth,b.issuedVitals[f.holobotId])}));
-        try { r.userUpdates.holobotVitals = commitVitals(profile.holobotVitals,settleVitals(profile,b.issuedVitals,
-          runHp==='unbound' ? rows : capAtIssue(rows,b.issuedVitals),nowMs),nowMs); }
+        const applied = runHp==='unbound' ? rows : capAtIssue(rows,b.issuedVitals);
+        // C4.3: after the lease closed the run ('capped'), a healed bot with a replay row keeps its paid heal (cappedReceiptHeals).
+        try { const settled = settleVitals(profile,b.issuedVitals,applied,nowMs);
+          r.userUpdates.holobotVitals = commitVitals(profile.holobotVitals,runHp==='capped' ? cappedReceiptHeals(duelRun,settled,applied) : settled,nowMs); }
         catch { throw new RivalError('unavailable'); }
       }
       // server-rulings-1 ruling 4: a verified WIN carries its plausibility read; a flagged one is also listed for admins. Never
@@ -440,8 +442,10 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
         const b = battle.data()!;
         // Part HP is a fight-time layer: the receipt's HP goes back to the ledger's scale.
         const rows = receipt.playerFinal.map(f => ({holobotId:f.holobotId,currentHealth:ledgerHealthAfterFight(f.currentHealth,f.maxHealth,b.issuedVitals[f.holobotId])}));
-        try { r.userUpdates.holobotVitals = commitVitals(profile.holobotVitals,settleVitals(profile,b.issuedVitals,
-          runHp==='unbound' ? rows : capAtIssue(rows,b.issuedVitals),nowMs),nowMs); }
+        const applied = runHp==='unbound' ? rows : capAtIssue(rows,b.issuedVitals);
+        // C4.3: after the lease closed the run ('capped'), a healed bot with a receipt row keeps its paid heal (cappedReceiptHeals).
+        try { const settled = settleVitals(profile,b.issuedVitals,applied,nowMs);
+          r.userUpdates.holobotVitals = commitVitals(profile.holobotVitals,runHp==='capped' ? cappedReceiptHeals(duelRun,settled,applied) : settled,nowMs); }
         catch { throw new RivalError('unavailable'); }
       }
     } else if(r.battleUpdates&&settleCommand.health!==undefined){const b=battle.data()!;if(b.healthSchema!==RIVAL_HEALTH_SCHEMA)throw new RivalError("invalid_request");
