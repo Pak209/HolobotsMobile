@@ -1,0 +1,132 @@
+import { FieldPath, Firestore, QueryDocumentSnapshot } from 'firebase-admin/firestore';
+import { ARENA_MATCH_SCHEMA, ArenaError, transactArenaMatch } from './arenaMatchStore';
+import { transactTournamentBracket } from '../story/tournamentBracketStore';
+import { StoryError } from '../story/storyFlags';
+
+/**
+ * C4.2 cup lease sweep (Pak 2026-12-08: "Yes, add the sweep"). A cup entry is an Arena admission with a `tournament`; its account
+ * lease (the parent doc arenaMatches/{uid}, open: true) holds HP and blocks every other activity until the player closes it.
+ * Nothing on the server closed an expired cup (sweepExpiredLiveMatch skips cups), so a player who left one stayed blocked.
+ *
+ * This module only CALLS the player's own close; it adds no receipt, refund or HP rule of its own:
+ *   - an expired cup never started (state 'issued', no bracket): the Arena cancel -> full refund, state 'expired';
+ *   - an expired cup with a bound bracket the player is still alive in: the bracket cancel -> forfeit at the bracket's HP,
+ *     fee kept, state 'expired', bracket cancelled;
+ *   - anything else (an old active cup with no bracket, a done or lost bracket, malformed docs): counted, never touched.
+ * Both close transactions re-read and re-check everything themselves, so a run racing the player (or another run) closes once.
+ * No firebase-functions import here, so the unit tests can load it; the schedule lives in cupLeaseSweepHost.ts.
+ */
+
+/** How often the sweep runs. New number (not a Pak ruling): Pak may change it. */
+export const CUP_LEASE_SWEEP_SCHEDULE = 'every 15 minutes';
+/** How long past the 30 min lease (ARENA_MATCH_TTL_MS, unchanged) a cup stays open before the sweep closes it. New number
+ * (not a Pak ruling): Pak may change it. Worst case a stuck cup frees about 30 + 10 + 15 = 55 min after its issue. */
+export const CUP_LEASE_SWEEP_GRACE_MS = 10 * 60_000;
+/** false = report-only: the run reads and logs the same counts (toRefund / toForfeit) but closes nothing. */
+export const CUP_LEASE_SWEEP_WRITES = true;
+export const CUP_LEASE_SWEEP_EVENT = 'arena_cup_lease_sweep';
+
+export type CupLeaseAction = 'refund' | 'forfeit' | null;
+type Data = Record<string, any>;
+const plain = (x: unknown): x is Data => !!x && typeof x === 'object' && !Array.isArray(x);
+const whole = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0;
+const MATCH_ID = /^am_[a-f0-9]{32}$/;
+
+/** Which close the sweep makes for one open account lease, or null (leave it). Pure: the parent lease, its match, and the
+ * bracket doc (only read for a bound cup). Expired means past the grace on both copies of the expiry (issue writes them equal). */
+export function cupLeaseAction(parent: unknown, match: unknown, bracket: unknown, nowMs: number, graceMs: number = CUP_LEASE_SWEEP_GRACE_MS): CupLeaseAction {
+  if (!plain(parent) || parent.open !== true || parent.recordSchemaVersion !== ARENA_MATCH_SCHEMA || typeof parent.matchId !== 'string' || !whole(parent.expiresAtMs)) return null;
+  if (!plain(match) || match.matchId !== parent.matchId || match.tournament === undefined || !whole(match.expiresAtMs)) return null;
+  if (!whole(nowMs) || !whole(graceMs) || nowMs <= parent.expiresAtMs + graceMs || nowMs <= match.expiresAtMs + graceMs) return null;
+  if (match.state === 'issued' && match.bracket === undefined) return 'refund';
+  if (match.state === 'active' && plain(match.bracket) && plain(bracket) && bracket.cancelled === false && plain(bracket.bracket)
+    && bracket.bracket.playerAlive === true && bracket.bracket.done === false) return 'forfeit';
+  return null;
+}
+
+export type CupLeaseSweepOptions = { graceMs?: number; pageSize?: number; maxPages?: number; budgetMs?: number; writes?: boolean; clock?: () => number };
+/** Counts only (no uid, no match id). to* = closes decided; refunded / forfeited = closes committed by this run. */
+export type CupLeaseSweepCounts = {
+  event: typeof CUP_LEASE_SWEEP_EVENT; writes: boolean; graceMs: number;
+  scanned: number; unexpired: number; expiredNonCup: number; expiredCups: number;
+  toRefund: number; toForfeit: number; refunded: number; forfeited: number; alreadyClosed: number;
+  skipped: number; refused: number; malformed: number; failed: number; failedCodes: Record<string, number>;
+  pages: number; stoppedBy: 'end' | 'page_cap' | 'budget' | 'query_error'; queryError?: string;
+};
+
+/**
+ * One sweep run. Pages through every open account lease (`open == true`, by document id: the automatic single-field index, no
+ * composite index), at most `maxPages` pages of `pageSize`, one account at a time, and stops early at the soft time budget.
+ * Every close uses `nowMs` (the run's start). Logs one count line and returns it.
+ */
+export async function sweepExpiredCupLeases(db: Firestore, nowMs: number = Date.now(), options: CupLeaseSweepOptions = {}): Promise<CupLeaseSweepCounts> {
+  const graceMs = options.graceMs ?? CUP_LEASE_SWEEP_GRACE_MS, pageSize = options.pageSize ?? 200, maxPages = options.maxPages ?? 10;
+  const budgetMs = options.budgetMs ?? 240_000, writes = options.writes ?? CUP_LEASE_SWEEP_WRITES, clock = options.clock ?? Date.now;
+  if (![nowMs, graceMs, budgetMs].every(whole) || !Number.isSafeInteger(pageSize) || pageSize < 1 || !Number.isSafeInteger(maxPages) || maxPages < 1) throw new RangeError('sweep options');
+  const n: CupLeaseSweepCounts = { event: CUP_LEASE_SWEEP_EVENT, writes, graceMs, scanned: 0, unexpired: 0, expiredNonCup: 0, expiredCups: 0,
+    toRefund: 0, toForfeit: 0, refunded: 0, forfeited: 0, alreadyClosed: 0, skipped: 0, refused: 0, malformed: 0, failed: 0, failedCodes: {}, pages: 0, stoppedBy: 'end' };
+  const startedAt = clock();
+  let lastId: string | undefined;
+  sweep: for (;;) {
+    if (n.pages >= maxPages) { n.stoppedBy = 'page_cap'; break; }
+    let page;
+    try {
+      let q = db.collection('arenaMatches').where('open', '==', true).orderBy(FieldPath.documentId()).limit(pageSize);
+      if (lastId !== undefined) q = q.startAfter(lastId);
+      page = await q.get();
+    } catch (e) {
+      // e.g. FAILED_PRECONDITION (an index exemption on `open`): log it and close nothing. Never deploy an index from here.
+      n.stoppedBy = 'query_error'; n.queryError = errorCode(e); break;
+    }
+    n.pages++;
+    for (const snap of page.docs) {
+      if (clock() - startedAt > budgetMs) { n.stoppedBy = 'budget'; break sweep; }
+      n.scanned++;
+      await sweepOne(db, snap, nowMs, graceMs, writes, n);
+    }
+    if (page.docs.length < pageSize) break;
+    lastId = page.docs[page.docs.length - 1].id;
+  }
+  if (n.stoppedBy === 'query_error') console.error(JSON.stringify(n)); else console.info(JSON.stringify(n));
+  return n;
+}
+
+async function sweepOne(db: Firestore, snap: QueryDocumentSnapshot, nowMs: number, graceMs: number, writes: boolean, n: CupLeaseSweepCounts): Promise<void> {
+  const uid = snap.id, parent = snap.data();
+  if (!plain(parent) || parent.recordSchemaVersion !== ARENA_MATCH_SCHEMA || typeof parent.matchId !== 'string' || !MATCH_ID.test(parent.matchId) || !whole(parent.expiresAtMs)) { n.malformed++; return; }
+  if (nowMs <= parent.expiresAtMs + graceMs) { n.unexpired++; return; }
+  try {
+    const match = (await db.doc(`arenaMatches/${uid}/matches/${parent.matchId}`).get()).data();
+    if (!plain(match) || match.matchId !== parent.matchId) { n.malformed++; return; }
+    // Non-cup expired leases keep today's behaviour (the player's own cancel, or the live sweep on the next issue): counted only.
+    if (match.tournament === undefined) { n.expiredNonCup++; return; }
+    n.expiredCups++;
+    const bracket = plain(match.bracket) ? (await db.doc(`arenaBrackets/${uid}/brackets/${parent.matchId}`).get()).data() : undefined;
+    const action = cupLeaseAction(parent, match, bracket, nowMs, graceMs);
+    if (action === null) { n.skipped++; return; }
+    if (action === 'refund') n.toRefund++; else n.toForfeit++;
+    if (!writes) return;
+    if (action === 'refund') {
+      // The player's own call (arenaMatchHost cancel): refunds an unstarted admission once, on the issued -> expired transition.
+      const r = await transactArenaMatch(db, uid, { schemaVersion: ARENA_MATCH_SCHEMA, operation: 'cancel', matchId: parent.matchId }, nowMs);
+      if (r.alreadyProcessed === true) n.alreadyClosed++; else n.refunded++;
+    } else {
+      // The player's own call (tournamentBracketHost cancel, FORFEIT MATCH): forfeit at the bracket's HP, fee kept.
+      await transactTournamentBracket(db, uid, { schemaVersion: 'arena-bracket-1', operation: 'cancel', matchId: parent.matchId }, nowMs);
+      n.forfeited++;
+    }
+  } catch (e) {
+    // A refusal by the close itself: bracket_done = the bracket was cancelled first (the player, or another run).
+    if (e instanceof StoryError && e.code === 'bracket_done') n.alreadyClosed++;
+    else if (e instanceof ArenaError || e instanceof StoryError) n.refused++;
+    else { n.failed++; const code = errorCode(e); n.failedCodes[code] = (n.failedCodes[code] ?? 0) + 1; }
+  }
+}
+
+/** A short, id-free label for a log line: the gRPC/Story/Arena code, or the error class. */
+function errorCode(e: unknown): string {
+  const code = plain(e) ? (e as Data).code : undefined;
+  if (typeof code === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(code)) return code;
+  if (typeof code === 'number' && Number.isSafeInteger(code)) return `grpc_${code}`;
+  return e instanceof Error ? e.name.slice(0, 40) : 'unknown';
+}
