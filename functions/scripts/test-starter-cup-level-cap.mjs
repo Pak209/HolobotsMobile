@@ -88,6 +88,13 @@ test('C3.25 control: the Champion and Elite Cups and Arena practice keep their o
   const elite = await enter(21, 'rare', 2);
   assert.equal(elite.a.match.opponent.level, 12);
   for (const c of elite.citizens) assert.equal(c.fighter.level, 12);
+  // With a higher tier the entrant + 2 cap would bite (LV 13 / LV 23); only the Starter Cup has it, so the tier level stands.
+  const championHigh = await enter(11, 'champion', 1, { tierId: 'challenger', opponentName: 'KUMA' });
+  assert.equal(championHigh.a.match.opponent.level, 24);
+  for (const c of championHigh.citizens) assert.equal(c.fighter.level, 24);
+  const eliteHigh = await enter(21, 'rare', 2, { tierId: 'elite', opponentName: 'TORA' });
+  assert.equal(eliteHigh.a.match.opponent.level, 36);
+  for (const c of eliteHigh.citizens) assert.equal(c.fighter.level, 36);
   // Practice (no cup) at LV 2: the resolver and legacy matches keep the fixed rookie level.
   for (const extra of [{}, { duelSchema: 'duel-receipt-1' }]) {
     const uid = await pilot(2);
