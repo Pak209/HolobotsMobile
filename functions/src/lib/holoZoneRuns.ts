@@ -11,8 +11,10 @@
  *   combosCompleted  = min(kills, 25)          (MAX_PERFORMANCE_EVENTS)
  *   perfectDefenses  = bossDefeated ? 5 : 0
  *   tier             = HOLOZONE_ZONE_TIERS[zoneId] at issue
- * A run with kills = 0 and no boss is a loss (30 % EXP). Any run settled
- * sooner than HOLOZONE_MIN_XP_MS after issue settles but earns 0 EXP.
+ * A run with kills = 0 and no boss is a loss (30 % EXP); in a HoloZone it pays
+ * nothing (C3.28, Pak 2026-12-14: 0 EXP, 0 Holos; the Guild Court's loss keeps
+ * its pay). Any run settled sooner than HOLOZONE_MIN_XP_MS after issue settles
+ * but earns 0 EXP.
  * DECISIONS #58: every settled run also pays Holos (win 100 / loss 25, 0 under
  * HOLOZONE_MIN_XP_MS) and a non-boss clear with >= 1 kill pays 1
  * itemStocks.blueprint_fragment (a boss clear pays the #72 Kit instead). No Sync
@@ -377,7 +379,7 @@ export type HoloZoneSettleReply = {
   alreadyProcessed: boolean;
   settlement: HoloZoneSettlement;
   /** One row per fielded Holobot (the rival-battle-3 shape); [] when nothing was fielded. */
-  progression: HolobotProgressionEntry[];  /** DECISIONS #58: Holos this run paid (win 100 / loss 25 / 0 under HOLOZONE_MIN_XP_MS). holozone-run-2 only (lib/holoZoneWire.ts). */
+  progression: HolobotProgressionEntry[];  /** DECISIONS #58: Holos this run paid (win 100 / loss 25 / 0 under HOLOZONE_MIN_XP_MS; a no-kill HoloZone visit 0, C3.28). holozone-run-2 only (lib/holoZoneWire.ts). */
   holosGranted: number;
   /** DECISIONS #58: blueprint_fragment paid (1 for a non-boss clear with >= 1 kill, else 0). holozone-run-2 only. */
   blueprintFragmentsGranted: number;
@@ -567,20 +569,24 @@ export function settleHoloZoneRun(
   const table = computeBattleSettlement(input);
   if (!table) throw new HoloZoneError("unavailable");
   const expWithheld = nowMs - run.issuedAtMs < HOLOZONE_MIN_XP_MS;
+  // C3.28 (Pak 2026-12-14, P21): a HoloZone visit with no kill (kills 0, no boss) pays nothing: 0 EXP, 0 Holos, no loot. It still
+  // settles (record, zone cooldown, HP report). The Guild Court is a city court, not a HoloZone: its loss keeps the loss pay.
+  const noKillVisit = !input.didWin && !isCityCourtZone(run.zoneId);
   const firstWin = !!liveWin?.firstWin && !expWithheld;
   const firstWinMultiplier = firstWin ? FIRST_WIN_OF_DAY_MULTIPLIER : 1;
-  const award = awardBattleExperienceRaw(profile, command.fielded, input, nowMs, { withheld: expWithheld, ...(liveWin ? { bonusCap: LIVE_WIN_BONUS_CAP } : {}), expMultiplier: firstWinMultiplier });
+  const award = awardBattleExperienceRaw(profile, command.fielded, input, nowMs, { withheld: expWithheld || noKillVisit, ...(liveWin ? { bonusCap: LIVE_WIN_BONUS_CAP } : {}), expMultiplier: firstWinMultiplier });
   if (!award) throw new HoloZoneError("unavailable");
   const winBonus = liveWin ? liveWinBonusWire(liveWin.performance) : undefined;
   const day = firstWin ? utcDayOf(nowMs) : undefined;
   const settlement: HoloZoneSettlement = {
     kind: "beast", zoneId: run.zoneId, tier: run.tier, kills: command.kills, bossDefeated: command.bossDefeated, fielded: [...command.fielded],
     didWin: input.didWin, combosCompleted: input.combosCompleted, perfectDefenses: input.perfectDefenses,
-    tableExp: award.tableExp, expPerHolobot: command.fielded.length ? award.expPerHolobot : 0, expWithheld, settledAtMs: nowMs,
+    tableExp: noKillVisit ? 0 : award.tableExp, expPerHolobot: command.fielded.length ? award.expPerHolobot : 0, expWithheld, settledAtMs: nowMs,
   };
   const userUpdates: Record<string, unknown> = award.expPerHolobot > 0 && award.progression.length ? { holobots: award.holobots } : {};
-  // DECISIONS #58: every settled run pays Holos (win = kills >= 1 || boss); the < HOLOZONE_MIN_XP_MS rule pays 0.
-  const holosGranted = expWithheld ? 0 : input.didWin ? BATTLE_WIN_HOLOS * firstWinMultiplier : BATTLE_LOSS_HOLOS;
+  // DECISIONS #58: every settled run pays Holos (win = kills >= 1 || boss); the < HOLOZONE_MIN_XP_MS rule pays 0; a no-kill
+  // HoloZone visit pays 0 (C3.28; the court's loss keeps its 25).
+  const holosGranted = expWithheld || noKillVisit ? 0 : input.didWin ? BATTLE_WIN_HOLOS * firstWinMultiplier : BATTLE_LOSS_HOLOS;
   if (holosGranted > 0) {
     const nextHolos = holosAfterGrant(profile, holosGranted);
     if (nextHolos === null) throw new HoloZoneError("unavailable");
