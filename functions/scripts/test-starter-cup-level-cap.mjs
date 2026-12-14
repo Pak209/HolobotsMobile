@@ -3,7 +3,8 @@
 // (story/tournamentBracketStore.ts) on the in-memory Firestore double (npm test), or on the Firestore emulator when
 // FIRESTORE_EMULATOR_HOST and a demo- project are set.
 // Before: every cup admission pinned the tier's fixed opponent level (rookie 12, the tier both clients send), so a LV 2 entrant
-// met eight LV 12 citizens. Now: the Starter Cup pins min(tier level, entrant level + 2). The other cups are unchanged.
+// met eight LV 12 citizens. Now: the Starter Cup pins min(tier level, entrant level + 2) and admits on the rookie tier only (a
+// higher tier would pay its rewards at the capped difficulty). The other cups are unchanged.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -24,7 +25,7 @@ const bot = (level) => ({ name: 'ACE', level, experience: 0, nextLevelExp: P.cal
 async function pilot(level, tournamentsWon = 0) {
   const uid = `cup_cap_${Date.now()}_${serial++}`;
   await db.doc(`users/${uid}`).set({ holobots: [bot(level)], arenaPassses: 5, holosTokens: 1000, syncPoints: 0, wins: 0, losses: 0,
-    storyFlags: { arenaGatheringSeen: true, tournamentsWon, arenaArcBuilt: false, holoZonesArcBuilt: false } });
+    storyFlags: { arenaGatheringSeen: true, tournamentsWon, arenaArcBuilt: tournamentsWon >= 3, holoZonesArcBuilt: false } });
   return uid;
 }
 const issue = (uid, extra = {}) => A.transactArenaMatch(db, uid, { schemaVersion: 'arena-match-1', operation: 'issue', requestId: `cup_cap_req_${serial++}`,
@@ -57,10 +58,22 @@ test('C3.25 known-bad first: a LV 2 Starter Cup entrant meets opponents at most 
   }
 });
 
-test('C3.25: the cap holds whatever tier the client sends with the Starter Cup', async () => {
-  const { a, citizens } = await enter(2, 'starter', 0, { tierId: 'challenger', opponentName: 'KUMA' });
-  assert.equal(a.match.opponent.level, 4, `challenger tier pinned LV ${a.match.opponent.level}`);
-  for (const c of citizens) assert.equal(c.fighter.level, 4);
+test('C3.25: a Starter Cup issue on any tier but rookie is refused (invalid_request) and spends nothing; rookie keeps the cap', async () => {
+  // The match pays its tier's rewards, and the cap held on every tier, so a LV 2 entrant sent on legend would meet LV 4 citizens
+  // for legend pay (450 Holos, 20 blueprints). Both clients send rookie, so the Starter Cup now admits on rookie only.
+  const uid = await pilot(2);
+  const state = async () => [(await db.doc(`users/${uid}`).get()).data(), (await db.doc(`arenaMatches/${uid}`).get()).data() ?? null];
+  const before = await state();
+  for (const [tierId, opponentName] of [['challenger', 'KUMA'], ['elite', 'TORA'], ['legend', 'WOLF']]) {
+    for (const paymentMethod of ['pass', 'tokens']) {
+      await assert.rejects(issue(uid, { tournamentId: 'starter', tierId, opponentName, paymentMethod }), (e) => e.code === 'invalid_request', `${tierId} / ${paymentMethod} was admitted`);
+    }
+  }
+  assert.deepEqual(await state(), before, 'a refused Starter Cup issue spends nothing and opens no lease');
+  // Control: the same account on rookie is admitted with the cap and spends its one pass.
+  const a = await issue(uid, { tournamentId: 'starter' });
+  assert.equal(a.match.opponent.level, 4);
+  assert.equal((await db.doc(`users/${uid}`).get()).data().arenaPassses, 4);
 });
 
 test('C3.25: a capped bracket plays to its end and settles against the capped opponent', async () => {
@@ -81,7 +94,7 @@ test('C3.25 control: the cap only lowers; LV 10 and LV 21 Starter entrants still
   }
 });
 
-test('C3.25 control: the Champion and Elite Cups and Arena practice keep their opponent levels', async () => {
+test('C3.25 control: the Champion, Elite and Legends Cups and Arena practice keep their tiers and opponent levels', async () => {
   const champion = await enter(11, 'champion', 1);
   assert.equal(champion.a.match.opponent.level, 12);
   for (const c of champion.citizens) assert.equal(c.fighter.level, 12);
@@ -95,6 +108,14 @@ test('C3.25 control: the Champion and Elite Cups and Arena practice keep their o
   const eliteHigh = await enter(21, 'rare', 2, { tierId: 'elite', opponentName: 'TORA' });
   assert.equal(eliteHigh.a.match.opponent.level, 36);
   for (const c of eliteHigh.citizens) assert.equal(c.fighter.level, 36);
+  // The rookie-only rule is the Starter Cup's: Legends (when live) still admits on the legend tier at its fixed LV 45.
+  const SF = require('../lib/story/storyFlags.js');
+  SF.STORY_CUPS.legendsLive = true;
+  try {
+    const legends = await enter(31, 'legends', 3, { tierId: 'legend', opponentName: 'WOLF' });
+    assert.equal(legends.a.match.opponent.level, 45);
+    for (const c of legends.citizens) assert.equal(c.fighter.level, 45);
+  } finally { SF.STORY_CUPS.legendsLive = false; }
   // Practice (no cup) at LV 2: the resolver and legacy matches keep the fixed rookie level.
   for (const extra of [{}, { duelSchema: 'duel-receipt-1' }]) {
     const uid = await pilot(2);

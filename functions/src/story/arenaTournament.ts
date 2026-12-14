@@ -27,6 +27,15 @@ export function tournamentLevel(id: unknown): number {
  * Every other cup keeps the tier's fixed level. Pinned on the match at issue, so admissions made before this keep theirs.
  */
 export const STARTER_CUP_OPPONENT_LEVEL_MARGIN = 2;
+/**
+ * C3.25 (P21): the Starter Cup admits on the rookie tier only (both clients send rookie). A match pays its tier's rewards and the
+ * cap holds on every tier, so a Starter Cup sent on a higher tier would pay that tier at the capped difficulty. Every other cup
+ * keeps the tier the client sends.
+ */
+export const STARTER_CUP_TIER_ID = 'rookie';
+export function cupTierAllowed(id: unknown, tierId: unknown): boolean {
+  return id !== 'starter' || tierId === STARTER_CUP_TIER_ID;
+}
 export function cupOpponentLevel(id: TournamentId, fixedLevel: number, entrantLevel: number): number {
   if (id !== 'starter') return fixedLevel;
   return Math.max(1, Math.min(fixedLevel, entrantLevel + STARTER_CUP_OPPONENT_LEVEL_MARGIN));

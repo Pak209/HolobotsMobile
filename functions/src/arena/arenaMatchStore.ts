@@ -1,6 +1,6 @@
 import { arenaFighterSnapshot } from '../lib/arenaFighterSnapshot';
 import { expeditionOpen } from '../lib/arenaActivity';
-import { cupEntryAdmission, cupOpponentLevel, tournamentIndex, tournamentLevel, ARENA_TOURNAMENT_SCHEMA } from '../story/arenaTournament';
+import { cupEntryAdmission, cupOpponentLevel, cupTierAllowed, tournamentIndex, tournamentLevel, ARENA_TOURNAMENT_SCHEMA } from '../story/arenaTournament';
 import { StoryError } from '../story/storyFlags';
 import { PilotRankError } from '../account/pilotRank';
 /** Durable economy/HP receipts for the client-observed CPU practice sim (#56/#58).
@@ -154,6 +154,8 @@ function command(raw: unknown): Command {
       || !['pass','tokens'].includes(raw.paymentMethod) || typeof raw.opponentName !== 'string') return fail('invalid_request');
     if (raw.tournamentId !== undefined) {
       try { tournamentIndex(raw.tournamentId); } catch { return fail('invalid_request'); }
+      // C3.25 (P21): a Starter Cup issue on any tier but rookie is refused here, before the transaction, so nothing is spent.
+      if (!cupTierAllowed(raw.tournamentId, raw.tierId)) return fail('invalid_request');
     }
     // Opt-in: a host-resolved CPU fight (arena plan + send). A cup match always settles through the host bracket.
     if (raw.duelSchema !== undefined && (raw.duelSchema !== DUEL_RECEIPT_SCHEMA || raw.tournamentId !== undefined)) return fail('invalid_request');
