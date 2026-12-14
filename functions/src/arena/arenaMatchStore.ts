@@ -1,6 +1,6 @@
 import { arenaFighterSnapshot } from '../lib/arenaFighterSnapshot';
 import { expeditionOpen } from '../lib/arenaActivity';
-import { cupEntryAdmission, tournamentIndex, tournamentLevel, ARENA_TOURNAMENT_SCHEMA } from '../story/arenaTournament';
+import { cupEntryAdmission, cupOpponentLevel, tournamentIndex, tournamentLevel, ARENA_TOURNAMENT_SCHEMA } from '../story/arenaTournament';
 import { StoryError } from '../story/storyFlags';
 import { PilotRankError } from '../account/pilotRank';
 /** Durable economy/HP receipts for the client-observed CPU practice sim (#56/#58).
@@ -540,7 +540,10 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         if (hp <= 0) return fail('holobot_ko');
         const vitals = commitVitals(profile.holobotVitals,{ ...(profile.holobotVitals ?? {}), [c.holobotId]: {currentHealth:hp,maxHealth:player.maxHealth} },nowMs);
         const tier = getArenaTier(c.tierId)!;
-        const opponentStats = playerCombatant(c.opponentName.toLowerCase(), {name:c.opponentName,level:tier.opponentLevel});
+        // C3.25 (P21): a Starter Cup admission pins its opponents at min(tier level, entrant level + 2); the bracket fields its
+        // citizens at this level (tournamentBracketStore). Every other issue keeps the tier's fixed level.
+        const opponentLevel = tournament ? cupOpponentLevel(tournament.tournamentId,tier.opponentLevel,player.level) : tier.opponentLevel;
+        const opponentStats = playerCombatant(c.opponentName.toLowerCase(), {name:c.opponentName,level:opponentLevel});
         const field = c.paymentMethod === 'pass' ? 'arenaPassses' : 'holosTokens';
         // early-progression-1: the account's one starter entry (never a cup) charges nothing.
         const starterRef = parentRef.collection('ledger').doc(ARENA_STARTER_ENTRY_DOC);
