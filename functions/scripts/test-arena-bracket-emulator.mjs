@@ -172,7 +172,12 @@ test('resume recovers progression after final receipt persisted, without duplica
  assert.deepEqual(await user(uid),{...before,storyFlags:{...recovered.storyFlags,holoZonesArcBuilt:false}});await call(uid,'resume',id);assert.equal((await user(uid)).storyFlags.tournamentsWon,1);
 });
 test('player elimination closes lease with host damage, loss once, and refuses player_eliminated',async()=>{
- const {uid,id}=await begin(2,{holobotVitals:{ace:{currentHealth:1,maxHealth:1000}}},false);let r;
+ const {uid,id,started}=await begin(2,{holobotVitals:{ace:{currentHealth:1,maxHealth:1000}}},false);let r;
+ // C3.25 (P21): a LV 2 Starter Cup entrant now meets LV 4 citizens and wins out on some seeds, so the elimination needs a
+ // pinned seed. Pin a bounded, purely simulated host seed in this throwaway admin fixture, as the cancel test below does.
+ let initial;for(let seed=0;seed<100&&!initial;seed++){let preview={...started.bracket,seed};while(preview.playerAlive&&!preview.done)preview=advanceArenaBracket(preview);if(!preview.playerAlive)initial={...started.bracket,seed};}
+ assert.ok(initial,'bounded deterministic fixture includes an elimination');
+ await db.doc(`arenaBrackets/${uid}/brackets/${id}`).set({schemaVersion:S,bracket:initial,cancelled:false});
  for(let n=0;n<4;n++){r=await call(uid,'advance',id,{expectedRound:n},T0+1000+n);if(!r.bracket.playerAlive)break;}
  assert.equal(r.bracket.playerAlive,false);assert.equal((await user(uid)).losses,1);assert.equal((await user(uid)).storyFlags.tournamentsWon,0);
  assert.equal((await state(uid,id)).lease.open,false);await refused(uid,id,()=>call(uid,'advance',id,{expectedRound:r.bracket.round}),'player_eliminated');
