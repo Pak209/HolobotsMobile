@@ -99,11 +99,17 @@ test('issue → settle → replay: every fielded bot gets the table EXP once; th
   assert.equal(settle(p, s.doc.runs, i.reply.runId, 0, false, [], T0 + Z.HOLOZONE_RUN_TTL_MS * 2).reply.alreadyProcessed, true);
 });
 
-test('zero kills, no boss = the loss amount; a boss kill wins with 5 perfect defenses', () => {
+test('zero kills, no boss: a HoloZone visit pays nothing (C3.28), the Guild Court keeps the loss amount; a boss kill wins with 5 perfect defenses', () => {
   const p = profile();
   const i = issue([], ['ace']);
   const s = settle(p, i.doc.runs, i.reply.runId, 0, false, ['ace']);
-  assert.equal(s.reply.settlement.didWin, false); assert.equal(s.reply.settlement.tableExp, 28); assert.equal(s.reply.progression[0].expGained, 28); assert.equal(p.holobots[0].experience, 1728);
+  assert.equal(s.reply.settlement.didWin, false); assert.equal(s.reply.settlement.tableExp, 0); assert.equal(s.reply.progression[0].expGained, 0); assert.equal(p.holobots[0].experience, 1700);
+  assert.equal(s.reply.holosGranted, 0); assert.deepEqual(s.userUpdates, {});
+  const c = profile();
+  const k = issue([], ['ace'], undefined, 'guild_court');
+  const l = settle(c, k.doc.runs, k.reply.runId, 0, false, ['ace']);
+  assert.equal(l.reply.settlement.didWin, false); assert.equal(l.reply.settlement.tableExp, 28); assert.equal(l.reply.progression[0].expGained, 28); assert.equal(c.holobots[0].experience, 1728);
+  assert.equal(l.reply.holosGranted, 25);
   const q = profile();
   const j = issue([], ['ace']);
   const b = settle(q, j.doc.runs, j.reply.runId, 0, true, ['ace']);

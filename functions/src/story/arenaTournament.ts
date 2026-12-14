@@ -21,6 +21,25 @@ export function tournamentLevel(id: unknown): number {
   const index = tournamentIndex(id);
   return HOLOBOT_RANK_TIERS.find(t => t.rank === CUP_RANK[liveTournaments()[index]])!.startLevel;
 }
+/**
+ * C3.25 (Pak 2026-12-14, P21): Starter Cup opponents are capped near the entrant, at most the entrant's level + 2. The cap only
+ * lowers the admission tier's fixed level (rookie 12): a LV 2 entrant meets LV 4 citizens, LV 10 and up still meet LV 12.
+ * Every other cup keeps the tier's fixed level. Pinned on the match at issue, so admissions made before this keep theirs.
+ */
+export const STARTER_CUP_OPPONENT_LEVEL_MARGIN = 2;
+/**
+ * C3.25 (P21): the Starter Cup admits on the rookie tier only (both clients send rookie). A match pays its tier's rewards and the
+ * cap holds on every tier, so a Starter Cup sent on a higher tier would pay that tier at the capped difficulty. Every other cup
+ * keeps the tier the client sends.
+ */
+export const STARTER_CUP_TIER_ID = 'rookie';
+export function cupTierAllowed(id: unknown, tierId: unknown): boolean {
+  return id !== 'starter' || tierId === STARTER_CUP_TIER_ID;
+}
+export function cupOpponentLevel(id: TournamentId, fixedLevel: number, entrantLevel: number): number {
+  if (id !== 'starter') return fixedLevel;
+  return Math.max(1, Math.min(fixedLevel, entrantLevel + STARTER_CUP_OPPONENT_LEVEL_MARGIN));
+}
 export function requireNextTournament(rawFlags: unknown, id: unknown) {
   const flags = readStoryFlags(rawFlags), index = tournamentIndex(id);
   if (index < flags.tournamentsWon) throw new StoryError('already_won');

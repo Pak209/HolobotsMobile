@@ -72,20 +72,20 @@ test('step 1 rival: a malformed stored balance fails closed (unavailable), nothi
   const p = await user(uid); assert.equal(p.holosTokens, 'lots'); assert.equal(p.rivalWins, undefined);
 });
 
-test('step 1 zone: win 100 (kills >= 1 or boss), zero-kill loss 25, < 20 s pays 0, replay pays once (known-bad main: 0 every time)', async () => {
+test('step 1 zone: win 100 (kills >= 1 or boss), zero-kill visit 0 (C3.28), < 20 s pays 0, replay pays once (known-bad main: 0 every time)', async () => {
   const uid = await setup();
   const w = await run(uid, 3, false, T0);
   assert.equal(w.holosGranted, 100); assert.equal((await user(uid)).holosTokens, 700);
   const l = await run(uid, 0, false, T0 + 10 * MIN);
-  assert.equal(l.holosGranted, 25); assert.equal((await user(uid)).holosTokens, 725);
+  assert.equal(l.holosGranted, 0); assert.equal((await user(uid)).holosTokens, 700);
   const fast = await run(uid, 5, false, T0 + 20 * MIN, Z.HOLOZONE_MIN_XP_MS - 1);
-  assert.equal(fast.holosGranted, 0); assert.equal((await user(uid)).holosTokens, 725);
+  assert.equal(fast.holosGranted, 0); assert.equal((await user(uid)).holosTokens, 700);
   const i = await zone(uid, { operation: 'issue', zoneId: 'neonforest' }, T0 + 30 * MIN);
   const cmd = { operation: 'settle', runId: i.runId, kills: 0, bossDefeated: true, fielded: ['ace'] };
   const rs = await Promise.all(Array.from({ length: 4 }, () => retry(() => zone(uid, cmd, T0 + 31 * MIN))));
   assert.equal(rs.filter(r => !r.alreadyProcessed).length, 1);
   for (const r of rs) assert.equal(r.holosGranted, 100);
-  assert.equal((await user(uid)).holosTokens, 825);
+  assert.equal((await user(uid)).holosTokens, 800);
 });
 
 test('step 1 zone: a holozone-run-1 settle reply keeps the deployed shape; the Holos are still paid', async () => {

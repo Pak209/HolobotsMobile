@@ -41,7 +41,8 @@ test('losses and reward-withheld settles start the same clock; replay neither re
     const uid = await setup();
     const i = await issue(uid, T0 - duration);
     const s = await settle(uid, i.runId, T0, 0);
-    assert.equal(s.holosGranted, duration === 0 ? 0 : 25);
+    // C3.28 (P21): a no-kill HoloZone visit pays 0 Holos; inside 20 s it already paid 0. Both still start the clock.
+    assert.equal(s.holosGranted, 0);
     const before = await state(uid);
     const replay = await settle(uid, i.runId, T0 + 60000, 99);
     assert.equal(replay.alreadyProcessed, true);

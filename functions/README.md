@@ -44,9 +44,12 @@ firebase deploy --project holobots-24046 --only functions:arenaCupLeaseSweep
 ```
 
 - The first deploy turns on the Cloud Scheduler API for the project if it is off, and creates the scheduler job.
-- Its first deploy is **report-only** (`CUP_LEASE_SWEEP_WRITES = false`): each run logs one line of counts
-  (`"event":"arena_cup_lease_sweep"`, no ids) and closes nothing. Turning closes on is that one constant
-  plus its one pin in `scripts/test-cup-lease-sweep.mjs`.
+- Each run logs one line of counts (`"event":"arena_cup_lease_sweep"`, no ids).
+- Its first deploy (2026-12-14) was **report-only** (`CUP_LEASE_SWEEP_WRITES = false`): it logged the counts and
+  closed nothing. Its one scheduled run before the switch logged scanned 0 with no errors; closes are now on
+  (`CUP_LEASE_SWEEP_WRITES = true`, C4.2).
+  The switch is that one constant plus its one pin in `scripts/test-cup-lease-sweep.mjs`; setting it back to
+  `false` (and redeploying) makes the sweep report-only again.
 - Its only own doc is `arenaCupLeaseSweep/state` (where a capped run stopped; server-only in `firestore.rules`).
 - Remove it with `firebase functions:delete arenaCupLeaseSweep --region us-central1 --project holobots-24046`
   (this also deletes its scheduler job). The `arenaCupLeaseSweep/state` doc stays if a run ever wrote it;

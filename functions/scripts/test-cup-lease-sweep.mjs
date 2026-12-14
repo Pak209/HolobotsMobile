@@ -24,7 +24,7 @@ const act = (p, m, b, now = PAST, grace) => S.cupLeaseAction(p, m, b, now, grace
 test('the new numbers (not Pak rulings): every 15 minutes, 10 min grace; the writes switch; the 30 min lease is unchanged', () => {
   assert.equal(S.CUP_LEASE_SWEEP_SCHEDULE, 'every 15 minutes');
   assert.equal(S.CUP_LEASE_SWEEP_GRACE_MS, 600_000);
-  assert.equal(S.CUP_LEASE_SWEEP_WRITES, false, 'the one pin of the writes switch (false = report-only, the first production deploy)');
+  assert.equal(S.CUP_LEASE_SWEEP_WRITES, true, 'the one pin of the writes switch (true = closes on, C4.2; the first production deploy was report-only)');
   assert.equal(ARENA_MATCH_TTL_MS, 30 * 60_000);
 });
 
