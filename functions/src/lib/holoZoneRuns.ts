@@ -196,7 +196,8 @@ export type HoloZoneSettlement = {
   didWin: boolean;
   combosCompleted: number;
   perfectDefenses: number;
-  /** The one battle table's EXP for this result (before the EXP Booster). */
+  /** The one battle table's EXP for this result (before the EXP Booster). 0 for a no-kill HoloZone visit (C3.28: nothing is paid);
+   * the 20 s rule (expWithheld) keeps the table value. */
   tableExp: number;
   /** EXP each fielded Holobot received (EXP Booster applied; 0 when withheld). */
   expPerHolobot: number;
@@ -379,7 +380,8 @@ export type HoloZoneSettleReply = {
   alreadyProcessed: boolean;
   settlement: HoloZoneSettlement;
   /** One row per fielded Holobot (the rival-battle-3 shape); [] when nothing was fielded. */
-  progression: HolobotProgressionEntry[];  /** DECISIONS #58: Holos this run paid (win 100 / loss 25 / 0 under HOLOZONE_MIN_XP_MS; a no-kill HoloZone visit 0, C3.28). holozone-run-2 only (lib/holoZoneWire.ts). */
+  progression: HolobotProgressionEntry[];
+  /** DECISIONS #58: Holos this run paid (win 100 / loss 25 / 0 under HOLOZONE_MIN_XP_MS; a no-kill HoloZone visit 0, C3.28). holozone-run-2 only (lib/holoZoneWire.ts). */
   holosGranted: number;
   /** DECISIONS #58: blueprint_fragment paid (1 for a non-boss clear with >= 1 kill, else 0). holozone-run-2 only. */
   blueprintFragmentsGranted: number;

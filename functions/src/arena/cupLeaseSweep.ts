@@ -23,8 +23,8 @@ export const CUP_LEASE_SWEEP_SCHEDULE = 'every 15 minutes';
  * (not a Pak ruling): Pak may change it. Worst case a stuck cup frees about 30 + 10 + 15 = 55 min after its issue. */
 export const CUP_LEASE_SWEEP_GRACE_MS = 10 * 60_000;
 /** false = report-only: the run reads and logs the same counts (toRefund / toForfeit) but closes nothing. true = it closes them.
- * The first production deploy (2026-12-14, from a22ba55) was report-only and its runs logged clean counts; C4.2 (Pak's P20 answer,
- * 2026-12-14) turned the closes on. The switch is this line plus its one unit pin (test-cup-lease-sweep.mjs), nothing else. */
+ * The first production deploy (2026-12-14, from a22ba55) was report-only: its one scheduled run before the switch logged
+ * scanned 0 with no errors. C4.2 (Pak's P20 answer, 2026-12-14) turned the closes on. The switch is this line plus its one unit pin (test-cup-lease-sweep.mjs), nothing else. */
 export const CUP_LEASE_SWEEP_WRITES = true;
 export const CUP_LEASE_SWEEP_EVENT = 'arena_cup_lease_sweep';
 /** The production bounds of one run: 200 leases a page, at most 10 pages (2000 leases), a 240 s soft budget checked before each
