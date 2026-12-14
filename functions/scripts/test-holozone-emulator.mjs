@@ -90,11 +90,16 @@ test('fielded outside the run squad is invalid_request (nothing written), even w
   await assert.rejects(() => holoZoneHost.run({ auth: { uid }, data: { operation: 'settle', runId: i.runId, kills: -1, bossDefeated: false, fielded: [] } }), e => e.code === 'invalid-argument' && e.details.rejectionCode === 'invalid_request');
 });
 
-test('zero-kill loss earns the loss amount; a settle < 20 s after issue earns 0; a re-issue supersedes the open run', async () => {
+test('zero-kill HoloZone visit earns nothing (C3.28), a court loss earns the loss amount; a settle < 20 s after issue earns 0; a re-issue supersedes the open run', async () => {
   const uid = await setup({ expBoosterActiveUntil: T0 + 60000 });
   const i = await call(uid, { operation: 'issue', zoneId: 'neonforest' }, ISSUED);
   const s = await call(uid, { operation: 'settle', runId: i.runId, kills: 0, bossDefeated: false, fielded: ['ace'] });
-  assert.equal(s.settlement.didWin, false); assert.equal(s.settlement.tableExp, 28); assert.equal(s.settlement.expPerHolobot, 56, 'EXP Booster');
+  assert.equal(s.settlement.didWin, false); assert.equal(s.settlement.tableExp, 0); assert.equal(s.settlement.expPerHolobot, 0, 'C3.28: no EXP, booster or not');
+  assert.equal((await user(uid)).holobots[0].experience, 1700);
+  // The Guild Court is not a HoloZone: its zero-kill loss keeps the loss amount (EXP Booster doubles it).
+  const c = await call(uid, { operation: 'issue', zoneId: 'guild_court' }, T0 + 1000);
+  const cs = await call(uid, { operation: 'settle', runId: c.runId, kills: 0, bossDefeated: false, fielded: ['ace'] }, T0 + 1000 + Z.HOLOZONE_MIN_XP_MS);
+  assert.equal(cs.settlement.didWin, false); assert.equal(cs.settlement.tableExp, 28); assert.equal(cs.settlement.expPerHolobot, 56, 'EXP Booster');
   assert.equal((await user(uid)).holobots[0].experience, 1756);
   const next = T0 + Z.HOLOZONE_COOLDOWN_MS;
   const fast = await call(uid, { operation: 'issue', zoneId: 'neonforest' }, next);
