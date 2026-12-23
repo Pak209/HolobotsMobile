@@ -348,7 +348,7 @@ test('P33 cap: losses use their own counter; a loss inside the 20 s window pays 
   assert.equal(sd.holosGranted, 100); assert.deepEqual(await capCounts(y), { day: capDay(T0), rivalWins: 1, rivalLosses: 0 });
 });
 
-test('P33 cap: replay-checked (input-log) and resolver wins at the cap are paid and never counted', async () => {
+test('P33 cap: live duel and resolver wins at the cap are paid and never counted', async () => {
   const ON = { fightReplay: true, issueLegacy: false, allowLegacySettlement: false };
   const mk = async () => { const uid = await setup({ buddyUnits: light(0), holosTokens: 0, holobots: [{ name: 'ACE', level: 99, experience: 0, nextLevelExp: 400, attributePoints: 0 }],
     travelSquad: { schemaVersion: 'travel-squad-1', revision: 1, holobotIds: ['ace'] } }); await seedCap(uid, { rivalWins: 60, rivalLosses: 30 }); return uid; };
@@ -358,7 +358,7 @@ test('P33 cap: replay-checked (input-log) and resolver wins at the cap are paid 
   const log = recordFightLog(ia.duel, smartPlayer(ia.duel, 'ace', 'Legendary')).wire;
   assert.equal(verifyFightReplay(ia.duel, log, { battleId: ia.battleId }).receipt.winner, 'player', 'premise: a verified win');
   const ra = await transactRivalBattle(db, a, { schemaVersion: 'rival-battle-3', operation: 'settle', battleId: ia.battleId, inputLog: log, didWin: false }, T0 + 20000, () => 0.4, ON);
-  assert.equal(ra.didWin, true); assert.ok(ra.holosGranted >= 100, 'a replay-checked win is paid at the cap'); assert.equal('payoutWithheld' in ra, false);
+  assert.equal(ra.didWin, true); assert.ok(ra.holosGranted >= 100, 'a live duel win is paid at the cap'); assert.equal('payoutWithheld' in ra, false);
   assert.deepEqual(await capCounts(a), { day: capDay(T0), rivalWins: 60, rivalLosses: 30 }, 'and not counted');
   const b = await mk();
   const ib = await transactRivalBattle(db, b, { schemaVersion: 'rival-battle-3', operation: 'issue', duelSchema: 'duel-receipt-1' }, T0, () => 0.4, ON);

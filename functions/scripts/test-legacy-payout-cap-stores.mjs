@@ -84,7 +84,7 @@ test('P33 item 1 (rival): a malformed counter doc caps today only; the settle re
     assert.equal(a.s.payoutWithheld, 'daily_cap', `${JSON.stringify(bad)}: read today as at the cap`);
     assert.deepEqual(w.cap(), counter({ rivalWins: 60, ...(bad.bogus ? { rivalLosses: 30, zoneRuns: 30, zoneKits: 10 } : {}) }), 'rewritten well formed for today');
     const b = await w.fight(true, T + DAY);
-    assert.equal(b.s.holosGranted, 100, `${JSON.stringify(bad)}: known-bad on ea44868: still capped the next day`);
+    assert.equal(b.s.holosGranted, 100, `${JSON.stringify(bad)}: known-bad before the bad-counter fix: still capped the next day`);
     assert.equal(w.cap().day, new Date(T + DAY).toISOString().slice(0, 10)); assert.equal(w.cap().rivalWins, 1);
   }
   // a well-formed doc at the cap is not rewritten by a capped settle
@@ -123,7 +123,7 @@ test('P33 V1: the zone daily limit in CI: run 30 pays and fills the counter, run
   assert.equal(w.cap().zoneRuns, 30, 'a paid plain run spends one slot');
   const u1 = w.user();
   const b = await w.run(3, { zoneId: 'tide_hollow', at: T + 1 });
-  assert.equal(b.s.holosGranted, 0, 'known-bad on 22c5190: run 31 still pays 100');
+  assert.equal(b.s.holosGranted, 0, 'known-bad before this change: run 31 still pays 100');
   assert.equal(b.s.settlement.payoutWithheld, 'daily_cap'); assert.equal(b.s.settlement.expWithheld, false);
   assert.equal(w.user().holosTokens, u1.holosTokens); assert.deepEqual(w.user().holobots, u1.holobots, 'no EXP');
   assert.equal(w.cap().zoneRuns, 30, 'a capped run spends no slot');
@@ -177,7 +177,7 @@ test('P33 item 1 (zone): a malformed counter doc caps today only; the settle rew
   assert.equal(a.s.settlement.payoutWithheld, 'daily_cap');
   assert.deepEqual(w.cap(), counter({ rivalWins: 60, rivalLosses: 30, zoneRuns: 30, zoneKits: 10 }), 'rewritten well formed for today');
   const b = await w.run(3, { zoneId: 'tide_hollow', at: ISSUED + DAY });
-  assert.equal(b.s.holosGranted, 100, 'known-bad on ea44868: still capped the next day');
+  assert.equal(b.s.holosGranted, 100, 'known-bad before the bad-counter fix: still capped the next day');
   assert.equal(w.cap().zoneRuns, 1);
 });
 

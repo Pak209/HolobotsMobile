@@ -138,7 +138,8 @@ export async function transactHoloZoneRun(db: Firestore, uid: string, raw: unkno
   // P33 A: today's paid plain-run settles (read in a settle's first read; parallel settles serialise on it)
   const legacyPaidRef = db.doc(legacyPaidPath('holoZoneRuns', uid));
   // P33 A: one log line per first-time plain-run settle the daily limit ruled on, written after the commit (set by the last attempt).
-  // kind 'boss_kit' = a boss run with a Repair Kit at stake (capped then also covers a kit held back by the kit limit).
+  // kind 'boss_kit' = a boss run that was not capped and had a Repair Kit at stake (capped then means only the kit was held
+  // back by the kit limit); a run-capped boss run logs kind 'zone_run' with capped true.
   let payLimitLine: { kind: 'zone_run' | 'boss_kit'; counted: boolean; capped: boolean } | undefined;
   const out = await db.runTransaction(async tx => {
     payLimitLine = undefined;

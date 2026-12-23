@@ -1,6 +1,6 @@
 /**
  * P33 option A: paid settles per account per UTC day on the legacy rival settle and the plain HoloZone run settle.
- * Replay-checked (input-log), resolver and async PvP settles are never counted and never capped.
+ * Live duel, resolver and async PvP settles keep their own rules and are not counted.
  * At or over a cap the settle still SUCCEEDS (closes the battle / run, writes HP, frees the slot, starts the cooldown) and
  * pays 0, recorded as payoutWithheld 'daily_cap'. The counters live at rivalBattles/{uid}/ledger/legacyPayouts and
  * holoZoneRuns/{uid}/ledger/legacyPayouts (server-only paths); the day is checked on read (no schedule).

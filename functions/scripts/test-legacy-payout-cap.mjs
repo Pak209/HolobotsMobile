@@ -64,7 +64,7 @@ test('off switch: HOLOCITY_LEGACY_PAY_CAP=0 turns the caps off; anything else or
 });
 
 test('a bad doc lasts one UTC day at most: a string day other than today reads as 0 before the schema check', () => {
-  // known-bad on ea44868: these read as AT the cap every day, because the schema check ran before the day check
+  // known-bad before the bad-counter fix: these read as AT the cap every day, because the schema check ran before the day check
   for (const old of [{ day: '2026-12-22' }, { schemaVersion: 'legacy-payouts-2', day: '2026-12-22', rivalWins: 'x' }, { schemaVersion: 7, day: '1999-01-01' }]) {
     assert.deepEqual(C.readLegacyPaid(old, T0), ZERO, JSON.stringify(old));
     assert.deepEqual(C.readLegacyPaidState(old, T0), { paid: ZERO, malformed: false }, JSON.stringify(old));
