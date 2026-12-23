@@ -1,3 +1,4 @@
+import { PayoutWithheld } from './legacyPayoutCap';
 import type { FightReceiptWire, FightReplayIssueWire } from "../shared/fightReplayContract";
 import type { DuelInput, DuelReceipt } from './duelResolver';
 import {healthRows,RIVAL_HEALTH_SCHEMA,HealthRow,HealthError} from "./rivalHealth";
@@ -452,6 +453,8 @@ export type RivalSettlement = {
   winBonus?: LiveWinBonusWire;
   /** early-progression-1: the UTC day whose first live win this settle spent (x2 EXP and Holos); absent = not spent here. */
   firstWinOfDay?: string;
+  /** P33: the settle closed but paid nothing ('daily_cap': the legacy rival settle's daily cap, lib/legacyPayoutCap.ts). */
+  payoutWithheld?: PayoutWithheld;
 };
 /** forfeit-is-loss (Pak 2026-11-11): "expired" = a live battle left unplayed past its TTL, recorded as a loss on the next rival touch.
  * no-loss-before-fight (Pak 2026-11-11): "left_before_fight" = the player left during the countdown (lib/leftBeforeFight.ts). Stored
@@ -652,6 +655,8 @@ export type SettleReply = {
   winBonus?: LiveWinBonusWire;
   /** early-progression-1: present on the settle that spent the day's first live win, and on its replays (v3 only). */
   firstWinOfDay?: FirstWinOfDayWire;
+  /** P33: present when the settle closed but paid nothing (the legacy rival settle's daily cap), and on its replays (v3 only). */
+  payoutWithheld?: PayoutWithheld;
 };
 
 /**
@@ -694,7 +699,7 @@ export function closeRivalBattleNoPay(profile: Profile, battle: RivalBattleRecor
  * and found today's unspent) doubles that EXP and the win Holos; the settlement records the day so the store writes the ledger.
  */
 export type RivalLiveSettle = { performance: LivePerformance; firstWin: boolean };
-export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | undefined, battleId: string, didWin: boolean, nowMs: number, fielded?: readonly string[], currentSquadIds: readonly string[] = [], live?: RivalLiveSettle): { userUpdates: Profile; battleUpdates: Partial<RivalBattleRecord> | null; reply: SettleReply } {
+export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | undefined, battleId: string, didWin: boolean, nowMs: number, fielded?: readonly string[], currentSquadIds: readonly string[] = [], live?: RivalLiveSettle, payoutWithheld?: PayoutWithheld): { userUpdates: Profile; battleUpdates: Partial<RivalBattleRecord> | null; reply: SettleReply } {
   const l = readLedger(profile);
   if (!battle || battle.battleId !== battleId || battle.schemaVersion !== RIVAL_RECORD_SCHEMA) throw new RivalError("unknown_battle");
   if (battle.settlement) {
@@ -702,7 +707,7 @@ export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | 
     return {
       userUpdates: starterUpdates(l),
       battleUpdates: null,
-      reply: { schemaVersion: RIVAL_SCHEMA_V3, battleId, alreadyProcessed: true, didWin: s.didWin, buddyUnitsGranted: s.buddyUnitsGranted, buddyUnitTierGranted: s.buddyUnitTierGranted ?? (s.buddyUnitsGranted > 0 ? tierByKey(DAILY_RIVAL_REWARD_TIER).id : ""), tierBefore: s.tierBefore, tierAfter: s.tierAfter, status: statusOf(l, nowMs), progression: (s.progression ?? []).map((row) => ({ ...row })), holosGranted: s.holosGranted ?? 0, ...(s.closedBy ? { closedBy: s.closedBy } : {}),
+      reply: { schemaVersion: RIVAL_SCHEMA_V3, battleId, alreadyProcessed: true, didWin: s.didWin, buddyUnitsGranted: s.buddyUnitsGranted, buddyUnitTierGranted: s.buddyUnitTierGranted ?? (s.buddyUnitsGranted > 0 ? tierByKey(DAILY_RIVAL_REWARD_TIER).id : ""), tierBefore: s.tierBefore, tierAfter: s.tierAfter, status: statusOf(l, nowMs), progression: (s.progression ?? []).map((row) => ({ ...row })), holosGranted: s.holosGranted ?? 0, ...(s.closedBy ? { closedBy: s.closedBy } : {}), ...(s.payoutWithheld ? { payoutWithheld: s.payoutWithheld } : {}),
         ...(s.winBonus ? { winBonus: { ...s.winBonus } } : {}), ...(s.firstWinOfDay ? { firstWinOfDay: firstWinWire(s.firstWinOfDay) } : {}) },
     };
   }
@@ -713,7 +718,8 @@ export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | 
   const userUpdates: Profile = starterUpdates(l);
   let granted = 0;
   const holosOnly = battle.source === PVP_ASYNC_SOURCE;
-  if (didWin && !holosOnly) {
+  // P33: a capped settle (payoutWithheld) grants no Repair item, counts no win (no tier step) and no Light Buddy Unit.
+  if (didWin && !holosOnly && !payoutWithheld) {
     Object.assign(userUpdates, repairGrant(profile));
     if (l.wins >= Number.MAX_SAFE_INTEGER) throw new RivalError("unavailable");
     l.wins += 1;
@@ -732,7 +738,7 @@ export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | 
   // early-progression-1: the day's first live win (never a Holos-only async PvP settle) doubles the win Holos and EXP.
   const firstWin = !!live?.firstWin && didWin && !holosOnly;
   const firstWinMultiplier = firstWin ? FIRST_WIN_OF_DAY_MULTIPLIER : 1;
-  const holosGranted = farmWindow ? 0 : didWin ? BATTLE_WIN_HOLOS * firstWinMultiplier : BATTLE_LOSS_HOLOS;
+  const holosGranted = payoutWithheld || farmWindow ? 0 : didWin ? BATTLE_WIN_HOLOS * firstWinMultiplier : BATTLE_LOSS_HOLOS;
   if (holosGranted > 0) {
     const next = holosAfterGrant(profile, holosGranted);
     if (next === null) throw new RivalError("unavailable");
@@ -743,7 +749,7 @@ export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | 
   if (fielded && fielded.length && !holosOnly) {
     const allowed = new Set([...(Array.isArray(battle.playerSquadIds) ? battle.playerSquadIds : []), ...currentSquadIds]);
     if (fielded.some((id) => !allowed.has(id))) throw new RivalError("invalid_request");
-    const withheld = !didWin && (!Number.isFinite(battle.issuedAtMs) || nowMs - battle.issuedAtMs < RIVAL_MIN_XP_MS);
+    const withheld = !!payoutWithheld || (!didWin && (!Number.isFinite(battle.issuedAtMs) || nowMs - battle.issuedAtMs < RIVAL_MIN_XP_MS));
     const perf = live && didWin ? live.performance : undefined;
     const award = awardBattleExperienceRaw(profile, fielded, { kind: "rival", tier: battle.tier, didWin, ...(perf ?? {}) }, nowMs,
       { withheld, ...(perf ? { bonusCap: LIVE_WIN_BONUS_CAP } : {}), expMultiplier: firstWinMultiplier });
@@ -754,12 +760,12 @@ export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | 
   const winBonus = live && didWin && !holosOnly ? liveWinBonusWire(live.performance) : undefined;
   const day = firstWin ? utcDayOf(nowMs) : undefined;
   const settlement: RivalSettlement = { didWin, buddyUnitsGranted: granted, buddyUnitTierGranted: tierGranted, tierBefore, tierAfter: tierForWins(l.wins), settledAtMs: nowMs, fielded: holosOnly ? [] : [...(fielded ?? [])], progression, holosGranted,
-    ...(winBonus ? { winBonus } : {}), ...(day ? { firstWinOfDay: day } : {}) };
+    ...(winBonus ? { winBonus } : {}), ...(day ? { firstWinOfDay: day } : {}), ...(payoutWithheld ? { payoutWithheld } : {}) };
   return {
     userUpdates,
     battleUpdates: { settlement },
     reply: { schemaVersion: RIVAL_SCHEMA_V3, battleId, alreadyProcessed: false, didWin, buddyUnitsGranted: granted, buddyUnitTierGranted: tierGranted, tierBefore, tierAfter: settlement.tierAfter, status: statusOf(l, nowMs), progression: progression.map((row) => ({ ...row })), holosGranted,
-      ...(winBonus ? { winBonus: { ...winBonus } } : {}), ...(day ? { firstWinOfDay: firstWinWire(day) } : {}) },
+      ...(winBonus ? { winBonus: { ...winBonus } } : {}), ...(day ? { firstWinOfDay: firstWinWire(day) } : {}), ...(payoutWithheld ? { payoutWithheld } : {}) },
   };
 }
 
@@ -769,12 +775,12 @@ export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | 
 export type RivalStatusV1 = Omit<RivalStatus, "buddyUnits"> & { buddyUnits: number };
 
 /** The fields rival-battle-3 adds; a v2 projection removes exactly these (and nothing else). */
-export const RIVAL_V3_REPLY_FIELDS = ["playerCombatants", "progression", "holosGranted", "closedBy", "winBonus", "firstWinOfDay"] as const;
+export const RIVAL_V3_REPLY_FIELDS = ["playerCombatants", "progression", "holosGranted", "closedBy", "winBonus", "firstWinOfDay", "payoutWithheld"] as const;
 export const RIVAL_V3_COMBATANT_FIELDS = ["speed", "intelligence", "commandRules"] as const;
 
 /** The rival-battle-2 shape of a v3 reply: identical to the 2026-10-01 deployment (#44). */
 function toV2(reply: { schemaVersion: string; status: RivalStatus }): Record<string, unknown> & { status: RivalStatus } {
-  const { playerCombatants: _p, progression: _g, holosGranted: _h, closedBy: _c, winBonus: _w, firstWinOfDay: _f, ...rest } = reply as typeof reply & { playerCombatants?: unknown; progression?: unknown; holosGranted?: unknown; closedBy?: unknown; winBonus?: unknown; firstWinOfDay?: unknown };
+  const { playerCombatants: _p, progression: _g, holosGranted: _h, closedBy: _c, winBonus: _w, firstWinOfDay: _f, payoutWithheld: _pw, ...rest } = reply as typeof reply & { playerCombatants?: unknown; progression?: unknown; holosGranted?: unknown; closedBy?: unknown; winBonus?: unknown; firstWinOfDay?: unknown; payoutWithheld?: unknown };
   const out: Record<string, unknown> & { status: RivalStatus } = { ...rest, schemaVersion: RIVAL_SCHEMA_V2 };
   const encounter = (reply as { encounter?: { opponentSquad?: CombatantSnapshot[] } }).encounter;
   if (encounter && Array.isArray(encounter.opponentSquad)) {

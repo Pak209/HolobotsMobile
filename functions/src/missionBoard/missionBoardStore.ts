@@ -79,15 +79,15 @@ async function gatherFacts(db: Firestore, tx: Transaction, uid: string, board: M
     const snap = await tx.get(db.doc(`holoZoneRuns/${uid}`));
     for (const r of guard(() => readHoloZoneRuns(snap.exists ? snap.data() : undefined))) {
       const s = r.settlement;
-      if (s && typeof s.settledAtMs === 'number') facts.zoneSettles.push({ zoneId: r.zoneId, didWin: s.didWin === true, expWithheld: s.expWithheld === true, settledAtMs: s.settledAtMs });
+      if (s && typeof s.settledAtMs === 'number') facts.zoneSettles.push({ zoneId: r.zoneId, didWin: s.didWin === true && s.payoutWithheld === undefined, expWithheld: s.expWithheld === true, settledAtMs: s.settledAtMs });
     }
   }
   if (need.rival) {
     const q = db.collection(`rivalBattles/${uid}/battles`).where('settlement.settledAtMs', '>', need.sinceMs).orderBy('settlement.settledAtMs').limit(MISSION_BOARD_FACT_LIMIT);
     for (const d of (await tx.get(q)).docs) {
-      const b = d.data() as { settlement?: { didWin?: unknown; settledAtMs?: unknown }; lineup?: { opponentPilot?: { pilotId?: unknown } } };
+      const b = d.data() as { settlement?: { didWin?: unknown; settledAtMs?: unknown; payoutWithheld?: unknown }; lineup?: { opponentPilot?: { pilotId?: unknown } } };
       const pilotId = b.lineup?.opponentPilot?.pilotId;
-      if (typeof pilotId === 'string' && typeof b.settlement?.settledAtMs === 'number') facts.rivalSettles.push({ pilotId, didWin: b.settlement.didWin === true, settledAtMs: b.settlement.settledAtMs });
+      if (typeof pilotId === 'string' && typeof b.settlement?.settledAtMs === 'number') facts.rivalSettles.push({ pilotId, didWin: b.settlement.didWin === true && b.settlement.payoutWithheld === undefined, settledAtMs: b.settlement.settledAtMs });
     }
   }
   if (need.capture && sessionExists) {

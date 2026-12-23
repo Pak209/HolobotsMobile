@@ -14,6 +14,7 @@ import { FIGHT_PLAUSIBILITY_COLLECTION } from '../rival/rivalBattleStore';
 import { FIRST_WIN_COLLECTION, firstWinAvailable, firstWinRecord, livePerformanceFromReceipt } from '../lib/liveWinRewards';
 import { sweepDuelRun } from '../duels/duelRunLease';
 import { firstRead, TxRead } from '../lib/txFirstRead';
+import { atLegacyCap, legacyPaidBump, legacyPaidDoc, legacyPaidPath, legacyPayCapEnabled, PayoutWithheld, readLegacyPaidState } from '../lib/legacyPayoutCap';
 
 /**
  * DECISIONS #53 amendment 1 HoloZone run host (lib/holoZoneRuns.ts has the rules). Runs live at
@@ -134,9 +135,17 @@ export async function transactHoloZoneRun(db: Firestore, uid: string, raw: unkno
   const fightPre = command.operation === 'settle' && command.inputLog !== undefined ? await preVerifyCourtFight(db, uid, command.runId, command.inputLog, nowMs) : undefined;
   const userRef = db.doc(`users/${uid}`);
   const runsRef = db.doc(`holoZoneRuns/${uid}`);
+  // P33 A: today's paid plain-run settles (read in a settle's first read; parallel settles serialise on it)
+  const legacyPaidRef = db.doc(legacyPaidPath('holoZoneRuns', uid));
+  // P33 A: one log line per first-time plain-run settle the daily limit ruled on, written after the commit (set by the last attempt).
+  // kind 'boss_kit' = a boss run with a Repair Kit at stake (capped then also covers a kit held back by the kit limit).
+  let payLimitLine: { kind: 'zone_run' | 'boss_kit'; counted: boolean; capped: boolean } | undefined;
   const out = await db.runTransaction(async tx => {
-    // C4.1 lock order: every doc read by a fixed path in one first read (an issue: the runs ledger and both lease docs).
-    const read = await firstRead(tx, [userRef, runsRef, ...(command.operation === 'issue' ? [db.doc(`arenaMatches/${uid}`), db.doc(`duelHealingRuns/${uid}`)] : [])]);
+    payLimitLine = undefined;
+    // C4.1 lock order: every doc read by a fixed path in one first read (an issue: the runs ledger and both lease docs; a settle:
+    // the P33 daily-pay counter).
+    const read = await firstRead(tx, [userRef, runsRef, ...(command.operation === 'issue' ? [db.doc(`arenaMatches/${uid}`), db.doc(`duelHealingRuns/${uid}`)]
+      : command.operation === 'settle' ? [legacyPaidRef] : [])]);
     const user = await read(userRef);
     if (!user.exists) throw new HoloZoneError('unavailable');
     const profile = user.data()!;
@@ -229,13 +238,34 @@ export async function transactHoloZoneRun(db: Firestore, uid: string, raw: unkno
     const firstWinRef = db.doc(`${FIRST_WIN_COLLECTION}/${uid}`);
     const liveWin = resolved.verdict ? { performance: livePerformanceFromReceipt(resolved.verdict.receipt),
       firstWin: resolved.verdict.receipt.winner === 'player' && firstWinAvailable((await tx.get(firstWinRef)).data(), nowMs) } : undefined;
-    const r = settleHoloZoneRun(profile, runs, resolved.command, nowMs, liveWin);
+    // P33 A: a first-time settle of a run with no duel (the plain HoloZone run settle) is paid at most LEGACY_PAYOUT_CAPS a UTC day; at the
+    // cap it settles normally and pays 0 (never refuses). Court plan-and-send and live runs are never counted.
+    const target = runs.find(x => x.runId === command.runId);
+    const plainClaim = !!target && target.duel === undefined && !target.settlement && !resolved.verdict && !resolved.receipt;
+    const zoneState = plainClaim && legacyPayCapEnabled() ? readLegacyPaidState((await read(legacyPaidRef)).data(), nowMs) : undefined;
+    const zonePaid = zoneState?.paid;
+    const zoneWithheld: PayoutWithheld | undefined = zonePaid && atLegacyCap(zonePaid, 'zoneRuns') ? 'daily_cap' : undefined;
+    const kitWithheld = !!zonePaid && atLegacyCap(zonePaid, 'zoneKits');
+    const r = settleHoloZoneRun(profile, runs, resolved.command, nowMs, liveWin, zoneWithheld, kitWithheld);
     if (r.reply.alreadyProcessed) return holoZoneSettleReplyForVersion(await withStoredReceipt(r.reply), command.schemaVersion);
     // Preserve receipt replay, but refuse all first-time reward/HP writes during an Arena match.
     requireArenaClosed((await tx.get(db.doc(`arenaMatches/${uid}`))).data());
     if (Object.keys(r.userUpdates).length) tx.update(userRef, withRankHealingReward(profile, r.userUpdates));
     if (r.reply.firstWinOfDay) tx.set(firstWinRef, firstWinRecord('court', command.runId, nowMs));
     if (r.doc) tx.set(runsRef, { ...r.doc, [HOLOZONE_LAST_SETTLED_FIELD]: holoZoneLastSettledAfterSettle(readHoloZoneLastSettled(ledger, runs), r.reply.settlement.zoneId, nowMs) });
+    // P33 A: a PAID plain run spends one of today's run slots (and a kit slot when it paid the boss Repair Kit)
+    // A malformed counter doc read today is rewritten well-formed (paid or not), so it reads as 0 from the next UTC day.
+    if (zonePaid && r.doc) {
+      const s = r.reply.settlement;
+      let nextPaid = zonePaid;
+      if (!zoneWithheld && r.reply.holosGranted > 0) {
+        nextPaid = legacyPaidBump(zonePaid, 'zoneRuns');
+        if (s.bossDefeated && !s.expWithheld && !kitWithheld) nextPaid = legacyPaidBump(nextPaid, 'zoneKits');
+      }
+      if (nextPaid !== zonePaid || zoneState!.malformed) tx.set(legacyPaidRef, legacyPaidDoc(nextPaid, nowMs));
+      const kitAtStake = s.bossDefeated && !s.expWithheld && !zoneWithheld;
+      payLimitLine = { kind: kitAtStake ? 'boss_kit' : 'zone_run', counted: nextPaid !== zonePaid, capped: !!zoneWithheld || (kitAtStake && kitWithheld) };
+    }
     if (resolved.receipt) tx.set(receiptRef, { schemaVersion: COURT_RECEIPT_SCHEMA, runId: command.runId, duelReceipt: resolved.receipt });
     if (resolved.verdict) {
       const verdict = resolved.verdict, won = verdict.receipt.winner === 'player';
@@ -248,6 +278,8 @@ export async function transactHoloZoneRun(db: Firestore, uid: string, raw: unkno
     }
     return holoZoneSettleReplyForVersion(resolved.receipt ? { ...r.reply, duelReceipt: resolved.receipt } : r.reply, command.schemaVersion);
   });
+  // No account, run, amount or counter value in the line; a logging fault never fails the committed settle.
+  if (payLimitLine) try { console.info(JSON.stringify({ event: 'legacy_pay_limit', ...payLimitLine })); } catch { /* logging only */ }
   const deferred = (out as Record<string, unknown>)[THROW_AFTER_COMMIT];
   if (deferred instanceof HoloZoneError) throw deferred;
   return out;

@@ -22,6 +22,7 @@ import { liveMoveRanksFor } from '../lib/liveMoveRanks';
 import { FIGHT_LOG_OMITTED_FIELD, ReplayValidation, replayDryRunLine, validateReplay } from '../sim/fight/validateReplay';
 import { FieldValue, Firestore, Timestamp, Transaction } from 'firebase-admin/firestore';
 import { firstRead, TxRead } from '../lib/txFirstRead';
+import { atLegacyCap, LegacyPaid, legacyPaidBump, legacyPaidDoc, legacyPaidPath, legacyPayCapEnabled, PayoutWithheld, readLegacyPaidState } from '../lib/legacyPayoutCap';
 import { readTravelSquad } from '../acquisition/captureOwnership';
 import { applyPartBoosts, equippedPartBoosts, ledgerHealthAfterFight } from '../lib/partStats';
 import { closeRivalBattleNoPay, RIVAL_SCHEMA_V3, RivalLiveSettle } from '../lib/rivalLadder';
@@ -205,7 +206,12 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
   const ledgerRef = db.doc(`rivalBattles/${uid}`);
   const battleRef = db.doc(`rivalBattles/${uid}/battles/${battleId}`);
   const runRef = db.doc(`duelHealingRuns/${uid}`);
+  // P33 A: today's paid legacy rival settles (read in a settle's first read with the other fixed-path docs; parallel settles serialise on it)
+  const legacyPaidRef = db.doc(legacyPaidPath('rivalBattles', uid));
+  // P33 A: one log line per first-time legacy settle the daily limit ruled on, written after the commit (set by the last attempt)
+  let payLimitLine: { kind: 'rival_win' | 'rival_loss'; counted: boolean; capped: boolean } | undefined;
   const out = await db.runTransaction(async tx => {
+    payLimitLine = undefined;
     // A settle reads the duel-healing run in the SAME first read as users/{uid}. duelHealingHost's settle reads and
     // writes both docs; a run read made later, while this transaction already held users/{uid}, could wait on that commit while the
     // commit waited on this transaction (a lock deadlock; on the emulator the timed-out read is re-sent on its closed transaction).
@@ -214,7 +220,7 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
     const storyRef = db.doc(`storyProgress/${uid}`);
     const leaseRefs = [db.doc(`holoZoneRuns/${uid}`), db.doc(`arenaMatches/${uid}`)];
     const read = await firstRead(tx, command.operation === 'settle'
-      ? [userRef, runRef, battleRef, ledgerRef, storyRef, db.doc(`${FIRST_WIN_COLLECTION}/${uid}`), ...leaseRefs]
+      ? [userRef, runRef, battleRef, ledgerRef, storyRef, db.doc(`${FIRST_WIN_COLLECTION}/${uid}`), legacyPaidRef, ...leaseRefs]
       : command.operation === 'issue' ? [userRef, ...(story.requested ? [storyRef] : []), ...leaseRefs, runRef, ledgerRef] : [userRef, ...(story.requested ? [storyRef] : [])]);
     const settleReads = command.operation === 'settle' ? [await read(userRef), await read(runRef)] : undefined;
     const user = settleReads ? settleReads[0] : await read(userRef);
@@ -330,6 +336,10 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
     let legacyRowDeltas: Record<string, number> | undefined;
     let settleCommand = command;
     let liveSettle: RivalLiveSettle | undefined;
+    // P33 A: set only on a legacy rival settle while the cap is on; payoutWithheld when today's count is at the cap
+    let legacyPaid: LegacyPaid | undefined;
+    let legacyPaidMalformed = false;
+    let payoutWithheld: PayoutWithheld | undefined;
     // Replay groundwork (item 8): a pvp dry-run battle whose replay did not match settles from the client's claimed outcome
     // (closed alpha trusts the client within the rival caps: too_fast, anti-farm, Holos only); the verdict was logged above.
     const dryRunMiss = record?.duel?.mode === 'input-log' && record.replayGate === 'dry_run' && record.source === PVP_ASYNC_SOURCE
@@ -387,18 +397,24 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       const legacy = validateRivalCommand(raw);
       if (legacy.operation !== 'settle') throw new RivalError('invalid_request');
       settleCommand = legacy;
+      // P33 A: the legacy rival settle pays at most LEGACY_PAYOUT_CAPS a UTC day; at the cap it settles and pays 0 (never refuses).
+      // Async PvP is never counted (already one a day).
+      if (legacyPayCapEnabled() && record.source !== PVP_ASYNC_SOURCE) {
+        ({ paid: legacyPaid, malformed: legacyPaidMalformed } = readLegacyPaidState((await read(legacyPaidRef)).data(), nowMs));
+        if (atLegacyCap(legacyPaid, legacy.didWin ? 'rivalWins' : 'rivalLosses')) payoutWithheld = 'daily_cap';
+      }
     }
     const r = settleRivalBattle(profile,record,command.battleId,settleCommand.didWin,nowMs,settleCommand.fielded,
-      receipt || fightReceipt ? [] : squadIdsOf(profile), liveSettle);
+      receipt || fightReceipt ? [] : squadIdsOf(profile), liveSettle, payoutWithheld);
     // Apply to the authoritative ruling, once in the same transaction as its receipt.
     // All rival versions (including gathering/Zell) count; losses and replays never do.
     // pvp-daily-1: an async PvP settle pays Holos only (rivalLadder.PVP_ASYNC_SOURCE): no pilotRank, no fight learning.
     const holosOnly = record.source === PVP_ASYNC_SOURCE;
-    if (r.battleUpdates?.settlement?.didWin && !holosOnly) {
+    if (r.battleUpdates?.settlement?.didWin && !holosOnly && !payoutWithheld) {
       try { r.userUpdates.pilotRank = pilotRankAfterWin(profile.pilotRank); }
       catch (e) { if (e instanceof PilotRankError) throw new RivalError('unavailable'); throw e; }
     }
-    if (applyBattleIq && r.battleUpdates && !holosOnly) {
+    if (applyBattleIq && r.battleUpdates && !holosOnly && !payoutWithheld) {
       const fielded = settleCommand.fielded ?? [];
       const opponentLevel = Math.max(1, ...record.lineup.opponentSquad.map(bot => bot.level));
       Object.assign(r.userUpdates, fightLearningAfterSettle(profile, fielded, !!r.battleUpdates.settlement?.didWin, opponentLevel));
@@ -477,6 +493,7 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
     if (runClose?.holobotVitals) r.userUpdates.holobotVitals = runClose.holobotVitals;
     // Brief C2 beat 3: the first rival settle (any outcome) completes the mentor-duel beat.
     if (r.battleUpdates) Object.assign(r.userUpdates, onboardingAfterEvent(profile, 'rival_settle', nowMs));
+    // P33 A: a capped Zell win still makes Zell an ally on purpose (story only, no pay).
     if (r.battleUpdates?.settlement?.didWin && isStoryBattle) {
       const nextStory = allyAfterZellVictory(storyState!, { ...issued!, ...r.battleUpdates }, nowMs);
       if (nextStory !== storyState) tx.set(storyRef, nextStory);
@@ -485,6 +502,13 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
     if (Object.keys(r.userUpdates).length) tx.update(userRef, withRankHealingReward(profile,r.userUpdates));
     if (r.battleUpdates) {
       tx.update(battleRef, r.battleUpdates);
+      // P33 A: a PAID first-time legacy rival settle spends one of today's slots (a loss inside the 20 s window pays 0 and spends none)
+      const paidSettle = r.battleUpdates.settlement;
+      // A malformed counter doc read today is rewritten well-formed (paid or not), so it reads as 0 from the next UTC day.
+      const spent = !!legacyPaid && !payoutWithheld && !!paidSettle && (paidSettle.holosGranted ?? 0) > 0;
+      if (legacyPaid && (spent || legacyPaidMalformed))
+        tx.set(legacyPaidRef, legacyPaidDoc(spent ? legacyPaidBump(legacyPaid, paidSettle!.didWin ? 'rivalWins' : 'rivalLosses') : legacyPaid, nowMs));
+      if (legacyPaid && paidSettle) payLimitLine = { kind: paidSettle.didWin ? 'rival_win' : 'rival_loss', counted: spent, capped: !!payoutWithheld };
       // early-progression-1: this settle spent today's first live win.
       if (r.battleUpdates.settlement?.firstWinOfDay) tx.set(db.doc(`${FIRST_WIN_COLLECTION}/${uid}`), firstWinRecord('rival', command.battleId, nowMs));
       // The cooldown clock starts at the first-time settle; a replay (returned above) never moves it.
@@ -494,6 +518,8 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
     }
     return withStory(withReceipt(rivalReplyForVersion(r.reply, command.schemaVersion),receipt,fightReceipt));
   });
+  // No account, battle, amount or counter value in the line; a logging fault never fails the committed settle.
+  if (payLimitLine) try { console.info(JSON.stringify({ event: 'legacy_pay_limit', ...payLimitLine })); } catch { /* logging only */ }
   const deferred = (out as Record<string, unknown>)[THROW_AFTER_COMMIT];
   if (deferred instanceof RivalError) throw deferred;
   return out;

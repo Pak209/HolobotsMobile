@@ -90,3 +90,18 @@ test('ordinary rival replies are unchanged: playerCombatants on every mode', asy
   assert.equal(r.duel.mode, 'legacy');
   assert.deepEqual(r.playerCombatants.map(c => c.holobotId), ['hare', 'ace']);
 });
+
+// ---- P33 option A: at the daily cap a citizen legacy settle still closes and writes the HP rows (it pays 0) ----
+test('P33: a real-time citizen win at the daily cap still writes the lowered HP, frees the slot and pays 0', async () => {
+  const w = world();
+  w.db.put(`rivalBattles/${w.uid}/ledger/legacyPayouts`, { schemaVersion: 'legacy-payouts-1', day: new Date(now).toISOString().slice(0, 10), rivalWins: 60, rivalLosses: 0, zoneRuns: 0, zoneKits: 0 });
+  const r = await w.issue({}, LEGACY);
+  const hare = r.playerCombatants.find(c => c.holobotId === 'hare');
+  w.age(r.battleId);
+  const settled = await w.call({ operation: 'settle', battleId: r.battleId, didWin: true, fielded: ['hare'], healthSchema: 'rival-health-1',
+    health: [{ holobotId: 'hare', currentHealth: Math.floor(hare.currentHealth / 2) }] }, LEGACY);
+  assert.equal(settled.holosGranted, 0); assert.equal(settled.payoutWithheld, 'daily_cap');
+  assert.equal(w.profile().holobotVitals.hare.currentHealth, Math.floor(hare.currentHealth / 2), 'the HP rows are written');
+  assert.deepEqual(w.db.read(`rivalBattles/${w.uid}`).openBattles, {}, 'the slot is free');
+  assert.equal(w.db.read(`rivalBattles/${w.uid}/ledger/legacyPayouts`).rivalWins, 60, 'a capped settle spends no slot');
+});

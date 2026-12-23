@@ -259,3 +259,134 @@ test('desktop-account-1 with HOLOCITY_READINESS_ACCRUE on (#72.86): adds exactly
   assert.equal(v1.schemaVersion, 'desktop-account-1'); assert.equal(v1.buddyUnits, 6);
   assert.deepEqual(Object.keys(v1).sort(), ['blueprintTiers', 'blueprints', 'buddyUnits', 'dailyMissionLedger', 'holobots', 'onboarding', 'pilotColourwayId', 'pilotPortraitId', 'pilotRank', 'schemaVersion', 'storyFlags', 'syncPoints', 'syncReadiness', 'tournamentUnlocks', 'travelSquad', 'uid', 'username', 'zones']);
 }));
+
+// ---- P33 option A: daily paid caps on the legacy rival settle. At the cap the settle still SUCCEEDS: it closes the
+// battle, writes HP, frees the one open slot, starts the cooldown and pays 0 (payoutWithheld 'daily_cap'). ----
+const { gatheringRoster } = require('../lib/story/arenaGathering.js');
+const { recordFightLog, smartPlayer, verifyFightReplay } = await import('./lib/fight-replay-helpers.mjs');
+const CAP_LEGACY = { issueLegacy: true, allowLegacySettlement: true, fightReplay: false };
+const capDay = now => new Date(now).toISOString().slice(0, 10);
+const capRef = uid => db.doc(`rivalBattles/${uid}/ledger/legacyPayouts`);
+const seedCap = (uid, over, day = capDay(T0)) => capRef(uid).set({ schemaVersion: 'legacy-payouts-1', day, rivalWins: 0, rivalLosses: 0, zoneRuns: 0, zoneKits: 0, ...over });
+const capCounts = async uid => { const d = (await capRef(uid).get()).data(); return d && { day: d.day, rivalWins: d.rivalWins, rivalLosses: d.rivalLosses }; };
+const capSetup = () => setup({ buddyUnits: light(0), holosTokens: 0, rivalWins: 0, storyFlags: { arenaGatheringSeen: true },
+  holobots: [{ name: 'ACE', level: 5, experience: 0, nextLevelExp: 400, attributePoints: 0 }],
+  travelSquad: { schemaVersion: 'travel-squad-1', revision: 1, holobotIds: ['ace'] } });
+// The shipped phone's realtime legacy issue: rival-battle-3 + healthSchema (so ONE open battle at a time).
+const phone = (uid, data, now) => transactRivalBattle(db, uid, { schemaVersion: 'rival-battle-3', healthSchema: 'rival-health-1', ...data }, now, undefined, CAP_LEGACY);
+
+test('P33 known-bad first: with today\'s 60 paid wins spent, a legacy win pays 0 Holos (base pays 100) and still closes', async () => {
+  const uid = await capSetup();
+  await seedCap(uid, { rivalWins: 60 });
+  const a = await phone(uid, { operation: 'issue' }, T0);
+  const s = await phone(uid, { operation: 'settle', battleId: a.battleId, didWin: true, fielded: ['ace'] }, T0 + L.RIVAL_MIN_WIN_MS);
+  assert.equal(s.holosGranted, 0, 'over the daily limit the win must pay 0 Holos');
+  assert.equal((await user(uid)).holosTokens, 0, 'no Holos reached the account');
+  assert.equal(s.payoutWithheld, 'daily_cap');
+  assert.deepEqual((await db.doc(`rivalBattles/${uid}`).get()).data().openBattles, {}, 'closed: the slot is free');
+});
+
+test('P33 cap: win 60 pays and fills the counter; win 61 closes, pays 0, frees the slot, starts the cooldown; another rival can be issued', async () => {
+  const uid = await capSetup();
+  await seedCap(uid, { rivalWins: 59 });
+  const a = await phone(uid, { operation: 'issue' }, T0);
+  assert.equal(a.duel.mode, 'legacy');
+  const hp = a.playerCombatants[0].currentHealth;
+  const sa = await phone(uid, { operation: 'settle', battleId: a.battleId, didWin: true, fielded: ['ace'], health: [{ holobotId: 'ace', currentHealth: hp - 10 }] }, T0 + L.RIVAL_MIN_WIN_MS);
+  assert.equal(sa.holosGranted, 100, 'below the cap: paid'); assert.equal('payoutWithheld' in sa, false);
+  assert.deepEqual(await capCounts(uid), { day: capDay(T0), rivalWins: 60, rivalLosses: 0 });
+  const u1 = await user(uid);
+  assert.equal(u1.holosTokens, 100); assert.equal(u1.rivalWins, 1);
+  // over the cap (the ladder pilot rests 5 min first)
+  const t2 = T0 + L.RIVAL_MIN_WIN_MS + L.RIVAL_COOLDOWN_MS;
+  const b = await phone(uid, { operation: 'issue' }, t2);
+  const hp2 = b.playerCombatants[0].currentHealth;
+  const sb = await phone(uid, { operation: 'settle', battleId: b.battleId, didWin: true, fielded: ['ace'], health: [{ holobotId: 'ace', currentHealth: hp2 - 7 }] }, t2 + L.RIVAL_MIN_WIN_MS);
+  assert.equal(sb.alreadyProcessed, false); assert.equal(sb.didWin, true);
+  assert.equal(sb.holosGranted, 0, 'known-bad on base: the over-cap win still pays 100'); assert.equal(sb.payoutWithheld, 'daily_cap');
+  assert.equal(sb.buddyUnitsGranted, 0); assert.deepEqual(sb.progression.map(r => r.expGained), [0]);
+  const u2 = await user(uid);
+  assert.equal(u2.holosTokens, 100, 'no Holos'); assert.equal(u2.rivalWins, 1, 'the win is not counted'); assert.deepEqual(u2.holobots, u1.holobots, 'no EXP');
+  assert.equal(u2.emergencyPatches ?? 0, u1.emergencyPatches ?? 0, 'no Repair item');
+  assert.equal(u2.holobotVitals.ace.currentHealth, hp2 - 7, 'the HP rows are written');
+  const stored = (await db.doc(`rivalBattles/${uid}/battles/${b.battleId}`).get()).data();
+  assert.equal(stored.settlement.payoutWithheld, 'daily_cap'); assert.equal(stored.settlement.holosGranted, 0);
+  const ledger = (await db.doc(`rivalBattles/${uid}`).get()).data();
+  assert.deepEqual(ledger.openBattles, {}, 'the slot is free');
+  assert.deepEqual(await capCounts(uid), { day: capDay(T0), rivalWins: 60, rivalLosses: 0 }, 'a capped settle spends no slot');
+  // the replay says the same
+  const rep = await phone(uid, { operation: 'settle', battleId: b.battleId, didWin: true }, t2 + L.RIVAL_MIN_WIN_MS + 1);
+  assert.equal(rep.alreadyProcessed, true); assert.equal(rep.payoutWithheld, 'daily_cap'); assert.equal(rep.holosGranted, 0);
+  // cooldown started: the same ladder pilot is refused; a town citizen (another rival) is issued, so no too_many_open lock-out
+  const t3 = t2 + L.RIVAL_MIN_WIN_MS + 2;
+  await assert.rejects(() => phone(uid, { operation: 'issue' }, t3), /rival_cooldown/);
+  const c = await phone(uid, { operation: 'issue', storySchema: 'arena-gathering-1', rivalId: gatheringRoster(uid)[0].citizenId }, t3);
+  assert.equal(c.duel.mode, 'legacy'); assert.equal(c.encounter.opponentPilot.pilotId, gatheringRoster(uid)[0].citizenId);
+});
+
+test('P33 cap: losses use their own counter; a loss inside the 20 s window pays 0 and spends no slot; yesterday\'s counter is ignored', async () => {
+  const uid = await capSetup();
+  await seedCap(uid, { rivalWins: 60, rivalLosses: 29 });
+  const a = await phone(uid, { operation: 'issue' }, T0);
+  const fast = await phone(uid, { operation: 'settle', battleId: a.battleId, didWin: false }, T0 + 10_000);
+  assert.equal(fast.holosGranted, 0); assert.equal('payoutWithheld' in fast, false, 'the anti-farm window, not the cap');
+  assert.deepEqual(await capCounts(uid), { day: capDay(T0), rivalWins: 60, rivalLosses: 29 }, 'a 0-pay loss spends nothing');
+  const t1 = T0 + L.RIVAL_COOLDOWN_MS + 10_000;
+  const b = await phone(uid, { operation: 'issue' }, t1);
+  const lb = await phone(uid, { operation: 'settle', battleId: b.battleId, didWin: false }, t1 + L.RIVAL_MIN_WIN_MS);
+  assert.equal(lb.holosGranted, 25, 'loss 30 is paid although wins are at the cap'); assert.equal('payoutWithheld' in lb, false);
+  assert.deepEqual(await capCounts(uid), { day: capDay(T0), rivalWins: 60, rivalLosses: 30 });
+  const t2 = t1 + L.RIVAL_MIN_WIN_MS + L.RIVAL_COOLDOWN_MS;
+  const c = await phone(uid, { operation: 'issue' }, t2);
+  const lc = await phone(uid, { operation: 'settle', battleId: c.battleId, didWin: false }, t2 + L.RIVAL_MIN_WIN_MS);
+  assert.equal(lc.holosGranted, 0); assert.equal(lc.payoutWithheld, 'daily_cap');
+  // yesterday's full counter: a new UTC day pays again and starts today's count at 1
+  const y = await capSetup();
+  await seedCap(y, { rivalWins: 60, rivalLosses: 30 }, capDay(T0 - 86400000));
+  const d = await phone(y, { operation: 'issue' }, T0);
+  const sd = await phone(y, { operation: 'settle', battleId: d.battleId, didWin: true }, T0 + L.RIVAL_MIN_WIN_MS);
+  assert.equal(sd.holosGranted, 100); assert.deepEqual(await capCounts(y), { day: capDay(T0), rivalWins: 1, rivalLosses: 0 });
+});
+
+test('P33 cap: replay-checked (input-log) and resolver wins at the cap are paid and never counted', async () => {
+  const ON = { fightReplay: true, issueLegacy: false, allowLegacySettlement: false };
+  const mk = async () => { const uid = await setup({ buddyUnits: light(0), holosTokens: 0, holobots: [{ name: 'ACE', level: 99, experience: 0, nextLevelExp: 400, attributePoints: 0 }],
+    travelSquad: { schemaVersion: 'travel-squad-1', revision: 1, holobotIds: ['ace'] } }); await seedCap(uid, { rivalWins: 60, rivalLosses: 30 }); return uid; };
+  const a = await mk();
+  const ia = await transactRivalBattle(db, a, { schemaVersion: 'rival-battle-3', operation: 'issue', duelInputs: 'duel-inputs-2' }, T0, () => 0.4, { ...ON, fightSeed: () => '44'.repeat(32) });
+  assert.equal(ia.duel.mode, 'input-log');
+  const log = recordFightLog(ia.duel, smartPlayer(ia.duel, 'ace', 'Legendary')).wire;
+  assert.equal(verifyFightReplay(ia.duel, log, { battleId: ia.battleId }).receipt.winner, 'player', 'premise: a verified win');
+  const ra = await transactRivalBattle(db, a, { schemaVersion: 'rival-battle-3', operation: 'settle', battleId: ia.battleId, inputLog: log, didWin: false }, T0 + 20000, () => 0.4, ON);
+  assert.equal(ra.didWin, true); assert.ok(ra.holosGranted >= 100, 'a replay-checked win is paid at the cap'); assert.equal('payoutWithheld' in ra, false);
+  assert.deepEqual(await capCounts(a), { day: capDay(T0), rivalWins: 60, rivalLosses: 30 }, 'and not counted');
+  const b = await mk();
+  const ib = await transactRivalBattle(db, b, { schemaVersion: 'rival-battle-3', operation: 'issue', duelSchema: 'duel-receipt-1' }, T0, () => 0.4, ON);
+  assert.equal(ib.duel.mode, 'resolver');
+  const rb = await transactRivalBattle(db, b, { schemaVersion: 'rival-battle-3', operation: 'settle', battleId: ib.battleId, playerIntents: ['strike'], didWin: false }, T0 + 20000, () => 0.4, ON);
+  assert.equal(rb.didWin, true); assert.equal(rb.holosGranted, 100); assert.equal('payoutWithheld' in rb, false);
+  assert.deepEqual(await capCounts(b), { day: capDay(T0), rivalWins: 60, rivalLosses: 30 });
+});
+
+test('P33 cap: HOLOCITY_LEGACY_PAY_CAP=0 turns the cap off (an over-cap win pays, nothing is counted)', () => withFlagsAsync({ HOLOCITY_LEGACY_PAY_CAP: '0' }, async () => {
+  const uid = await capSetup();
+  await seedCap(uid, { rivalWins: 60 });
+  const a = await phone(uid, { operation: 'issue' }, T0);
+  const s = await phone(uid, { operation: 'settle', battleId: a.battleId, didWin: true }, T0 + L.RIVAL_MIN_WIN_MS);
+  assert.equal(s.holosGranted, 100); assert.equal('payoutWithheld' in s, false);
+  assert.deepEqual(await capCounts(uid), { day: capDay(T0), rivalWins: 60, rivalLosses: 0 });
+}));
+
+test('P33 cap: two parallel legacy wins at 59 paid wins: exactly one is paid, the counter ends at 60', async () => {
+  const uid = await capSetup();
+  await seedCap(uid, { rivalWins: 59 });
+  // without healthSchema the legacy issue keeps up to RIVAL_MAX_OPEN_BATTLES open, so two settles can race
+  const issue = now => transactRivalBattle(db, uid, { schemaVersion: 'rival-battle-3', operation: 'issue' }, now, undefined, CAP_LEGACY);
+  const a = await issue(T0), b = await issue(T0 + 1);
+  const settle = (id, at) => transactRivalBattle(db, uid, { schemaVersion: 'rival-battle-3', operation: 'settle', battleId: id, didWin: true, fielded: ['ace'] }, at, undefined, CAP_LEGACY);
+  const both = await Promise.all([settle(a.battleId, T0 + L.RIVAL_MIN_WIN_MS + 1), settle(b.battleId, T0 + L.RIVAL_MIN_WIN_MS + 1)]);
+  assert.deepEqual(both.map(s => s.holosGranted).sort((x, y) => x - y), [0, 100], 'one paid, one capped');
+  assert.equal(both.filter(s => s.payoutWithheld === 'daily_cap').length, 1);
+  assert.equal((await user(uid)).holosTokens, 100);
+  assert.deepEqual(await capCounts(uid), { day: capDay(T0), rivalWins: 60, rivalLosses: 0 });
+});

@@ -199,3 +199,70 @@ test('HoloZones open for every pilot (STORY_HOLOZONES on, Pak 2026-11-28): a loc
   await assert.rejects(() => holoZoneHost.run({ auth: { uid: bad }, data: { schemaVersion: 'holozone-run-2', operation: 'issue', zoneId: 'tide_hollow' } }),
     e => e.code === 'unavailable' && e.details.rejectionCode === 'unavailable');
 }));
+
+// ---- P33 option A: daily paid caps on the plain HoloZone run settle. At the cap the settle still SUCCEEDS
+// (closes the run, starts the zone cooldown) and pays 0 with payoutWithheld 'daily_cap' and expWithheld FALSE. ----
+const RK = require('../lib/lib/repairItems.js');
+const capDayZ = now => new Date(now).toISOString().slice(0, 10);
+const zoneCapRef = uid => db.doc(`holoZoneRuns/${uid}/ledger/legacyPayouts`);
+const seedZoneCap = (uid, over) => zoneCapRef(uid).set({ schemaVersion: 'legacy-payouts-1', day: capDayZ(T0), rivalWins: 0, rivalLosses: 0, zoneRuns: 0, zoneKits: 0, ...over });
+const zoneCounts = async uid => { const d = (await zoneCapRef(uid).get()).data(); return d && { day: d.day, zoneRuns: d.zoneRuns, zoneKits: d.zoneKits }; };
+
+test('P33 known-bad first: with today\'s 30 paid runs spent, a plain zone clear pays 0 Holos (base pays 100) and still closes', async () => {
+  const uid = await setup({ holosTokens: 0 });
+  await seedZoneCap(uid, { zoneRuns: 30 });
+  const a = await call(uid, { operation: 'issue', zoneId: 'neonforest' }, ISSUED);
+  const s = await call(uid, { operation: 'settle', runId: a.runId, kills: 3, bossDefeated: false, fielded: ['ace'] });
+  assert.equal((await user(uid)).holosTokens, 0, 'over the daily limit the run must pay 0 Holos');
+  assert.equal(s.settlement.payoutWithheld, 'daily_cap'); assert.equal(s.settlement.expWithheld, false);
+  assert.equal((await call(uid, { operation: 'status' }, T0 + 1)).run, null, 'closed');
+});
+
+test('P33 cap: plain run 30 pays and fills the counter; run 31 closes, pays 0, expWithheld false, cooldown started', async () => {
+  const uid = await setup({ holosTokens: 0 });
+  await seedZoneCap(uid, { zoneRuns: 29 });
+  const a = await call(uid, { operation: 'issue', zoneId: 'neonforest' }, ISSUED);
+  const sa = await call(uid, { operation: 'settle', runId: a.runId, kills: 3, bossDefeated: false, fielded: ['ace'] });
+  assert.equal((await user(uid)).holosTokens, 100, 'below the cap: paid'); assert.equal('payoutWithheld' in sa.settlement, false);
+  assert.deepEqual(await zoneCounts(uid), { day: capDayZ(T0), zoneRuns: 30, zoneKits: 0 });
+  const u1 = await user(uid);
+  const b = await call(uid, { operation: 'issue', zoneId: 'tide_hollow' }, ISSUED + 1);
+  const sb = await call(uid, { operation: 'settle', runId: b.runId, kills: 25, bossDefeated: false, fielded: ['ace', 'kuma'] }, T0 + 1);
+  assert.equal(sb.alreadyProcessed, false); assert.equal(sb.settlement.didWin, true);
+  assert.equal(sb.settlement.payoutWithheld, 'daily_cap', 'known-bad on base: the over-cap run still pays');
+  assert.equal(sb.settlement.expWithheld, false, 'never RUN TOO SHORT'); assert.equal(sb.settlement.expPerHolobot, 0);
+  const u2 = await user(uid);
+  assert.equal(u2.holosTokens, 100, 'no Holos'); assert.deepEqual(u2.holobots, u1.holobots, 'no EXP'); assert.deepEqual(u2.itemStocks, u1.itemStocks, 'no fragment');
+  assert.deepEqual(await zoneCounts(uid), { day: capDayZ(T0), zoneRuns: 30, zoneKits: 0 }, 'a capped run spends no slot');
+  const stored = (await runsDoc(uid)).runs.find(r => r.runId === b.runId);
+  assert.equal(stored.settlement.payoutWithheld, 'daily_cap'); assert.equal(stored.holosGranted, 0);
+  const rep = await call(uid, { operation: 'settle', runId: b.runId, kills: 25, bossDefeated: false, fielded: ['ace'] }, T0 + 2);
+  assert.equal(rep.alreadyProcessed, true); assert.equal(rep.settlement.payoutWithheld, 'daily_cap');
+  assert.equal((await call(uid, { operation: 'status' }, T0 + 3)).run, null, 'the run is closed');
+  await assert.rejects(() => call(uid, { operation: 'issue', zoneId: 'tide_hollow' }, T0 + 4), /zone_cooldown/);
+});
+
+test('P33 cap: a boss run at the kit cap pays Holos and EXP but no Repair Kit; a court plan-and-send run at the run cap is paid', async () => {
+  const uid = await setup({ holosTokens: 0 });
+  await seedZoneCap(uid, { zoneRuns: 5, zoneKits: 10 });
+  const kits = RK.healingStock(await user(uid), 'item.repair_kit');
+  const a = await call(uid, { operation: 'issue', zoneId: 'neonforest' }, ISSUED);
+  const sa = await call(uid, { operation: 'settle', runId: a.runId, kills: 25, bossDefeated: true, fielded: ['ace'] });
+  const u = await user(uid);
+  assert.equal(u.holosTokens, 100); assert.ok(sa.progression[0].expGained > 0); assert.equal('payoutWithheld' in sa.settlement, false);
+  assert.equal(RK.healingStock(u, 'item.repair_kit'), kits, 'no kit over the kit cap');
+  assert.deepEqual(await zoneCounts(uid), { day: capDayZ(T0), zoneRuns: 6, zoneKits: 10 });
+  // control inside the same file: below the kit cap the boss run pays the kit and counts it
+  const k = await setup({ holosTokens: 0 }); await seedZoneCap(k, { zoneKits: 9 });
+  const ka = await call(k, { operation: 'issue', zoneId: 'neonforest' }, ISSUED);
+  await call(k, { operation: 'settle', runId: ka.runId, kills: 25, bossDefeated: true, fielded: ['ace'] });
+  assert.equal(RK.healingStock(await user(k), 'item.repair_kit'), kits + 1); assert.deepEqual(await zoneCounts(k), { day: capDayZ(T0), zoneRuns: 1, zoneKits: 10 });
+  // a resolver (plan-and-send) Guild Court run is server-ruled: never capped, never counted
+  const c = await setup({ holosTokens: 0, holobots: [{ name: 'ACE', level: 1, experience: 0, nextLevelExp: 400, attributePoints: 0 }, { name: 'KUMA', level: 1, experience: 0, nextLevelExp: 400, attributePoints: 0 }] });
+  await seedZoneCap(c, { zoneRuns: 30, zoneKits: 10 });
+  const ci = await transactHoloZoneRun(db, c, { schemaVersion: 'holozone-run-2', operation: 'issue', zoneId: 'guild_court', duelSchema: 'duel-receipt-1', holobotId: 'ace' }, T0);
+  assert.equal(ci.duel.mode, 'resolver');
+  const cs = await transactHoloZoneRun(db, c, { schemaVersion: 'holozone-run-2', operation: 'settle', runId: ci.runId, playerIntents: ['strike', 'strike', 'heavy', 'defend'] }, T0 + Z.HOLOZONE_MIN_XP_MS);
+  assert.ok(cs.holosGranted > 0, 'a court resolver run is paid at the cap'); assert.equal('payoutWithheld' in cs.settlement, false);
+  assert.deepEqual(await zoneCounts(c), { day: capDayZ(T0), zoneRuns: 30, zoneKits: 10 });
+});

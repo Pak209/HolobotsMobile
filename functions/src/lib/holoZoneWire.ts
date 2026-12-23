@@ -6,6 +6,9 @@
  *   status → `population` (the open run's, or null when there is no open run / no row)
  *   settle → the v1 reply under the v2 version plus the DECISIONS #58 grants (holosGranted, blueprintFragmentsGranted)
  * Rulings are identical in both versions; `population` is presentation data (what Unity places), never a ruling.
+ * One OPTIONAL key reaches both versions: `settlement.payoutWithheld` ("daily_cap"), present only on a plain run settled at
+ * the daily pay limit (lib/legacyPayoutCap.ts), absent on every other settle. The v1 shape is otherwise unchanged; v1
+ * clients read the settlement's named fields and ignore unknown keys.
  *
  * Pure module: no firebase imports, safe to import from tests (functions/scripts/test-holozone-population.mjs).
  */
@@ -37,7 +40,7 @@ export function holoZoneIssueReplyForVersion(reply: HoloZoneIssueReply, version:
 /** The settle fields holozone-run-2 adds (DECISIONS #58 grants); a v1 settle reply never carries them. */
 export const HOLOZONE_V2_SETTLE_FIELDS = ["holosGranted", "blueprintFragmentsGranted", "winBonus", "firstWinOfDay"] as const;
 /** settle: v1 is the deployed shape (the #58 grant fields and the early-progression-1 fields stripped; the grants still happen); v2
- * carries them. */
+ * carries them. The nested, optional `settlement.payoutWithheld` is not stripped (see the header). */
 export function holoZoneSettleReplyForVersion(reply: HoloZoneSettleReply, version: HoloZoneWireVersion): Omit<HoloZoneSettleReply, (typeof HOLOZONE_V2_SETTLE_FIELDS)[number]> | HoloZoneSettleReplyV2 {
   if (version !== HOLOZONE_SCHEMA_V2) {
     const { holosGranted: _h, blueprintFragmentsGranted: _f, winBonus: _w, firstWinOfDay: _d, ...v1 } = reply;
