@@ -366,3 +366,37 @@ test('P33: a capped rival win and a capped zone win complete no posting; the sam
   zdb.put(`holoZoneRuns/${UID}`, { schemaVersion: 'holozone-runs-1', runs: [run('44444444-4444-4444-8444-444444444444', T0 + 900, { payoutWithheld: 'daily_cap' }), run('55555555-5555-4555-8555-555555555555', T0 + 950)] });
   assert.equal((await call(zdb, { operation: 'claim', postingId: zid, requestId: 'z1' }, T0 + 1000)).alreadyProcessed, false);
 });
+
+test('C7.25 / P34 known-bad first: a claim whose EXP crosses a rank tier pays the rank Repair Kit once, never on a replay or a later claim', async () => {
+  const H = require('../lib/lib/repairItems.js');
+  const kits = (db) => H.healingStock(db.read(`users/${UID}`), 'item.repair_kit');
+  const citizen = 'CV1_HB_CITIZEN3_StallLinen_13';
+  const setup = async (experience, reward) => {
+    const db = fakeDb();
+    const id = await boardWithPosting(db, 'rival', citizen, reward ? { reward } : {});
+    const user = db.read(`users/${UID}`);
+    db.put(`users/${UID}`, { ...user, holobots: [{ ...user.holobots[0], experience }] });
+    db.put(`rivalBattles/${UID}/battles/w`, { battleId: 'w', lineup: { opponentPilot: { pilotId: citizen } }, settlement: { didWin: true, settledAtMs: T0 + 10 } });
+    return { db, id };
+  };
+  // Level 1 -> 2 is the first rank tier. The blueprint fragments of the same claim land in the same itemStocks and must both stay.
+  const { db, id } = await setup(199, { holos: 100, items: [{ itemId: 'blueprint_fragment', quantity: 2 }] });
+  const before = kits(db);
+  const r = await call(db, { operation: 'claim', postingId: id, requestId: 'k1' }, T0 + 100);
+  const user = db.read(`users/${UID}`);
+  assert.equal(user.holobots[0].level, 2, 'the claim levels ACE up');
+  assert.equal(kits(db), before + 1, 'the level-up pays its Repair Kit');
+  assert.deepEqual(user.rankKitTiers, { ace: 2 });
+  assert.equal(r.balances.blueprintFragments, 2); assert.equal(M.missionBoardBalances(user).blueprintFragments, 2, 'the fragments of the same claim are kept');
+  const replay = await call(db, { operation: 'claim', postingId: id, requestId: 'k1' }, T0 + 200);
+  assert.equal(replay.alreadyProcessed, true); assert.equal(kits(db), before + 1, 'a replay pays nothing');
+  // The tier is recorded: the same tier crossed again (a lowered level) pays nothing.
+  const again = await setup(199); again.db.put(`users/${UID}`, { ...again.db.read(`users/${UID}`), rankKitTiers: { ace: 2 } });
+  await call(again.db, { operation: 'claim', postingId: again.id, requestId: 'k2' }, T0 + 100);
+  assert.equal(again.db.read(`users/${UID}`).holobots[0].level, 2); assert.equal(kits(again.db), 0);
+  // Control: a claim without a level-up pays none.
+  const none = await setup(0);
+  await call(none.db, { operation: 'claim', postingId: none.id, requestId: 'k3' }, T0 + 100);
+  assert.equal(none.db.read(`users/${UID}`).holobots[0].level, 1); assert.equal(kits(none.db), 0);
+  assert.equal(none.db.read(`users/${UID}`).rankKitTiers, undefined);
+});

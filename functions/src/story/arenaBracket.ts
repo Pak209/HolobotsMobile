@@ -53,6 +53,11 @@ export function advanceArenaBracket(previous:ArenaBracket):ArenaBracket {
   next.done=next.remaining.length===1;
   return next;
 }
+/** Whether the player won a bout of his own. Only fought bouts are in `matches`: a bye has no row, and neither has a cup left before its first bout. */
+export function playerWonABout(bracket:ArenaBracket):boolean {
+  const player=bracket.entrants.find(e=>e.isPlayer);
+  return !!player && bracket.matches.some(m=>m.winnerId===player.entrantId);
+}
 /** Recompute saved receipts from immutable seeds/stats before trusting persistent progress. */
 export function readArenaBracket(raw:unknown):ArenaBracket {
   try {
