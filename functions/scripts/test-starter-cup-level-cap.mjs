@@ -1,9 +1,10 @@
-// C3.25 (Pak 2026-12-14, P21): Starter Cup opponents are capped near the entrant: opponent level <= entrant level + 2.
+// C3.25 / P21, then C7.25 / P34 (2026-12-24): Starter Cup opponents have the entrant's own level (it was the entrant's level + 2), never
+// above the tier's level.
 // Through the real arenaMatchHost issue (arena/arenaMatchStore.ts) and tournamentBracketHost start / advance
 // (story/tournamentBracketStore.ts) on the in-memory Firestore double (npm test), or on the Firestore emulator when
 // FIRESTORE_EMULATOR_HOST and a demo- project are set.
 // Before: every cup admission pinned the tier's fixed opponent level (rookie 12, the tier both clients send), so a LV 2 entrant
-// met eight LV 12 citizens. Now: the Starter Cup pins min(tier level, entrant level + 2) and admits on the rookie tier only (a
+// met eight LV 12 citizens. Now: the Starter Cup pins min(tier level, entrant level) and admits on the rookie tier only (a
 // higher tier would pay its rewards at the capped difficulty). The other cups are unchanged.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -41,10 +42,10 @@ async function enter(level, tournamentId = 'starter', tournamentsWon = 0, extra 
 /** A citizen's fighter exactly as the host builds it at a level (stats, not only the badge). */
 const citizenAt = (holobotId, level) => duelFighterFromCombatant({ ...playerCombatant(holobotId, { name: holobotId.toUpperCase(), level }), tier: 0 });
 
-test('C3.25 known-bad first: a LV 2 Starter Cup entrant meets opponents at most LV 4 (was LV 12), stats included', async () => {
+test('C7.25 known-bad first: a Starter Cup entrant meets opponents of his own level (was his level + 2), stats included', async () => {
   for (const level of [2, 3, 5]) {
     const { a, start, citizens } = await enter(level);
-    const cap = level + 2;
+    const cap = level;
     assert.equal(a.match.entrant.level, level);
     assert.ok(a.match.opponent.level <= cap, `entrant LV ${level}: the admission pinned opponent LV ${a.match.opponent.level} > LV ${cap}`);
     assert.equal(a.match.opponent.level, cap, `entrant LV ${level}`);
@@ -59,7 +60,7 @@ test('C3.25 known-bad first: a LV 2 Starter Cup entrant meets opponents at most 
 });
 
 test('C3.25: a Starter Cup issue on any tier but rookie is refused (invalid_request) and spends nothing; rookie keeps the cap', async () => {
-  // The match pays its tier's rewards, and the cap held on every tier, so a LV 2 entrant sent on legend would meet LV 4 citizens
+  // The match pays its tier's rewards, and the cap held on every tier, so a LV 2 entrant sent on legend would meet LV 2 citizens
   // for legend pay (450 Holos, 20 blueprints). Both clients send rookie, so the Starter Cup now admits on rookie only.
   const uid = await pilot(2);
   const state = async () => [(await db.doc(`users/${uid}`).get()).data(), (await db.doc(`arenaMatches/${uid}`).get()).data() ?? null];
@@ -72,7 +73,7 @@ test('C3.25: a Starter Cup issue on any tier but rookie is refused (invalid_requ
   assert.deepEqual(await state(), before, 'a refused Starter Cup issue spends nothing and opens no lease');
   // Control: the same account on rookie is admitted with the cap and spends its one pass.
   const a = await issue(uid, { tournamentId: 'starter' });
-  assert.equal(a.match.opponent.level, 4);
+  assert.equal(a.match.opponent.level, 2);
   assert.equal((await db.doc(`users/${uid}`).get()).data().arenaPassses, 4);
 });
 
@@ -82,12 +83,12 @@ test('C3.25: a capped bracket plays to its end and settles against the capped op
   while (!r.bracket.done && r.bracket.playerAlive) r = await bracket(uid, 'advance', a.matchId, { expectedRound: r.bracket.round });
   const settled = (await db.doc(`arenaMatches/${uid}/matches/${a.matchId}`).get()).data();
   assert.equal(settled.state, 'settled');
-  assert.equal(settled.opponent.level, 4);
-  assert.ok(r.bracket.entrants.every((e) => e.isPlayer || e.fighter.level === 4));
+  assert.equal(settled.opponent.level, 2);
+  assert.ok(r.bracket.entrants.every((e) => e.isPlayer || e.fighter.level === 2));
 });
 
-test('C3.25 control: the cap only lowers; LV 10 and LV 21 Starter entrants still meet the tier\'s LV 12', async () => {
-  for (const level of [10, 21]) {
+test('C3.25 control: the cap only lowers; LV 12 and LV 21 Starter entrants still meet the tier\'s LV 12', async () => {
+  for (const level of [12, 21]) {
     const { a, citizens } = await enter(level);
     assert.equal(a.match.opponent.level, 12, `entrant LV ${level}`);
     for (const c of citizens) assert.equal(c.fighter.level, 12, `entrant LV ${level}: ${c.holobotId}`);
@@ -101,7 +102,7 @@ test('C3.25 control: the Champion, Elite and Legends Cups and Arena practice kee
   const elite = await enter(21, 'rare', 2);
   assert.equal(elite.a.match.opponent.level, 12);
   for (const c of elite.citizens) assert.equal(c.fighter.level, 12);
-  // With a higher tier the entrant + 2 cap would bite (LV 13 / LV 23); only the Starter Cup has it, so the tier level stands.
+  // With a higher tier the entrant's-level cap would bite (LV 11 / LV 21); only the Starter Cup has it, so the tier level stands.
   const championHigh = await enter(11, 'champion', 1, { tierId: 'challenger', opponentName: 'KUMA' });
   assert.equal(championHigh.a.match.opponent.level, 24);
   for (const c of championHigh.citizens) assert.equal(c.fighter.level, 24);

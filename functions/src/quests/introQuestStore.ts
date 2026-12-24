@@ -1,5 +1,7 @@
 import { Firestore, Transaction } from 'firebase-admin/firestore';
 import { ArenaError, readArenaMatchRecord } from '../arena/arenaMatchStore';
+import { playerWonABout, readArenaBracket } from '../story/arenaBracket';
+import { StoryError } from '../story/storyFlags';
 import { claimIntroStep, INTRO_QUEST_STEPS, IntroQuestError, introStatusReply, readIntroQuestState, readRivalWinsForQuest, validateIntroCommand } from '../lib/introQuests';
 
 /**
@@ -30,24 +32,42 @@ async function hasCaptured(db: Firestore, tx: Transaction, uid: string, holobotI
 /** Recent matches checked for a win since the step became current: more closes than this before a claim is not expected. */
 export const INTRO_ARENA_MATCH_LIMIT = 100;
 
+/** C7.25 / P34: whether the pilot won at least one bout in this cup, from its server-only bracket (arenaBrackets/{uid}/brackets), recomputed before it is trusted. */
+async function wonACupBout(db: Firestore, tx: Transaction, uid: string, matchId: string): Promise<boolean> {
+  const snap = await tx.get(db.doc(`arenaBrackets/${uid}/brackets/${matchId}`));
+  if (!snap.exists) return false;
+  try {
+    const bracket = readArenaBracket(snap.data()!.bracket);
+    return bracket.matchId === matchId && playerWonABout(bracket);
+  } catch (e) {
+    if (e instanceof StoryError) return false;
+    throw e;
+  }
+}
+
 /**
  * Whether the pilot has an Arena win closed after `sinceMs`, from the server-only arenaMatches/{uid}/matches
  * records (rules deny every depth; both the CPU and bracket settle paths write them). Single-field range + order, so
  * no composite index. A record that fails the Arena host's validator never counts, and does not block a later win.
  * ANY Arena win counts for now (Pak, 2026-11-08), including a legacy CPU settle whose outcome the client reports.
+ * C7.25 / P34 (2026-12-24): one bout won in a cup also counts, however that cup ended. A cup is dated by its close like every other
+ * match, so an open cup counts once it is over. Bracket docs are read only when no plain win was found.
  * Tighten this to server-resolved wins (match.duel resolver or the host bracket) once plan-and-send is live.
  */
 async function hasArenaWinSince(db: Firestore, tx: Transaction, uid: string, sinceMs: number): Promise<boolean> {
   const snap = await tx.get(db.collection(`arenaMatches/${uid}/matches`).where('closedAtMs', '>', sinceMs).orderBy('closedAtMs', 'desc').limit(INTRO_ARENA_MATCH_LIMIT));
-  return snap.docs.some(doc => {
+  const cups: string[] = [];
+  for (const doc of snap.docs) {
     try {
       const m = readArenaMatchRecord(doc.data(), doc.id);
-      return m.state === 'settled' && m.settlementReceipt.outcome === 'win';
+      if (m.state === 'settled' && m.settlementReceipt.outcome === 'win') return true;
+      if (m.tournament && m.bracket) cups.push(m.matchId);
     } catch (e) {
-      if (e instanceof ArenaError) return false;
-      throw e;
+      if (!(e instanceof ArenaError)) throw e;
     }
-  });
+  }
+  for (const matchId of cups) if (await wonACupBout(db, tx, uid, matchId)) return true;
+  return false;
 }
 
 export async function transactIntroQuest(db: Firestore, uid: string, raw: unknown, nowMs: number = Date.now()) {

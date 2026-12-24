@@ -11,6 +11,8 @@ import {
   BEAST_TARGETS, BoardCandidates, BoardFacts, boardView, claimPosting, factsNeeded, KURAI_GARDEN_ENCOUNTER, KURAI_GARDEN_SPOT, freshBoard, MISSION_BOARD_SCHEMA,
   MissionBoardDoc, MissionBoardError, missionBoardBalances, readBoard, refillBoard, retargetCourtPostings, validateMissionBoardCommand,
 } from '../lib/missionBoard';
+import { withRankHealingReward } from '../lib/rankHealingReward';
+import { RepairError } from '../lib/repairItems';
 import { transactIntroQuest } from '../quests/introQuestStore';
 import { gatheringRoster } from '../story/arenaGathering';
 import { holoZonesArcBuiltFor, readStoryFlags, StoryError } from '../story/storyFlags';
@@ -34,7 +36,7 @@ function guard<T>(f: () => T): T {
     return f();
   } catch (e) {
     // Malformed stored data in a source record fails closed, as in the hosts that own it.
-    if (e instanceof IntroQuestError || e instanceof HoloZoneError || e instanceof HostError || e instanceof StoryError) throw new MissionBoardError('unavailable');
+    if (e instanceof IntroQuestError || e instanceof HoloZoneError || e instanceof HostError || e instanceof StoryError || e instanceof RepairError) throw new MissionBoardError('unavailable');
     throw e;
   }
 }
@@ -147,7 +149,8 @@ export async function transactMissionBoard(db: Firestore, uid: string, raw: unkn
     const target = board.slots.find(s => s.posting.postingId === command.postingId)?.posting;
     const squadIds = target && !target.claim && (target.kind === 'beast' || target.kind === 'rival') ? guard(() => readTravelSquad(profile)).holobotIds : [];
     const r = claimPosting(board, profile, command, facts, squadIds, nowMs, tier);
-    if (Object.keys(r.userUpdates).length) tx.update(userRef, r.userUpdates);
+    // C7.25 / P34: a claim's EXP can cross a Holobot rank tier, so it pays the rank Repair Kit like every other EXP path (once per tier).
+    if (Object.keys(r.userUpdates).length) tx.update(userRef, guard(() => withRankHealingReward(profile, r.userUpdates)));
     if (r.board) tx.set(boardRef, r.board);
     else if (board !== stored) tx.set(boardRef, board);
     return r.reply;

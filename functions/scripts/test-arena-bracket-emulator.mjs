@@ -173,7 +173,7 @@ test('resume recovers progression after final receipt persisted, without duplica
 });
 test('player elimination closes lease with host damage, loss once, and refuses player_eliminated',async()=>{
  const {uid,id,started}=await begin(2,{holobotVitals:{ace:{currentHealth:1,maxHealth:1000}}},false);let r;
- // C3.25 (P21): a LV 2 Starter Cup entrant now meets LV 4 citizens and wins out on some seeds, so the elimination needs a
+ // C3.25 (P21): a LV 2 Starter Cup entrant meets citizens near his level and wins out on some seeds, so the elimination needs a
  // pinned seed. Pin a bounded, purely simulated host seed in this throwaway admin fixture, as the cancel test below does.
  let initial;for(let seed=0;seed<100&&!initial;seed++){let preview={...started.bracket,seed};while(preview.playerAlive&&!preview.done)preview=advanceArenaBracket(preview);if(!preview.playerAlive)initial={...started.bracket,seed};}
  assert.ok(initial,'bounded deterministic fixture includes an elimination');

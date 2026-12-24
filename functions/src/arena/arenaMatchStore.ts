@@ -542,7 +542,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         if (hp <= 0) return fail('holobot_ko');
         const vitals = commitVitals(profile.holobotVitals,{ ...(profile.holobotVitals ?? {}), [c.holobotId]: {currentHealth:hp,maxHealth:player.maxHealth} },nowMs);
         const tier = getArenaTier(c.tierId)!;
-        // C3.25 (P21): a Starter Cup admission pins its opponents at min(tier level, entrant level + 2); the bracket fields its
+        // C3.25 (P21): a Starter Cup admission pins its opponents at min(tier level, entrant level); the bracket fields its
         // citizens at this level (tournamentBracketStore). Every other issue keeps the tier's fixed level.
         const opponentLevel = tournament ? cupOpponentLevel(tournament.tournamentId,tier.opponentLevel,player.level) : tier.opponentLevel;
         const opponentStats = playerCombatant(c.opponentName.toLowerCase(), {name:c.opponentName,level:opponentLevel});
