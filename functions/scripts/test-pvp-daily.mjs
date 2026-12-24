@@ -250,3 +250,19 @@ test('store: a stale list refuses issue (list_expired) instead of spending a new
   await assert.rejects(transactPvpDaily(db, 'nobody', { operation: 'list' }, T0), /unavailable/);
   await assert.rejects(transactPvpDaily(db, 'nobody', { operation: 'issue', opponentId: 'po_20261104_0' }, T0), /unavailable|list_expired/);
 });
+
+test('P33: a daily challenger (async PvP) settled on the legacy path is never capped or counted', async () => {
+  const db = world();
+  const day = new Date(T0).toISOString().slice(0, 10);
+  const full = { schemaVersion: 'legacy-payouts-1', day, rivalWins: 60, rivalLosses: 30, zoneRuns: 0, zoneKits: 0 };
+  db.rows.set('rivalBattles/me/ledger/legacyPayouts', { ...full });
+  const list = await transactPvpDaily(db, 'me', { operation: 'list' }, T0);
+  const issued = await transactPvpDaily(db, 'me', { operation: 'issue', opponentId: list.opponents[0].opponentId }, T0);
+  const before = db.rows.get('users/me').holosTokens ?? 0;
+  const s = await transactRivalBattle(db, 'me', { schemaVersion: 'rival-battle-3', operation: 'settle', battleId: issued.battleId, didWin: true, fielded: ['ace'] },
+    T0 + L.RIVAL_MIN_WIN_MS, undefined, { issueLegacy: true, allowLegacySettlement: true });
+  assert.equal(s.holosGranted, L.BATTLE_WIN_HOLOS, 'paid at the rival-win cap: async PvP keeps its own one-a-day rule');
+  assert.equal('payoutWithheld' in s, false);
+  assert.equal(db.rows.get('users/me').holosTokens, before + L.BATTLE_WIN_HOLOS);
+  assert.deepEqual(db.rows.get('rivalBattles/me/ledger/legacyPayouts'), full, 'not counted');
+});

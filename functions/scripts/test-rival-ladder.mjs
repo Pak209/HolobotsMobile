@@ -244,3 +244,38 @@ test('Kaz lineup through the rival host: ordinary issues lead with WOLF; mentor 
     assert.equal(r.encounter.opponentSquad[0].holobotId, 'wolf', 'seed ' + k + ': ' + r.encounter.opponentSquad.map(c => c.holobotId));
   }
 });
+
+// ---- P33 option A: a capped legacy settle (payoutWithheld 'daily_cap') closes and pays nothing ----
+test('P33 daily_cap: a capped win pays 0 Holos, no Repair item, no counted win, no Buddy Unit, 0 EXP; payoutWithheld on settlement, reply and replay', () => {
+  const bots = () => [{ name: 'ACE', level: 3, experience: 500, nextLevelExp: 900, attributePoints: 0 }];
+  const p = { buddyUnits: light(0), rivalWins: 9, holosTokens: 10, holobots: bots() };
+  const i = L.issueRivalBattle(p, T0, 'rb_cap', rnd, ['ace']);
+  const s = L.settleRivalBattle(p, i.battle, 'rb_cap', true, T0 + L.RIVAL_MIN_WIN_MS, ['ace'], [], undefined, 'daily_cap');
+  assert.equal(s.reply.holosGranted, 0); assert.equal(s.userUpdates.holosTokens, undefined);
+  assert.equal(s.userUpdates.emergencyPatches, undefined, 'no Repair item');
+  assert.equal(s.userUpdates.rivalWins, undefined, 'the win is not counted'); assert.equal(s.reply.tierBefore, 0); assert.equal(s.reply.tierAfter, 0, 'no tier step at 9 -> 10 wins');
+  assert.equal(s.reply.buddyUnitsGranted, 0); assert.equal(s.userUpdates.buddyUnits, undefined); assert.equal(s.reply.status.dailyRewardAvailable, true);
+  assert.equal(s.userUpdates.holobots, undefined, 'no EXP write');
+  assert.deepEqual(s.reply.progression.map(r => [r.holobotId, r.expGained]), [['ace', 0]]);
+  assert.equal(s.battleUpdates.settlement.didWin, true, 'still a closed win (Zell, card title)');
+  assert.equal(s.battleUpdates.settlement.payoutWithheld, 'daily_cap'); assert.equal(s.reply.payoutWithheld, 'daily_cap');
+  const replay = L.settleRivalBattle(p, { ...i.battle, ...s.battleUpdates }, 'rb_cap', true, T0 + L.RIVAL_MIN_WIN_MS + 1);
+  assert.equal(replay.reply.alreadyProcessed, true); assert.equal(replay.reply.payoutWithheld, 'daily_cap'); assert.equal(replay.reply.holosGranted, 0);
+  // the v3 reply carries it; the v2 and v1 shapes stay as pinned (no payoutWithheld)
+  assert.equal(L.rivalReplyForVersion(s.reply, 'rival-battle-3').payoutWithheld, 'daily_cap');
+  assert.equal('payoutWithheld' in L.rivalReplyForVersion(s.reply, 'rival-battle-2'), false);
+  assert.equal('payoutWithheld' in L.rivalReplyForVersion(s.reply, 'rival-battle-1'), false);
+  assert.equal('payoutWithheld' in L.rivalReplyForVersion(replay.reply, 'rival-battle-1'), false);
+  assert.ok(L.RIVAL_V3_REPLY_FIELDS.includes('payoutWithheld'));
+});
+
+test('P33 daily_cap: a capped loss pays 0 (not 25); an uncapped settle carries no payoutWithheld', () => {
+  const p = { buddyUnits: light(0), rivalWins: 0, holosTokens: 0 };
+  const i = issue(p, T0, 'rb_cap_loss');
+  const s = L.settleRivalBattle(p, i.battle, 'rb_cap_loss', false, T0 + L.RIVAL_MIN_WIN_MS, undefined, [], undefined, 'daily_cap');
+  assert.equal(s.reply.holosGranted, 0); assert.equal(s.battleUpdates.settlement.payoutWithheld, 'daily_cap');
+  const j = issue(p, T0, 'rb_paid');
+  const paid = L.settleRivalBattle(p, j.battle, 'rb_paid', false, T0 + L.RIVAL_MIN_WIN_MS);
+  assert.equal(paid.reply.holosGranted, 25);
+  assert.equal('payoutWithheld' in paid.reply, false); assert.equal('payoutWithheld' in paid.battleUpdates.settlement, false);
+});

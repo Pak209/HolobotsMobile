@@ -165,3 +165,38 @@ test('storage keeps the last 10 runs; a malformed stored doc fails closed', () =
   assert.throws(() => Z.issueHoloZoneRun(runs, 'neonforest', ['ace'], 'not-a-uuid', T0), /unavailable/);
   assert.throws(() => Z.issueHoloZoneRun(runs, 'neonforest', ['ace'], ids.at(-1), T0), /unavailable/, 'a run id is never reused');
 });
+
+// ---- P33 option A: a capped plain run (payoutWithheld 'daily_cap') closes and pays nothing; expWithheld stays false ----
+const RK = require('../lib/lib/repairItems.js');
+const settleCap = (p, runs, runId, kills, bossDefeated, fielded, withheld, kitWithheld, now = T0) => { const s = Z.settleHoloZoneRun(p, runs, { runId, kills, bossDefeated, fielded }, now, undefined, withheld, kitWithheld); Object.assign(p, s.userUpdates); return s; };
+
+test('P33 daily_cap: 0 Holos, 0 fragments, no kit, 0 EXP, expWithheld false, payoutWithheld set (stored and replayed)', () => {
+  for (const boss of [false, true]) {
+    const p = profile({ holosTokens: 5 }); const i = issue([]);
+    const kits = RK.healingStock(p, 'item.repair_kit');
+    const s = settleCap(p, i.doc.runs, i.reply.runId, 25, boss, ['ace', 'kuma'], 'daily_cap', false);
+    assert.equal(s.reply.holosGranted, 0); assert.equal(s.reply.blueprintFragmentsGranted, 0); assert.equal(p.holosTokens, 5);
+    assert.equal(RK.healingStock(p, 'item.repair_kit'), kits, 'no Repair Kit');
+    assert.deepEqual(p.holobots, bots(), 'no EXP');
+    assert.equal(s.reply.settlement.expWithheld, false, 'no client may read it as RUN TOO SHORT');
+    assert.equal(s.reply.settlement.payoutWithheld, 'daily_cap'); assert.equal(s.reply.settlement.tableExp, 0); assert.equal(s.reply.settlement.expPerHolobot, 0);
+    assert.equal(s.reply.settlement.didWin, true, 'the run is still a clear');
+    assert.ok(s.reply.progression.every(r => r.expGained === 0));
+    assert.equal(s.doc.runs[0].settlement.payoutWithheld, 'daily_cap');
+    const replay = settleCap(p, s.doc.runs, i.reply.runId, 25, boss, ['ace'], undefined, false, T0 + 1000);
+    assert.equal(replay.reply.alreadyProcessed, true); assert.equal(replay.reply.settlement.payoutWithheld, 'daily_cap'); assert.equal(replay.reply.holosGranted, 0);
+  }
+});
+
+test('P33 kit cap only: a boss run still pays Holos and EXP; only the Repair Kit is held back', () => {
+  const p = profile({ holosTokens: 0 }); const i = issue([]);
+  const kits = RK.healingStock(p, 'item.repair_kit');
+  const s = settleCap(p, i.doc.runs, i.reply.runId, 25, true, ['ace'], undefined, true);
+  assert.equal(s.reply.holosGranted, 100); assert.ok(s.reply.progression[0].expGained > 0);
+  assert.equal(RK.healingStock(p, 'item.repair_kit'), kits, 'no kit');
+  assert.equal('payoutWithheld' in s.reply.settlement, false);
+  // control: the same run without the kit cap pays the kit
+  const q = profile({ holosTokens: 0 }); const j = issue([]);
+  settleCap(q, j.doc.runs, j.reply.runId, 25, true, ['ace'], undefined, false);
+  assert.equal(RK.healingStock(q, 'item.repair_kit'), kits + 1);
+});

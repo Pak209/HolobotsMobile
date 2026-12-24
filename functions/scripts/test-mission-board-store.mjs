@@ -345,3 +345,24 @@ test('ruling 8: a court posting a court win completed keeps the court and pays; 
   assert.notEqual(after.postings[0].postingId, id, 'refilled');
   for (const p of after.postings) assert.notEqual(p.target, 'guild_court');
 });
+
+// ---- P33 option A: a settle capped by the daily pay limit (payoutWithheld) is not a win for a posting ----
+test('P33: a capped rival win and a capped zone win complete no posting; the same settles uncapped do', async () => {
+  const citizen = 'CV1_HB_CITIZEN3_StallLinen_13';
+  const battle = (didWin, settledAtMs, extra = {}) => ({ battleId: `rb_${settledAtMs}`, issuedAtMs: settledAtMs - 60_000, lineup: { opponentPilot: { pilotId: citizen, displayName: 'x', tier: 'Rookie' }, opponentSquad: [] }, settlement: { didWin, settledAtMs, ...extra } });
+  const rdb = fakeDb();
+  const rid = await boardWithPosting(rdb, 'rival', citizen);
+  rdb.put(`rivalBattles/${UID}/battles/a`, battle(true, T0 + 30, { payoutWithheld: 'daily_cap' }));
+  await rejects(call(rdb, { operation: 'claim', postingId: rid, requestId: 'r1' }, T0 + 100), 'not_complete');
+  rdb.put(`rivalBattles/${UID}/battles/b`, battle(true, T0 + 40));
+  assert.equal((await call(rdb, { operation: 'claim', postingId: rid, requestId: 'r1' }, T0 + 100)).alreadyProcessed, false);
+
+  const zdb = fakeDb();
+  const zid = await boardWithPosting(zdb, 'beast', 'guild_court', { reward: { holos: 100 } });
+  const run = (runId, settledAtMs, extra = {}) => ({ runId, zoneId: 'guild_court', tier: 0, squad: ['ace'], issuedAtMs: settledAtMs - 30_000, expiresAtMs: settledAtMs + 1e7, closedAtMs: null, progression: [],
+    settlement: { kind: 'beast', zoneId: 'guild_court', tier: 0, kills: 2, bossDefeated: false, fielded: ['ace'], didWin: true, combosCompleted: 2, perfectDefenses: 0, tableExp: 0, expPerHolobot: 0, expWithheld: false, settledAtMs, ...extra } });
+  zdb.put(`holoZoneRuns/${UID}`, { schemaVersion: 'holozone-runs-1', runs: [run('44444444-4444-4444-8444-444444444444', T0 + 900, { payoutWithheld: 'daily_cap' })] });
+  await rejects(call(zdb, { operation: 'claim', postingId: zid, requestId: 'z1' }, T0 + 1000), 'not_complete');
+  zdb.put(`holoZoneRuns/${UID}`, { schemaVersion: 'holozone-runs-1', runs: [run('44444444-4444-4444-8444-444444444444', T0 + 900, { payoutWithheld: 'daily_cap' }), run('55555555-5555-4555-8555-555555555555', T0 + 950)] });
+  assert.equal((await call(zdb, { operation: 'claim', postingId: zid, requestId: 'z1' }, T0 + 1000)).alreadyProcessed, false);
+});

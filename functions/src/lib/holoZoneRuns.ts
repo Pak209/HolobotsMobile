@@ -38,6 +38,7 @@
  * (functions/scripts/test-holozone-runs.mjs, test-holozone-health.mjs).
  */
 import {healingDelta} from "./repairItems";
+import { PayoutWithheld } from './legacyPayoutCap';
 import { MAX_PERFORMANCE_EVENTS, computeBattleSettlement } from "./battleSettlement";
 import { awardBattleExperienceRaw, HolobotProgressionEntry } from "./battleProgression";
 import { HealthError, HealthRow, healthRows, issueVitals, RIVAL_HEALTH_SCHEMA, requireLivingVitals, settleVitals, Vitals } from "./rivalHealth";
@@ -204,6 +205,8 @@ export type HoloZoneSettlement = {
   /** True when the run was settled sooner than HOLOZONE_MIN_XP_MS after issue. */
   expWithheld: boolean;
   settledAtMs: number;
+  /** P33: the run closed but paid nothing (Holos, EXP, fragment, kit). expWithheld stays false, so no client says "too short". */
+  payoutWithheld?: PayoutWithheld;
 };
 
 export type HoloZoneRunRecord = HoloZoneRunView & {
@@ -551,6 +554,10 @@ export function settleHoloZoneRun(
   command: { runId: string; kills: number; bossDefeated: boolean; fielded: readonly string[]; health?: readonly HealthRow[] },
   nowMs: number,
   live?: { performance: LivePerformance; firstWin: boolean },
+  /** P33 A: the plain HoloZone run settle's daily run cap is reached: settle normally, pay nothing. */
+  payoutWithheld?: PayoutWithheld,
+  /** P33 A: the daily boss-kit cap is reached: the run still pays Holos and EXP, only the Repair Kit is held back. */
+  kitWithheld = false,
 ): { userUpdates: Record<string, unknown>; doc: HoloZoneRunsDoc | null; reply: HoloZoneSettleReply } {
   const index = runs.findIndex((r) => r.runId === command.runId);
   if (index < 0) throw new HoloZoneError("unknown_run");
@@ -576,19 +583,20 @@ export function settleHoloZoneRun(
   const noKillVisit = !input.didWin && !isCityCourtZone(run.zoneId);
   const firstWin = !!liveWin?.firstWin && !expWithheld;
   const firstWinMultiplier = firstWin ? FIRST_WIN_OF_DAY_MULTIPLIER : 1;
-  const award = awardBattleExperienceRaw(profile, command.fielded, input, nowMs, { withheld: expWithheld || noKillVisit, ...(liveWin ? { bonusCap: LIVE_WIN_BONUS_CAP } : {}), expMultiplier: firstWinMultiplier });
+  const award = awardBattleExperienceRaw(profile, command.fielded, input, nowMs, { withheld: expWithheld || noKillVisit || !!payoutWithheld, ...(liveWin ? { bonusCap: LIVE_WIN_BONUS_CAP } : {}), expMultiplier: firstWinMultiplier });
   if (!award) throw new HoloZoneError("unavailable");
   const winBonus = liveWin ? liveWinBonusWire(liveWin.performance) : undefined;
   const day = firstWin ? utcDayOf(nowMs) : undefined;
   const settlement: HoloZoneSettlement = {
     kind: "beast", zoneId: run.zoneId, tier: run.tier, kills: command.kills, bossDefeated: command.bossDefeated, fielded: [...command.fielded],
     didWin: input.didWin, combosCompleted: input.combosCompleted, perfectDefenses: input.perfectDefenses,
-    tableExp: noKillVisit ? 0 : award.tableExp, expPerHolobot: command.fielded.length ? award.expPerHolobot : 0, expWithheld, settledAtMs: nowMs,
+    tableExp: noKillVisit || payoutWithheld ? 0 : award.tableExp, expPerHolobot: command.fielded.length ? award.expPerHolobot : 0, expWithheld, settledAtMs: nowMs,
+    ...(payoutWithheld ? { payoutWithheld } : {}),
   };
   const userUpdates: Record<string, unknown> = award.expPerHolobot > 0 && award.progression.length ? { holobots: award.holobots } : {};
   // DECISIONS #58: every settled run pays Holos (win = kills >= 1 || boss); the < HOLOZONE_MIN_XP_MS rule pays 0; a no-kill
   // HoloZone visit pays 0 (C3.28; the court's loss keeps its 25).
-  const holosGranted = expWithheld || noKillVisit ? 0 : input.didWin ? BATTLE_WIN_HOLOS * firstWinMultiplier : BATTLE_LOSS_HOLOS;
+  const holosGranted = expWithheld || noKillVisit || payoutWithheld ? 0 : input.didWin ? BATTLE_WIN_HOLOS * firstWinMultiplier : BATTLE_LOSS_HOLOS;
   if (holosGranted > 0) {
     const nextHolos = holosAfterGrant(profile, holosGranted);
     if (nextHolos === null) throw new HoloZoneError("unavailable");
@@ -596,14 +604,14 @@ export function settleHoloZoneRun(
   }
   // DECISIONS #58 (3): one blueprint_fragment per NON-boss clear with >= 1 kill (a boss clear keeps its Kit, #72);
   // the < HOLOZONE_MIN_XP_MS rule pays none; once per run (the stored amount replays).
-  const blueprintFragmentsGranted = !command.bossDefeated && command.kills >= 1 && !expWithheld ? HOLOZONE_CLEAR_BLUEPRINT_FRAGMENTS : 0;
+  const blueprintFragmentsGranted = !payoutWithheld && !command.bossDefeated && command.kills >= 1 && !expWithheld ? HOLOZONE_CLEAR_BLUEPRINT_FRAGMENTS : 0;
   if (blueprintFragmentsGranted > 0) {
     const itemStocks = itemStocksAfterFragmentGrant(profile, blueprintFragmentsGranted);
     if (itemStocks === null) throw new HoloZoneError("unavailable");
     userUpdates.itemStocks = itemStocks;
   }
   const next = runs.map((r, i) => (i === index ? { ...r, settlement, progression: award.progression, holosGranted, blueprintFragmentsGranted, ...(winBonus ? { winBonus } : {}), ...(day ? { firstWinOfDay: day } : {}) } : r));
-  if (command.bossDefeated && !expWithheld) Object.assign(userUpdates, healingDelta(profile,"item.repair_kit",1));
+  if (command.bossDefeated && !expWithheld && !payoutWithheld && !kitWithheld) Object.assign(userUpdates, healingDelta(profile,"item.repair_kit",1));
   // rival-health-1: `health[]` reports settle the ledger with the ruling — only on a run issued with the flag, each
   // report at or below what that run issued (lib/rivalHealth.ts settleVitals; a violation refuses the whole settle).
   if (command.health !== undefined) {
