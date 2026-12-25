@@ -149,12 +149,13 @@ function questTimer(raw: unknown, id: string): QuestTimer {
   return raw as QuestTimer;
 }
 
+/** startedMaxBoost, not maxBoost: a drill started before the numbers were lowered must stay readable, or the account locks. */
 function trainingTimer(raw: unknown): TrainingTimer {
   const course = object(raw) && typeof raw.courseId === "string" ? getTrainingCourseEconomy(raw.courseId) : null;
   if (!object(raw) || !course || typeof raw.runId !== "string" || !RUN_ID.test(raw.runId) || !raw.runId.startsWith("tr_")
     || typeof raw.holobotName !== "string" || !raw.holobotName
     || !object(raw.statBoosts) || Object.keys(raw.statBoosts).some((k) => !course.statKeys.includes(k))
-    || course.statKeys.some((k) => !whole((raw.statBoosts as Data)[k]) || ((raw.statBoosts as Data)[k] as number) > course.maxBoost)
+    || course.statKeys.some((k) => !whole((raw.statBoosts as Data)[k]) || ((raw.statBoosts as Data)[k] as number) > course.startedMaxBoost)
     || raw.expReward !== course.expReward || !whole(raw.energyCost)
     || !whole(raw.startedAtMs) || !whole(raw.endsAtMs) || raw.endsAtMs !== raw.startedAtMs + minutes(course.durationMinutes)) return fail("unavailable");
   return raw as TrainingTimer;

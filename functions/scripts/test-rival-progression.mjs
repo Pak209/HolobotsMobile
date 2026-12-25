@@ -97,10 +97,10 @@ test('settle win: every fielded bot gets the one-table EXP of the issued tier; b
   assert.deepEqual(p.holobots[0], P.applyHolobotExperience(bots()[0], 180));
   assert.deepEqual(p.holobots[0].career, { workouts: 2 }, 'extra keys survive');
   assert.deepEqual(p.holobots[2], bots()[2], 'WOLF was not fielded');
-  // KUMA 350 + 180 crosses 400: level 2, +1 attribute point, Starter.
   const kuma = s.reply.progression[1];
-  // early-progression-1: KUMA's stored old-curve 400 reads as 200; 350 + 180 = 530 passes LV2 (200) and LV3 (500): +2 points.
-  assert.deepEqual(kuma, { holobotId: 'kuma', expGained: 180, levelBefore: 1, levelAfter: 3, attributePoints: 2, experience: 530, nextLevelExp: 1000, rank: 'Starter' });
+  // early-progression-1: KUMA's stored old-curve 400 reads as 200; its stored 350 already held LV2 (+1 point), and
+  // 350 + 180 = 530 reaches LV3 (500): +3 points.
+  assert.deepEqual(kuma, { holobotId: 'kuma', expGained: 180, levelBefore: 1, levelAfter: 3, attributePoints: 4, experience: 530, nextLevelExp: 1000, rank: 'Starter' });
   assert.deepEqual(s.battleUpdates.settlement.progression, s.reply.progression);
   assert.deepEqual(s.battleUpdates.settlement.fielded, ['ace', 'kuma']);
 });

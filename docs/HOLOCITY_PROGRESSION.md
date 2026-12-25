@@ -28,7 +28,7 @@ base exp       = floor(95 × tierMultiplier)
 win            = floor(base exp × (1 + 0.05 × perfectDefenses + 0.1 × combos))   counts clamped 0..25
 loss           = floor(base exp × 0.3)                                            no performance bonus
 EXP Booster    = × 2 while users/{uid}.expBoosterActiveUntil is in the future
-level curve    = nextLevelExp(level) = floor(100 × (level + 1)²); +1 attribute point per level (applyHolobotExperience)
+level curve    = nextLevelExp(level) = floor(100 × (level + 1)²); +3 attribute points per level reached (applyHolobotExperience; +1 for a level the stored EXP already held)
 ```
 
 `tier` = arena tier index (rookie 0 … legend 3), rival ladder tier (`floor(rivalWins / 10)`,

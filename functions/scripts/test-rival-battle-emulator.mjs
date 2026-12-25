@@ -51,7 +51,7 @@ test('parallel duplicate settles grant once and count one win', async () => {
   const rs = await Promise.all(Array.from({ length: 8 }, () => rival(uid, { operation: 'settle', battleId: i.battleId, didWin: true }, T0 + L.RIVAL_MIN_WIN_MS)));
   assert.equal(rs.filter(r => !r.alreadyProcessed).length, 1);
   for (const r of rs) { assert.equal(r.buddyUnitsGranted, 1); assert.equal(r.tierBefore, 0); assert.equal(r.tierAfter, 1); }
-  const p = await user(uid); assert.equal(p.rivalWins, 10); assert.deepEqual(p.buddyUnits, light(1));
+  const p = await user(uid); assert.equal(p.rivalWins, 10); assert.deepEqual(p.buddyUnits, light(1, 1)); // the daily Light Unit + the tier prize, once
 });
 
 test('foreign, unknown and expired battle ids are rejected with nothing written', async () => {

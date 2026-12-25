@@ -86,8 +86,8 @@ test('issue → settle → replay: every fielded bot gets the table EXP once; th
   assert.deepEqual(Object.keys(s.reply.settlement).sort(), SETTLEMENT_KEYS);
   assert.deepEqual(s.reply.settlement, { kind: 'beast', zoneId: 'neonforest', tier: 0, kills: 3, bossDefeated: false, fielded: ['ace', 'kuma'], didWin: true, combosCompleted: 3, perfectDefenses: 0, tableExp: 123, expPerHolobot: 123, expWithheld: false, settledAtMs: T0 });
   assert.deepEqual(s.reply.progression, [
-    // early-progression-1: LV5 is 1,800 now, so 1,700 + 123 levels ACE up (+1 point); KUMA's next threshold is LV3's 500.
-    { holobotId: 'ace', expGained: 123, levelBefore: 4, levelAfter: 5, attributePoints: 2, experience: 1823, nextLevelExp: 3600, rank: 'Starter' },
+    // early-progression-1: LV5 is 1,800 now, so 1,700 + 123 levels ACE up (+3 points); KUMA already held LV2's EXP (+1). KUMA's next threshold is LV3's 500.
+    { holobotId: 'ace', expGained: 123, levelBefore: 4, levelAfter: 5, attributePoints: 4, experience: 1823, nextLevelExp: 3600, rank: 'Starter' },
     { holobotId: 'kuma', expGained: 123, levelBefore: 1, levelAfter: 2, attributePoints: 1, experience: 473, nextLevelExp: 500, rank: 'Starter' },
   ]);
   assert.deepEqual(p.holobots[0], P.applyHolobotExperience(bots()[0], 123)); assert.deepEqual(p.holobots[0].career, { workouts: 2 }); assert.deepEqual(p.holobots[2], bots()[2]);

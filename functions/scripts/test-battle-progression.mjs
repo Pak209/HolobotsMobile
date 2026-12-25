@@ -23,12 +23,12 @@ test('beast kind: same table, zone tier, every listed bot, booster honoured', ()
   assert.equal(boosted.expPerHolobot, 82); // floor(137 x 0.3) x 2
 });
 
-test('progression rows report the after-state; level-ups grant +1 point each', () => {
+test('progression rows report the after-state; level-ups grant +3 points each', () => {
   const a = G.awardBattleExperienceRaw(profile(), ['ace'], { kind: 'beast', tier: 9, didWin: true, combosCompleted: 3 }, NOW);
   const row = a.progression[0];
   assert.equal(row.expGained, Math.floor(479 * 1.3));
   assert.equal(row.levelBefore, 1); assert.ok(row.levelAfter >= 2);
-  assert.equal(row.attributePoints, 1 + (row.levelAfter - 1), 'legacy record: level points + one per level gained');
+  assert.equal(row.attributePoints, 1 + 1 + 3 * (row.levelAfter - 2), 'legacy record: level points, + 1 for LV2 its stored EXP already held, + 3 per level gained');
   assert.equal(row.rank, P.getHolobotRank(row.levelAfter)); assert.equal(row.nextLevelExp, P.calculateExperience(row.levelAfter + 1));
 });
 

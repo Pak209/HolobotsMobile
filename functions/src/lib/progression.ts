@@ -35,7 +35,7 @@ export type ServerHolobotCareer = {
  * level from there on is unchanged. Level 1 stays 100 (the old value; nothing reads it as a threshold).
  * The old curve is legacyCalculateExperience: a stored threshold that equals the old curve's value for a changed level is read as
  * the new value (migrateStoredNextLevelExp), so an existing Holobot keeps its EXP and catches up on its next award
- * (+1 attribute point per level gained, the ordinary level-up rule; at most one level per Holobot).
+ * (at most one level per Holobot, at OWED_LEVEL_ATTRIBUTE_POINTS: that level was earned before the award).
  * Mirror: mobile/src/lib/progression.ts (same table, same migration).
  */
 export const EARLY_LEVEL_EXPERIENCE: Readonly<Record<number, number>> = Object.freeze({ 2: 200, 3: 500, 4: 1000, 5: 1800 });
@@ -112,16 +112,26 @@ export function normalizeUserHolobot(rawHolobot: unknown): ServerHolobot {
   };
 }
 
+/** b78 (2026-12-24): attribute points for each level an EXP award reaches, on every path that gives EXP (was 1). */
+export const LEVEL_UP_ATTRIBUTE_POINTS = 3;
+/**
+ * Not retroactive: a level the stored EXP had already reached BEFORE the award (the early-progression-1 catch-up, a record behind
+ * its own EXP) keeps the 1 point it was worth when that EXP was earned. lib/holobotRecordRepair.ts pays the same, so a record gets
+ * the same points whether the repair or an award raises it.
+ */
+export const OWED_LEVEL_ATTRIBUTE_POINTS = 1;
+
 export function applyHolobotExperience(rawHolobot: unknown, expGain: number): ServerHolobot {
   const normalized = normalizeUserHolobot(rawHolobot);
-  const nextExperience = (normalized.experience || 0) + Math.max(0, Number(expGain || 0));
+  const storedExperience = normalized.experience || 0;
+  const nextExperience = storedExperience + Math.max(0, Number(expGain || 0));
   let nextLevel = Math.max(1, normalized.level || 1);
   let nextLevelExp = normalized.nextLevelExp || calculateExperience(nextLevel + 1);
   let attributePoints = normalized.attributePoints || 0;
 
   while (nextExperience >= nextLevelExp) {
     nextLevel += 1;
-    attributePoints += 1;
+    attributePoints += storedExperience >= nextLevelExp ? OWED_LEVEL_ATTRIBUTE_POINTS : LEVEL_UP_ATTRIBUTE_POINTS;
     nextLevelExp = calculateExperience(nextLevel + 1);
   }
 

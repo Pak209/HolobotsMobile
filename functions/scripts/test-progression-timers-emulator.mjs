@@ -76,24 +76,24 @@ test('legacy grace: a client-only rewardSystem quest / training pays only with H
   } finally { delete process.env.HOLOCITY_LEGACY_QUEST_TIMERS; }
   const u = await user(uid);
   assert.deepEqual(u.rewardSystem.activeQuests, []); assert.equal(u.rewardSystem.activeTraining, null);
-  assert.equal(u.holobots[1].boostedAttributes.attack, 12, 'legacy record within the course clamp');
+  assert.equal(u.holobots[1].boostedAttributes.attack, 5, 'legacy record held to the course maximum');
 });
 
 test('training: host roll recorded; a forged display copy (past endsAt, max boost) is ignored; claim at the real end applies the recorded boost once', async () => {
   const uid = await setup();
   const T = Date.UTC(2026, 9, 17, 12);
   const r = await transactStartTrainingSession(db, uid, { courseId: 'attack', holobotName: 'ACE', requestId: 'train_pay_01' }, T, 0);
-  assert.deepEqual(r.training.statBoosts, { attack: 10 }); assert.equal(r.dailyEnergy, 90);
+  assert.deepEqual(r.training.statBoosts, { attack: 3 }); assert.equal(r.dailyEnergy, 90);
   await assert.rejects(() => transactStartTrainingSession(db, uid, { courseId: 'speed', holobotName: 'KUMA', requestId: 'train_pay_02' }, T, 0), rejection('training_active'));
   await forgeDisplay(uid, rs => ({ ...rs, activeTraining: { ...rs.activeTraining, endsAt: '2020-01-01T00:00:00.000Z', statBoosts: { attack: 18 } } }));
   await assert.rejects(() => transactClaimTrainingSession(db, uid, T + 30 * MIN - 1, { legacyTimers: true }), rejection('not_complete'));
   await transactClaimTrainingSession(db, uid, T + 30 * MIN, { legacyTimers: false });
   const u = await user(uid);
-  assert.equal(u.holobots[0].boostedAttributes.attack, 10); assert.equal(u.progressionTimers.training, null); assert.equal(u.rewardSystem.activeTraining, null);
+  assert.equal(u.holobots[0].boostedAttributes.attack, 3); assert.equal(u.progressionTimers.training, null); assert.equal(u.rewardSystem.activeTraining, null);
   assert.equal(u.rewardSystem.syncBoostEnabled, true);
   // training-reward-replay-proof-1: a retry right after the claim replays it (was: refused not_started_on_host); pays nothing.
   assert.deepEqual(await transactClaimTrainingSession(db, uid, T + 31 * MIN, { legacyTimers: false }), { claimed: true, alreadyProcessed: true });
-  assert.equal((await user(uid)).holobots[0].boostedAttributes.attack, 10);
+  assert.equal((await user(uid)).holobots[0].boostedAttributes.attack, 3);
   await assert.rejects(() => transactClaimTrainingSession(db, uid, T + 46 * MIN, { legacyTimers: false }), rejection('not_started_on_host'));
 });
 
@@ -108,5 +108,5 @@ test('start refusals write nothing: energy, slots, unknown holobot, unauthentica
   const rich = await setup();
   const t = await startTrainingSession.run({ auth: { uid: rich }, data: { courseId: 'balanced', holobotName: 'KUMA', requestId: 'callable_t_01' } });
   const boost = t.training.statBoosts.attack;
-  assert.ok(boost >= 5 && boost <= 8); assert.deepEqual(t.training.statBoosts, { attack: boost, defense: boost, health: boost, special: boost, speed: boost });
+  assert.ok(boost >= 1 && boost <= 2); assert.deepEqual(t.training.statBoosts, { attack: boost, defense: boost, health: boost, special: boost, speed: boost });
 });
