@@ -245,7 +245,7 @@ export function TrainingScreen() {
                 </Text>
                 <Text style={styles.courseCopy} numberOfLines={2}>{course.copy}</Text>
                 <Text style={[styles.courseRange, { color: course.textColor }]}>
-                  {course.id === "balanced" ? "ALL +5 to +8" : `${course.attributeLabel} +10 to +18`}
+                  {`${course.id === "balanced" ? "ALL" : course.attributeLabel} +${course.minBoost} to +${course.maxBoost}`}
                 </Text>
               </View>
               <View style={styles.courseMetaBlock}>

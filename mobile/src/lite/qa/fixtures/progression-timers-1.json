@@ -98,11 +98,11 @@
         "courseId": "balanced",
         "holobotName": "KUMA",
         "statBoosts": {
-          "attack": 7,
-          "defense": 7,
-          "health": 7,
-          "special": 7,
-          "speed": 7
+          "attack": 2,
+          "defense": 2,
+          "health": 2,
+          "special": 2,
+          "speed": 2
         },
         "expReward": 140,
         "startedAt": "2026-10-18T08:00:01.000Z",
@@ -133,11 +133,11 @@
         "courseId": "balanced",
         "holobotName": "KUMA",
         "statBoosts": {
-          "attack": 7,
-          "defense": 7,
-          "health": 7,
-          "special": 7,
-          "speed": 7
+          "attack": 2,
+          "defense": 2,
+          "health": 2,
+          "special": 2,
+          "speed": 2
         },
         "expReward": 140,
         "energyCost": 20,
@@ -179,11 +179,11 @@
         "courseId": "balanced",
         "holobotName": "KUMA",
         "statBoosts": {
-          "attack": 7,
-          "defense": 7,
-          "health": 7,
-          "special": 7,
-          "speed": 7
+          "attack": 2,
+          "defense": 2,
+          "health": 2,
+          "special": 2,
+          "speed": 2
         },
         "expReward": 140,
         "startedAt": "2026-10-18T08:00:01.000Z",
