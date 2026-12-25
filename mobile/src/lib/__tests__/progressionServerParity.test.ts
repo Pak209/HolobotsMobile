@@ -5,6 +5,7 @@ import {
   getHolobotPowerScore,
   QUEST_DEFINITIONS,
   TRAINING_COURSES,
+  trainingBoostLabel,
   type ActiveQuestRecord,
   type TrainingSessionRecord,
 } from "@/lib/progressionSystems";
@@ -113,6 +114,12 @@ describe("table parity", () => {
       expect(mirror!.expReward).toBe(course.durationMinutes === 60 ? 140 : 70);
       expect(mirror!.statKeys.length).toBe(course.id === "balanced" ? 5 : 1);
     }
+  });
+
+  it("the drill cards name the boost each course pays", () => {
+    const labels = Object.fromEntries(TRAINING_COURSES.map((course) => [course.id, trainingBoostLabel(course)]));
+    expect(labels.attack).toBe("ATK +3 to +5");
+    expect(labels.balanced).toBe("ALL +2");
   });
 
   it("sync ability requirements match SYNC_ABILITIES", () => {

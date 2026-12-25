@@ -61,10 +61,10 @@ test('the record repair takes no points away from a Holobot grown under the new 
 const pilot = (over = {}) => ({ holobots: [bot(10, 11000)], dailyEnergy: 100, rewardSystem: {}, ...over });
 const start = (courseId, roll, profile = pilot()) => PT.buildTrainingStart(profile, { courseId, holobotName: 'ACE', requestId: 'growth_drill_1' }, T, roll);
 
-test('a new single-stat drill rolls 3, 4 or 5; BALANCED keeps its proportion, rounded down (1 or 2 on each stat)', () => {
+test('a new single-stat drill rolls 3, 4 or 5; BALANCED always gives 2 on each stat', () => {
   for (const id of ['attack', 'defense', 'health', 'speed', 'special'])
     assert.deepEqual([0, 0.34, 0.67, 0.999999].map(r => start(id, r).run.statBoosts), [3, 4, 5, 5].map(n => ({ [id]: n })), id);
-  for (const [roll, n] of [[0, 1], [0.999999, 2]])
+  for (const [roll, n] of [[0, 2], [0.5, 2], [0.999999, 2]])
     assert.deepEqual(start('balanced', roll).run.statBoosts, { attack: n, defense: n, health: n, special: n, speed: n });
 });
 

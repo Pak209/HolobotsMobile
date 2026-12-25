@@ -91,8 +91,8 @@ const SINGLE_STAT_KEYS: Record<Exclude<TrainingCourseId, "balanced">, string> = 
 };
 
 /**
- * b78 (2026-12-24): a drill rolls +3 to +5 (was +10 to +18). BALANCED keeps its old proportion to a single-stat drill, rounded
- * down: +1 to +2 on each of the five stats (was +5 to +8). Boosts already earned stay.
+ * b78 (2026-12-24): a drill rolls +3 to +5 (was +10 to +18). BALANCED always gives +2 on each of
+ * the five stats (was +5 to +8). Boosts already earned stay.
  */
 export const TRAINING_ECONOMY: TrainingCourseEconomy[] = [
   { durationMinutes: 30, energyCost: 10, expReward: 70, id: "attack", maxBoost: 5, minBoost: 3, startedMaxBoost: 18, statKeys: ["attack"] },
@@ -100,7 +100,7 @@ export const TRAINING_ECONOMY: TrainingCourseEconomy[] = [
   { durationMinutes: 30, energyCost: 10, expReward: 70, id: "health", maxBoost: 5, minBoost: 3, startedMaxBoost: 18, statKeys: ["health"] },
   { durationMinutes: 30, energyCost: 10, expReward: 70, id: "speed", maxBoost: 5, minBoost: 3, startedMaxBoost: 18, statKeys: ["speed"] },
   { durationMinutes: 30, energyCost: 10, expReward: 70, id: "special", maxBoost: 5, minBoost: 3, startedMaxBoost: 18, statKeys: ["special"] },
-  { durationMinutes: 60, energyCost: 20, expReward: 140, id: "balanced", maxBoost: 2, minBoost: 1, startedMaxBoost: 8, statKeys: ["attack", "defense", "health", "special", "speed"] },
+  { durationMinutes: 60, energyCost: 20, expReward: 140, id: "balanced", maxBoost: 2, minBoost: 2, startedMaxBoost: 8, statKeys: ["attack", "defense", "health", "special", "speed"] },
 ];
 
 export function getTrainingCourseEconomy(courseId: string): TrainingCourseEconomy | null {
