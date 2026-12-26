@@ -2,7 +2,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 
 import { db } from "../admin";
-import { DAILY_WORKOUT_CAP } from "../lib/fitnessSyncOutcome";
+import { DAILY_WORKOUT_CAP, resolveFitnessDay } from "../lib/fitnessSyncOutcome";
 
 const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -28,7 +28,7 @@ export const clearWorkoutCooldown = onCall(async (request): Promise<ClearCooldow
     throw new HttpsError("invalid-argument", "A yyyy-mm-dd date is required.");
   }
 
-  const dailyRef = db.doc(`users/${uid}/fitness_daily/${date}`);
+  const dailyRef = db.doc(`users/${uid}/fitness_daily/${resolveFitnessDay(date, Date.now())}`);
 
   return db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(dailyRef);
