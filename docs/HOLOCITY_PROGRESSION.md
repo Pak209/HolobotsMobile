@@ -211,6 +211,8 @@ the pilot has not held or been paid for before adds
 "tierPrize": { "tier": 1, "buddyUnitTierGranted": "buddy_medium", "buddyUnitsGranted": 1 }
 ```
 
+- `buddyUnitsGranted` is the whole prize: 1 for the tier, and 1 more when the rank name changes too (tiers 2, 4 and 7: 20, 40 and
+  70 wins). Only then the optional `newRank` names it: `"challenger"`, `"elite"` or `"legend"`.
 - Absent on every other settle. A resent settle of the same battle repeats it and pays nothing again.
 - It comes on top of the daily reward: the reply's own `buddyUnitsGranted` / `buddyUnitTierGranted` stay the daily Unit
   alone, and `status.buddyUnits` is the total after both.

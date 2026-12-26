@@ -34,6 +34,8 @@ export const DAILY_RIVAL_REWARD_TIER: BuddyTierKey = "light";
 
 /** Buddy Units paid when a counted win lifts the pilot to a new Arena tier (tierForWins); besides the daily Light Unit. */
 export const RIVAL_TIER_PRIZE_BUDDY_UNITS = 1;
+/** Paid on top when the new tier also has a new rank name (challenger, elite, legend: tiers 2, 4 and 7). */
+export const RIVAL_RANK_PRIZE_BUDDY_UNITS = 1;
 export const RIVAL_TIER_PRIZE_TIER: BuddyTierKey = "medium";
 /**
  * users/{uid}.rivalTierPrized: the highest tier whose prize is done, either paid or held before the prize existed (no
@@ -41,8 +43,9 @@ export const RIVAL_TIER_PRIZE_TIER: BuddyTierKey = "medium";
  * rules' client-writable keys, so only the server can write it.
  */
 export const RIVAL_TIER_PRIZED_FIELD = "rivalTierPrized";
-/** Settle reply / settlement record, present only on the settle that paid the prize and on its replays (v3 only). */
-export type RivalTierPrizeWire = { tier: number; buddyUnitTierGranted: BuddyTierId; buddyUnitsGranted: number };
+/** Settle reply / settlement record, present only on the settle that paid the prize and on its replays (v3 only). `buddyUnitsGranted` is
+ * the whole prize; `newRank` only when the rank name changed too. */
+export type RivalTierPrizeWire = { tier: number; buddyUnitTierGranted: BuddyTierId; buddyUnitsGranted: number; newRank?: string };
 
 // ---- Repeat battle Holos (DECISIONS #58 (3) + amendment 1 (3)) -------------
 
@@ -757,8 +760,10 @@ export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | 
     if (typeof prized === "number" && Number.isSafeInteger(prized) && prized >= 0) {
       const done = Math.max(prized, tierBefore), tier = tierForWins(l.wins);
       if (tier > done) {
-        tierPrize = { tier, buddyUnitTierGranted: tierByKey(RIVAL_TIER_PRIZE_TIER).id, buddyUnitsGranted: RIVAL_TIER_PRIZE_BUDDY_UNITS };
-        l.units = withTierDelta(l.units, RIVAL_TIER_PRIZE_TIER, RIVAL_TIER_PRIZE_BUDDY_UNITS);
+        const rank = getRivalTierRow(tier).label, newRank = rank !== getRivalTierRow(done).label;
+        const prizeUnits = RIVAL_TIER_PRIZE_BUDDY_UNITS + (newRank ? RIVAL_RANK_PRIZE_BUDDY_UNITS : 0);
+        tierPrize = { tier, buddyUnitTierGranted: tierByKey(RIVAL_TIER_PRIZE_TIER).id, buddyUnitsGranted: prizeUnits, ...(newRank ? { newRank: rank } : {}) };
+        l.units = withTierDelta(l.units, RIVAL_TIER_PRIZE_TIER, prizeUnits);
         userUpdates[BUDDY_UNITS_FIELD] = { ...l.units };
       }
       if (Math.max(done, tier) > prized) userUpdates[RIVAL_TIER_PRIZED_FIELD] = Math.max(done, tier);

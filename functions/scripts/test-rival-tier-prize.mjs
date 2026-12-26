@@ -1,4 +1,4 @@
-// b78: a new Arena tier (every 10 counted rival wins) pays 1 Medium Buddy Unit, once per tier and pilot for good.
+// b78: a new Arena tier (every 10 counted rival wins) pays 1 Medium Buddy Unit, a new rank name 1 more, once per tier and pilot for good.
 // Pure ladder rules plus the real rival store on the in-memory Firestore double.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,7 +9,8 @@ const L = require('../lib/lib/rivalLadder.js');
 const { transactRivalBattle } = require('../lib/rival/rivalBattleStore.js');
 
 const T = Date.UTC(2026, 11, 24, 12), TODAY = '2026-12-24', FIELD = 'rivalTierPrized';
-const PRIZE = tier => ({ tier, buddyUnitTierGranted: 'buddy_medium', buddyUnitsGranted: 1 });
+const RANK = { 2: 'challenger', 4: 'elite', 7: 'legend' };
+const PRIZE = tier => ({ tier, buddyUnitTierGranted: 'buddy_medium', buddyUnitsGranted: RANK[tier] ? 2 : 1, ...(RANK[tier] ? { newRank: RANK[tier] } : {}) });
 const units = (light, medium = 0, heavy = 0) => ({ light, medium, heavy });
 let serial = 0;
 
@@ -34,11 +35,13 @@ test('the tenth win pays 1 Medium Unit; the ninth and the eleventh pay none', ()
   assert.equal(play(p).reply.tierPrize, undefined); assert.deepEqual(p.buddyUnits, units(0, 1));
 });
 
-test('every tier pays its own prize: 30 wins from nothing = 3 Medium Units', () => {
+test('every tier pays its own prize, a new rank name 1 more: 120 wins from nothing = 12 + 3 Medium Units', () => {
   const p = pilot({ rivalWins: 0 });
   const paid = [];
-  for (let i = 0; i < 30; i++) { const r = play(p); if (r.reply.tierPrize) paid.push([p.rivalWins, r.reply.tierPrize.tier]); }
-  assert.deepEqual(paid, [[10, 1], [20, 2], [30, 3]]); assert.deepEqual(p.buddyUnits, units(0, 3));
+  for (let i = 0; i < 120; i++) { const r = play(p); if (r.reply.tierPrize) { assert.deepEqual(r.reply.tierPrize, PRIZE(r.reply.tierPrize.tier)); paid.push([p.rivalWins, r.reply.tierPrize.buddyUnitsGranted, r.reply.tierPrize.newRank]); } }
+  assert.deepEqual(paid, [[10, 1, undefined], [20, 2, 'challenger'], [30, 1, undefined], [40, 2, 'elite'], [50, 1, undefined], [60, 1, undefined], [70, 2, 'legend'],
+    [80, 1, undefined], [90, 1, undefined], [100, 1, undefined], [110, 1, undefined], [120, 1, undefined]]);
+  assert.deepEqual(p.buddyUnits, units(0, 15));
 });
 
 test('the daily Light Unit and the tier prize are both paid by one win, and the daily fields keep their old meaning', () => {
@@ -63,7 +66,7 @@ test('a pilot who already holds tiers gets nothing for them, only for the next n
   assert.equal(play(p).reply.tierPrize, undefined); assert.deepEqual(p.buddyUnits, units(0));
   assert.equal(p[FIELD], 3, 'the tiers held before the prize existed are noted as done');
   p.rivalWins = 39;
-  assert.deepEqual(play(p).reply.tierPrize, PRIZE(4)); assert.deepEqual(p.buddyUnits, units(0, 1));
+  assert.deepEqual(play(p).reply.tierPrize, PRIZE(4)); assert.deepEqual(p.buddyUnits, units(0, 2));
 });
 
 test('win count lowered and climbed again: a tier already paid or already held never pays a second time', () => {
@@ -71,7 +74,7 @@ test('win count lowered and climbed again: a tier already paid or already held n
   assert.deepEqual(play(p).reply.tierPrize, PRIZE(2));
   p.rivalWins = 9;
   for (let i = 0; i < 20; i++) assert.equal(play(p).reply.tierPrize, undefined, `win ${p.rivalWins}`);
-  assert.equal(p.rivalWins, 29); assert.equal(p[FIELD], 2); assert.deepEqual(p.buddyUnits, units(0, 1));
+  assert.equal(p.rivalWins, 29); assert.equal(p[FIELD], 2); assert.deepEqual(p.buddyUnits, units(0, 2));
   assert.deepEqual(play(p).reply.tierPrize, PRIZE(3));
 });
 
