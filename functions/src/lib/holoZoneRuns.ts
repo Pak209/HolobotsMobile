@@ -29,7 +29,7 @@
  * health ledger users/{uid}.holobotVitals the deployed rival host writes): a request carrying `healthSchema` gets
  * `playerCombatants[]` on the issue reply (the rival-battle-3 player shape, built the same way) each with the host's
  * `currentHealth`; the issue writes the ledger (issueVitals: full for a bot never seen, clamped to the max, the city's
- * recovery at zero; zones refuse KO before issuing) and the run record keeps what it issued (`issuedVitals`); settle{health[]} keeps each report at or
+ * recovery at zero; who may enter: zoneSquad) and the run record keeps what it issued (`issuedVitals`); settle{health[]} keeps each report at or
  * below what was issued (settleVitals: inflated / foreign / non-finite reports are invalid_request, nothing written) in
  * the same transaction as the ruling. Without the flag accepted replies keep the deployed shape; the ledger is read
  * for KO admission but never written. Nothing health-related goes on a settle reply or a settlement (the rival host's rule).
@@ -41,7 +41,7 @@ import {healingDelta} from "./repairItems";
 import { PayoutWithheld } from './legacyPayoutCap';
 import { MAX_PERFORMANCE_EVENTS, computeBattleSettlement } from "./battleSettlement";
 import { awardBattleExperienceRaw, HolobotProgressionEntry } from "./battleProgression";
-import { HealthError, HealthRow, healthRows, issueVitals, RIVAL_HEALTH_SCHEMA, requireLivingVitals, settleVitals, Vitals } from "./rivalHealth";
+import { HealthError, HealthRow, healthRows, issueVitals, RIVAL_HEALTH_SCHEMA, requireLivingVitals, requireStandingSquad, settleVitals, Vitals } from "./rivalHealth";
 import { commitVitals } from "./autoHeal";
 import { BATTLE_LOSS_HOLOS, BATTLE_WIN_HOLOS, buildPlayerCombatants, holosAfterGrant, PlayerCombatantSnapshot } from "./rivalLadder";
 import { DUEL_RECEIPT_SCHEMA, DuelIntent, DuelReceipt, resolveDuel, validateDuelIntents } from "./duelResolver";
@@ -411,6 +411,18 @@ export function holoZoneStatus(runs: readonly HoloZoneRunRecord[], nowMs: number
 }
 
 /**
+ * Who may enter, and the run's slot order. A HoloZone takes every Holobot with health left; a knocked-out one is in the run at 0,
+ * after those who can stand, and cannot hold them back (he may be repaired during it); nobody left = holobot_ko. The Guild Court is
+ * a duel and keeps the fight rule (25 % each), and so does a zone issue without `healthSchema`: that client cannot be told
+ * the health, so its Holobots would fight at full.
+ */
+function zoneSquad(health: { profile: Record<string, unknown>; includeHealth?: boolean }, zoneId: string, squadIds: readonly string[], nowMs: number): string[] {
+  if (!isCityCourtZone(zoneId) && health.includeHealth !== false) return requireStandingSquad(health.profile, squadIds, nowMs);
+  requireLivingVitals(health.profile, squadIds, nowMs);
+  return [...squadIds];
+}
+
+/**
  * issue → a new run for `zoneId` with the current travel squad. An open run is superseded (closedAtMs = now;
  * it can no longer settle), so at most one run is open. `runId` comes from the store (crypto.randomUUID()).
  */
@@ -426,17 +438,17 @@ export function holoZoneStatus(runs: readonly HoloZoneRunRecord[], nowMs: number
  * capability declared). A lineup the fight core cannot express refuses a live-only client (live_unavailable, lineup_unsupported:
  * thrown before the store writes anything) and otherwise keeps the next mode down (`courtDuel` resolver, else a plain run).
  */
-export function issueHoloZoneRun(runs: readonly HoloZoneRunRecord[], zoneId: string, squadIds: readonly string[], runId: string, nowMs: number, health?: { profile: Record<string, unknown>; includeHealth?: boolean; courtDuel?: { holobotId: string; seed: number };
+export function issueHoloZoneRun(runs: readonly HoloZoneRunRecord[], zoneId: string, travelSquad: readonly string[], runId: string, nowMs: number, health?: { profile: Record<string, unknown>; includeHealth?: boolean; courtDuel?: { holobotId: string; seed: number };
   courtLive?: { holobotId: string; seed: string; chase: boolean; attrs: boolean; tempo: boolean; liveOnly: boolean; guardHold?: boolean; staminaWind?: boolean; paceRules?: boolean } }): { doc: HoloZoneRunsDoc; reply: HoloZoneIssueReply; userUpdates: Record<string, unknown> } {
   if (!HOLOZONE_RUN_ID.test(runId)) throw new HoloZoneError("unavailable");
   const tier = holoZoneTier(zoneId);
   if (tier === null) throw new HoloZoneError("unknown_zone");
   if (runs.some((r) => r.runId === runId)) throw new HoloZoneError("unavailable");
+  // Store always supplies the profile for admission, even when legacy clients omit healthSchema.
+  const squadIds = health ? asZone(() => zoneSquad(health, zoneId, travelSquad, nowMs)) : [...travelSquad];
   const run: HoloZoneRunRecord = { runId, zoneId, tier, squad: [...squadIds], issuedAtMs: nowMs, expiresAtMs: nowMs + HOLOZONE_RUN_TTL_MS, closedAtMs: null, settlement: null, progression: null };
   let players: { playerCombatants: (PlayerCombatantSnapshot & { currentHealth: number })[]; duel?: CourtDuelWire | FightReplayIssueWire } | Record<string, never> = {};
   const userUpdates: Record<string, unknown> = {};
-  // Store always supplies the profile for admission, even when legacy clients omit healthSchema.
-  if (health) asZone(() => requireLivingVitals(health.profile, squadIds, nowMs));
   if (health && health.includeHealth !== false) {
     const combatants = buildPlayerCombatants(health.profile, squadIds);
     const vitals = asZone(() => issueVitals(health.profile, combatants, nowMs));
@@ -570,6 +582,9 @@ export function settleHoloZoneRun(
   if (nowMs > run.expiresAtMs) throw new HoloZoneError("run_expired");
   const squad = new Set(run.squad);
   if (command.fielded.some((id) => !squad.has(id))) throw new HoloZoneError("invalid_request");
+  // One the run holds at 0 (knocked out at the issue, not repaired since) cannot have fought: an app that had his body out reports
+  // him, and he is left out rather than the report refused.
+  const fielded = isCityCourtZone(run.zoneId) ? command.fielded : command.fielded.filter((id) => run.issuedVitals?.[id]?.currentHealth !== 0);
   const beastInput = beastSettlementInput(run.tier, command.kills, command.bossDefeated);
   // early-progression-1: a VERIFIED live court win takes its counts from the replay receipt (not the kills mapping), its multiplier
   // capped at LIVE_WIN_BONUS_CAP; the day's first live win (live.firstWin) doubles EXP and the win Holos.
@@ -583,14 +598,14 @@ export function settleHoloZoneRun(
   const noKillVisit = !input.didWin && !isCityCourtZone(run.zoneId);
   const firstWin = !!liveWin?.firstWin && !expWithheld;
   const firstWinMultiplier = firstWin ? FIRST_WIN_OF_DAY_MULTIPLIER : 1;
-  const award = awardBattleExperienceRaw(profile, command.fielded, input, nowMs, { withheld: expWithheld || noKillVisit || !!payoutWithheld, ...(liveWin ? { bonusCap: LIVE_WIN_BONUS_CAP } : {}), expMultiplier: firstWinMultiplier });
+  const award = awardBattleExperienceRaw(profile, fielded, input, nowMs, { withheld: expWithheld || noKillVisit || !!payoutWithheld, ...(liveWin ? { bonusCap: LIVE_WIN_BONUS_CAP } : {}), expMultiplier: firstWinMultiplier });
   if (!award) throw new HoloZoneError("unavailable");
   const winBonus = liveWin ? liveWinBonusWire(liveWin.performance) : undefined;
   const day = firstWin ? utcDayOf(nowMs) : undefined;
   const settlement: HoloZoneSettlement = {
-    kind: "beast", zoneId: run.zoneId, tier: run.tier, kills: command.kills, bossDefeated: command.bossDefeated, fielded: [...command.fielded],
+    kind: "beast", zoneId: run.zoneId, tier: run.tier, kills: command.kills, bossDefeated: command.bossDefeated, fielded: [...fielded],
     didWin: input.didWin, combosCompleted: input.combosCompleted, perfectDefenses: input.perfectDefenses,
-    tableExp: noKillVisit || payoutWithheld ? 0 : award.tableExp, expPerHolobot: command.fielded.length ? award.expPerHolobot : 0, expWithheld, settledAtMs: nowMs,
+    tableExp: noKillVisit || payoutWithheld ? 0 : award.tableExp, expPerHolobot: fielded.length ? award.expPerHolobot : 0, expWithheld, settledAtMs: nowMs,
     ...(payoutWithheld ? { payoutWithheld } : {}),
   };
   const userUpdates: Record<string, unknown> = award.expPerHolobot > 0 && award.progression.length ? { holobots: award.holobots } : {};
@@ -617,7 +632,10 @@ export function settleHoloZoneRun(
   if (command.health !== undefined) {
     if (run.healthSchema !== RIVAL_HEALTH_SCHEMA || !run.issuedVitals) throw new HoloZoneError("invalid_request");
     const issued = run.issuedVitals;
-    userUpdates.holobotVitals = commitVitals(profile.holobotVitals, asZone(() => settleVitals(profile, issued, [...command.health!], nowMs)), nowMs);
+    // One who never fought and is reported exactly as issued lost nothing: his row stays as it is, so the healing time that passed
+    // during the visit is not taken back (a knocked-out one brought along again and again would never get up).
+    const rows = command.health.filter((row) => fielded.includes(row.holobotId) || row.currentHealth !== issued[row.holobotId]?.currentHealth);
+    userUpdates.holobotVitals = commitVitals(profile.holobotVitals, asZone(() => settleVitals(profile, issued, rows, nowMs)), nowMs);
   }
   return {
     userUpdates,

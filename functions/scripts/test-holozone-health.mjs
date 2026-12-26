@@ -59,14 +59,15 @@ test('issue with the flag: playerCombatants carry currentHealth, the ledger writ
   const rec = i.doc.runs[i.doc.runs.length - 1];
   assert.equal(rec.healthSchema, FLAG); assert.deepEqual(rec.issuedVitals, p.holobotVitals);
   assert.deepEqual(Z.readHoloZoneRuns(i.doc)[i.doc.runs.length - 1].issuedVitals, rec.issuedVitals, 'stored records with the new fields still read');
-  // Zones carry positive HP and clamp to the current max; zero is refused before the city recovery helper runs.
+  // Zones carry every HP and clamp to the current max; only a squad with nobody left is refused (test-holozone-squad-entry.mjs).
   const q = profile({ holobotVitals: { ace: { currentHealth: 30, maxHealth: 100, hpUpdatedAt: T0 }, kuma: { currentHealth: 90, maxHealth: 300, hpUpdatedAt: T0 } } });
   assert.deepEqual(issue(q, true).reply.playerCombatants.map(c => c.currentHealth), [30, 90]);
   const ko = profile({ holobotVitals: { kuma: { currentHealth: 0, maxHealth: 300, hpUpdatedAt: T0 } } });
-  assert.throws(() => issue(ko, true), /holobot_ko/);
+  assert.throws(() => issue(ko, true, [], ['kuma']), /holobot_ko/);
+  assert.deepEqual(issue(structuredClone(ko), true).reply.playerCombatants.map(c => c.currentHealth), [ACE_MAX, 0], 'a knocked-out squad mate does not hold ACE back, and is not healed');
   assert.throws(() => Z.issueHoloZoneRun([], 'neonforest', ['kuma'], uuid(), T0, {profile:ko,includeHealth:false}), /holobot_ko/);
   assert.throws(() => H.requireLivingVitals(ko, ['kuma'], T0), e => e.message === 'holobot_ko' && e.detail.readyInMs === 1.5 * 3_600_000, 'ko-return-25: KO is refused until 25 % (no 40 % floor at issue)');
-  assert.throws(() => issue(profile({ holobotVitals: { kuma: { currentHealth: 74, maxHealth: 300, hpUpdatedAt: T0 } } }), true), /holobot_ko/, 'below 25 % is refused');
+  assert.throws(() => H.requireLivingVitals(profile({ holobotVitals: { kuma: { currentHealth: 74, maxHealth: 300, hpUpdatedAt: T0 } } }), ['kuma'], T0), /holobot_ko/, 'below 25 % is refused a duel');
   const t = profile({ holobotVitals: { ace: { currentHealth: 9999, maxHealth: 192 } } });
   assert.throws(() => issue(t, true), /unavailable/);
   // The v2 projection carries the combatants through and adds population; a v1 projection is the identity.

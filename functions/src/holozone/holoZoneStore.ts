@@ -26,8 +26,8 @@ import { atLegacyCap, legacyPaidBump, legacyPaidDoc, legacyPaidPath, legacyPayCa
  * rival-health-1 (DECISIONS #54 amendment 2): a request carrying `healthSchema` uses the ONE host-owned health ledger
  * users/{uid}.holobotVitals the rival host writes (lib/rivalHealth.ts) — issue serves playerCombatants[] with
  * currentHealth and writes the ledger; settle{health[]} writes the reports (downward only) with the ruling. Without the
- * flag the ledger is read for KO admission but never written. Zone issue refuses ledger-zero travel-squad members
- * with holobot_ko before writing or closing any run (DECISIONS #56 amendment 5).
+ * flag the ledger is read for admission but never written. A HoloZone issue takes every squad member with health left and
+ * refuses with holobot_ko, before writing or closing any run, only when nobody has any (lib/holoZoneRuns.ts zoneSquad).
  */
 /** Existing malformed Arena state fails closed; elapsed time alone never releases its lease. */
 function requireArenaClosed(raw: unknown): void {

@@ -484,21 +484,30 @@ town → zone → town without a second store.
 (`protectedFieldsUntouched`; never on create), written only by the two hosts' issue / settle and the repair item. Rules
 (`lib/rivalHealth.ts`, unchanged by this section): `issueVitals` serves a bot never seen at full health, clamps a stored
 value to the combatant's current `maxHealth` (a level-up raises the max and the current carries), and applies the host's
-CITY recovery at zero (40 % of max — DECISIONS #56 amendment 5; zones refuse KO before this recovery); `settleVitals` keeps `min(current, reported)` and refuses a
+CITY recovery at zero (40 % of max — DECISIONS #56 amendment 5; not in a zone); `settleVitals` keeps `min(current, reported)` and refuses a
 report above what was issued, a bot the issue did not carry, or a non-finite value (`invalid_request`, nothing written).
 
 ### Zone KO admission (DECISIONS #56 amendment 5)
 
-Every `holoZoneHost` issue, including v1/no-version and v2 requests without `healthSchema`, reads the authenticated
-travel squad against the validated server-owned `holobotVitals` ledger. If any selected member has `currentHealth === 0`,
-issue returns `failed-precondition`, message `holobot_ko`, details `{ rejectionCode: "holobot_ko" }`. The client can present
-that refusal as requiring repair. No user/run write occurs, and an existing open run is not closed. Missing ledger entries
-remain eligible as fresh bots; positive HP carries as before; KO bots outside the travel squad do not block entry.
-Malformed ledger data fails closed as `unavailable`. Status and settle behavior and accepted reply shapes are unchanged.
-The rule covers every zone the host enables, not only Neon Forest; unknown/unshipped zones remain `unknown_zone`.
+A HoloZone issue with `healthSchema` reads the authenticated travel squad against the validated server-owned `holobotVitals`
+ledger (effective HP, auto-heal included):
 
-Use a healing item (Patch +25%, Kit +50%, Full +100%) or the free full-squad Workshop heal; the repaired bot may then enter. The city
-rival host retains its 40% issue recovery. No client flag or submitted health field can waive zone admission.
+- every member with health above 0 may go; one point is enough;
+- a knocked-out member is in the run at 0 (`currentHealth: 0`), after those who can stand in `squad` and
+  `playerCombatants`, and never holds the others back. He may be repaired during the run. Left at 0, he earns nothing even if the
+  app reports him as fielded;
+- only when nobody has health left the issue returns `failed-precondition`, message `holobot_ko`, details
+  `{ rejectionCode, holobotId, currentHealth, maxHealth, minHealthFraction: 0, readyAtMs, readyInMs, fullAtMs, fullInMs, message }`.
+  No user/run write occurs, and an existing open run is not closed.
+
+At the settle, a member who never fought and is reported exactly as issued keeps his ledger row, so the healing time that passed is
+not lost. The Guild Court, rivals, the Arena, wild duels and expeditions keep the 25 % rule (`requireLivingVitals`), and so does a
+zone issue without `healthSchema`: that client cannot be told the health. Missing ledger entries remain eligible as fresh bots.
+Malformed ledger data fails closed as `unavailable`. The rule covers every zone the host enables; unknown/unshipped zones remain
+`unknown_zone`.
+
+Use a healing item (Patch +25%, Kit +50%, Full +100%) or the free full-squad Workshop heal; the repaired bot may then enter. No
+client flag or submitted health field can waive zone admission.
 
 ### issue + flag → `playerCombatants[]` with `currentHealth`
 
