@@ -161,3 +161,24 @@ test('store: the win over the daily pay limit leaves the prize for the next paid
   const two = await w.settle((await w.issue(next)).battleId, next + L.RIVAL_MIN_WIN_MS);
   assert.deepEqual(two.tierPrize, PRIZE(1)); assert.equal(w.user().buddyUnits.medium, 1);
 });
+
+test('store: a settle that reaches a new tier logs one line without ids: paid true, or paid false when the note is unreadable; a replay logs none', async () => {
+  for (const [over, paid] of [[{}, true], [{ [FIELD]: 'x' }, false]]) {
+    const w = world(over), { battleId } = await w.issue(), lines = [], info = console.info;
+    console.info = line => lines.push(String(line));
+    try { await w.settle(battleId); await w.settle(battleId, T + L.RIVAL_MIN_WIN_MS + 5000); } finally { console.info = info; }
+    assert.deepEqual(lines.filter(l => l.includes('rival_tier_prize')).map(l => JSON.parse(l)), [{ event: 'rival_tier_prize', tier: 1, paid }]);
+  }
+});
+
+test('store: no tier line for a win inside a tier or over the daily pay limit; one line when the transaction ran more than once', async () => {
+  const lines = [], info = console.info; console.info = line => lines.push(String(line));
+  const said = () => lines.filter(l => l.includes('rival_tier_prize')).length;
+  try {
+    const inside = world({ rivalWins: 3 }); await inside.settle((await inside.issue()).battleId); assert.equal(said(), 0);
+    const capped = world(); capped.db.put(`rivalBattles/${capped.uid}/ledger/legacyPayouts`, { schemaVersion: 'legacy-payouts-1', day: TODAY, rivalWins: 60, rivalLosses: 0, zoneRuns: 0, zoneKits: 0 });
+    assert.equal((await capped.settle((await capped.issue()).battleId)).payoutWithheld, 'daily_cap'); assert.equal(said(), 0);
+    const w = world({}, contendedDb()), { battleId } = await w.issue();
+    await Promise.all([1, 2, 3].map(() => w.settle(battleId))); assert.ok(w.db.retries() > 0, 'control'); assert.equal(said(), 1);
+  } finally { console.info = info; }
+});

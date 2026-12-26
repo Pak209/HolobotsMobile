@@ -201,7 +201,22 @@ Reply addition (values are after the award):
 ]
 ```
 
-`levelAfter > levelBefore` is the level-up cue; `attributePoints` is the bot's new total.
+`levelAfter > levelBefore` is the level-up cue; `attributePoints` is the bot's new total. No row says how many
+points this settle paid.
+
+`tierPrize` (optional, **rival-battle-3 only**): the settle that takes the pilot to a ladder tier (`floor(rivalWins / 10)`)
+the pilot has not held or been paid for before adds
+
+```json
+"tierPrize": { "tier": 1, "buddyUnitTierGranted": "buddy_medium", "buddyUnitsGranted": 1 }
+```
+
+- Absent on every other settle. A resent settle of the same battle repeats it and pays nothing again.
+- It comes on top of the daily reward: the reply's own `buddyUnitsGranted` / `buddyUnitTierGranted` stay the daily Unit
+  alone, and `status.buddyUnits` is the total after both.
+- The rival-battle-1 and rival-battle-2 replies never carry it; the prize is paid all the same.
+- Each settle that reaches a new tier writes one log line, `{"event":"rival_tier_prize","tier":1,"paid":true}`. `paid` is false
+  when the stored prize note is unreadable, or already at that tier or past it.
 
 ## 5. `holoZoneHost` — beast runs (DECISIONS #53-1 + amendment 1)
 

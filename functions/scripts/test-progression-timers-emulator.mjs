@@ -108,5 +108,5 @@ test('start refusals write nothing: energy, slots, unknown holobot, unauthentica
   const rich = await setup();
   const t = await startTrainingSession.run({ auth: { uid: rich }, data: { courseId: 'balanced', holobotName: 'KUMA', requestId: 'callable_t_01' } });
   const boost = t.training.statBoosts.attack;
-  assert.ok(boost >= 1 && boost <= 2); assert.deepEqual(t.training.statBoosts, { attack: boost, defense: boost, health: boost, special: boost, speed: boost });
+  assert.equal(boost, 2); assert.deepEqual(t.training.statBoosts, { attack: boost, defense: boost, health: boost, special: boost, speed: boost });
 });

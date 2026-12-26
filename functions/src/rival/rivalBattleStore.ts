@@ -210,8 +210,12 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
   const legacyPaidRef = db.doc(legacyPaidPath('rivalBattles', uid));
   // P33 A: one log line per first-time legacy settle the daily limit ruled on, written after the commit (set by the last attempt)
   let payLimitLine: { kind: 'rival_win' | 'rival_loss'; counted: boolean; capped: boolean } | undefined;
+  // One log line per committed settle that reached a new tier, same rules. paid false: the stored prize note was unreadable or already
+  // at that tier or past it.
+  let tierPrizeLine: { tier: number; paid: boolean } | undefined;
   const out = await db.runTransaction(async tx => {
     payLimitLine = undefined;
+    tierPrizeLine = undefined;
     // A settle reads the duel-healing run in the SAME first read as users/{uid}. duelHealingHost's settle reads and
     // writes both docs; a run read made later, while this transaction already held users/{uid}, could wait on that commit while the
     // commit waited on this transaction (a lock deadlock; on the emulator the timed-out read is re-sent on its closed transaction).
@@ -504,6 +508,7 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       tx.update(battleRef, r.battleUpdates);
       // P33 A: a PAID first-time legacy rival settle spends one of today's slots (a loss inside the 20 s window pays 0 and spends none)
       const paidSettle = r.battleUpdates.settlement;
+      if (paidSettle && paidSettle.tierAfter > paidSettle.tierBefore) tierPrizeLine = { tier: paidSettle.tierAfter, paid: !!paidSettle.tierPrize };
       // A malformed counter doc read today is rewritten well-formed (paid or not), so it reads as 0 from the next UTC day.
       const spent = !!legacyPaid && !payoutWithheld && !!paidSettle && (paidSettle.holosGranted ?? 0) > 0;
       if (legacyPaid && (spent || legacyPaidMalformed))
@@ -520,6 +525,7 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
   });
   // No account, battle, amount or counter value in the line; a logging fault never fails the committed settle.
   if (payLimitLine) try { console.info(JSON.stringify({ event: 'legacy_pay_limit', ...payLimitLine })); } catch { /* logging only */ }
+  if (tierPrizeLine) try { console.info(JSON.stringify({ event: 'rival_tier_prize', ...tierPrizeLine })); } catch { /* logging only */ }
   const deferred = (out as Record<string, unknown>)[THROW_AFTER_COMMIT];
   if (deferred instanceof RivalError) throw deferred;
   return out;
