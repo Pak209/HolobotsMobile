@@ -155,6 +155,13 @@ test('daily refresh boundary is 00:00 UTC; the countdown points at it', () => {
   assert.ok(!JSON.stringify(view).includes('sourceUid'));
 });
 
+test('the stored list holds another pilot\'s callsign and squad, never the account', () => {
+  const doc = P.buildPvpDaily('me', 1, [cand('account-a', 1), cand('account-b', 1)], T0);
+  assert.deepEqual(doc.opponents.map(o => [o.kind, o.sourceUid]), [['player', null], ['player', null], ['seeded', null]]);
+  assert.ok(!/account-/.test(JSON.stringify(doc.opponents.map(({ callsign, ...rest }) => rest))));
+  assert.ok(P.readPvpDaily(structuredClone(doc)), 'reads back');
+});
+
 test('attempts: one per opponent per day; stale list refuses; unknown opponent refuses', () => {
   const doc = P.buildPvpDaily('me', 1, [cand('a', 1)], T0);
   const r = P.pvpIssue(doc, 'po_20261104_0', 'rb_1', T0);

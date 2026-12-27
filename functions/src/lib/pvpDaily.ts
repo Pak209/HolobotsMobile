@@ -47,7 +47,7 @@ export type PvpSquadMember = CombatantSnapshot & { speed: number; intelligence: 
 export type PvpOpponent = {
   opponentId: string;
   kind: "player" | "seeded";
-  /** Server-only: the opponent's uid (exclusion / audit). Never in a reply. */
+  /** The opponent's uid while the list is chosen (exclusion). null in the stored list (buildPvpDaily), and never in a reply. */
   sourceUid: string | null;
   callsign: string;
   tier: number;
@@ -248,9 +248,10 @@ export function pvpDailyNeedsRefresh(doc: PvpDailyDoc | null, nowMs: number): bo
   return !doc || doc.day !== utcDay(nowMs);
 }
 
+/** The day's list as it is stored: callsigns and squads, no account ids (nothing reads them later, and an account may be deleted). */
 export function buildPvpDaily(callerUid: string, callerTier: number, candidates: readonly PvpCandidate[], nowMs: number): PvpDailyDoc {
   const day = utcDay(nowMs);
-  return { schemaVersion: PVP_DAILY_SCHEMA, day, refreshedAtMs: nowMs, callerTier, opponents: selectDailyOpponents(callerUid, callerTier, candidates, day) };
+  return { schemaVersion: PVP_DAILY_SCHEMA, day, refreshedAtMs: nowMs, callerTier, opponents: selectDailyOpponents(callerUid, callerTier, candidates, day).map((o) => ({ ...o, sourceUid: null })) };
 }
 
 export type PvpResult = "won" | "lost" | "in_progress" | null;
