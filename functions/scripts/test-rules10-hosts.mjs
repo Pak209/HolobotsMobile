@@ -163,7 +163,7 @@ test('health is one unit: no rank stretches it, the scaled rival keeps the train
   assert.equal(JSON.stringify(built({ knockout: true, live: false })), JSON.stringify(built({ live: false })));
 });
 
-test('expedition: engage answers the ask, and a won duel-rules-10 fight settles and teaches', () => withFlagsAsync({ ...ON, HOLOCITY_FIGHT_CHASE: '1', HOLOCITY_FIGHT_ATTRS: '1', HOLOCITY_ZONE_REALTIME: '1', HOLOCITY_FIGHT_REPLAY: '1', [Z.ZONE_REALTIME_FLAG]: '1' }, async () => {
+test('expedition: the duel-rules-10 ask gets exactly the duel-rules-9 issue, whatever the switch says, and that fight settles', () => withFlagsAsync({ ...ON, HOLOCITY_FIGHT_CHASE: '1', HOLOCITY_FIGHT_ATTRS: '1', HOLOCITY_ZONE_REALTIME: '1', HOLOCITY_FIGHT_REPLAY: '1', [Z.ZONE_REALTIME_FLAG]: '1' }, async () => {
   const run = async (rules) => {
     const db = fakeDb({ now: ZT }), uid = 'zone'; db.put(`users/${uid}`, { ...zonePilot({ holobots: ['ACE', 'KUMA', 'SHADOW'].map((name) => ({ name, level: 30, boostedAttributes: { attack: 600, defense: 600, health: 600, speed: 300 } })) }) });
     let n = 0; const call = (c, t) => transactExpedition(db, uid, { schemaVersion: 'zone-run-6', requestId: `q${++n}`, ...c }, t, { config: CONFIG, newId: () => 'run_10', seed: () => 1 });
@@ -175,12 +175,11 @@ test('expedition: engage answers the ask, and a won duel-rules-10 fight settles 
     const issue = db.read(`holoZoneRuns/${uid}/expeditions/run_10`).pendingFight.issue; assert.ok(e);
     return { db, uid, call, issue };
   };
-  const w = await run('duel-rules-10'); assert.equal(id(w.issue), 'duel-rules-10'); assert.equal(w.issue.rules.ko.rows.length, 4);
+  const w = await run('duel-rules-10'); assert.equal(id(w.issue), 'duel-rules-9'); assert.ok(!('ko' in w.issue.rules));
+  assert.deepEqual(w.issue, (await run('duel-rules-9')).issue); assert.deepEqual(w.issue, (await withFlagsAsync(OFF, () => run('duel-rules-10'))).issue);
   const fightId = w.issue.rulesId.split(':')[1], log = rushLog(w.issue), v = verifyFightReplay(w.issue, log, { battleId: fightId });
-  assert.equal(v.receipt.winner, 'player');
-  await w.call({ operation: 'fight_settle', runId: 'run_10', fightId, inputLog: log }, ZT + 300 + played(v.receipt.endTick));
-  assert.equal(w.db.read(`users/${w.uid}`).duelLessons ?? 0, v.lessonBits);
-  assert.equal(id((await withFlagsAsync(OFF, () => run('duel-rules-10'))).issue), 'duel-rules-9');
+  await w.call({ operation: 'fight_settle', runId: 'run_10', fightId, inputLog: log }, ZT + 300 + Math.ceil((v.receipt.endTick * 1000) / 30) + 20_000);
+  const e = w.db.read(`holoZoneRuns/${w.uid}/expeditions/run_10`); assert.deepEqual([e.pendingFight, e.lastFight.fightId], [null, fightId]);
 }));
 
 test('daily PvP: another player\'s Holobot fights with neutral lesson columns and no teaching beat', () => withFlagsAsync(ON, async () => {

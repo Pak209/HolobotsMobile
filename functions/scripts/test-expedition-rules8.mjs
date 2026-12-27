@@ -201,8 +201,8 @@ test('zone-run-6 schema: engage accepts the optional fightRules ask (6 to 10) an
   const { issue } = engage(FLAGS5, 'duel-rules-8');
   const s = entered(); withEnv(FLAGS5, () => step(s, 'engage', { duelInputs: 'duel-inputs-2', fightRules: 'duel-rules-8' }));
   assert.equal(schema(Z.advanceReply('zone-run-6', 'engage', s.r, { fightIssue: issue }, T + 1000)), true, JSON.stringify(schema.errors));
-  // the same for a duel-rules-10 issue (HOLOCITY_RULES_10 on)
-  const ten = engage({ ...FLAGS5, HOLOCITY_RULES_10: '1' }, 'duel-rules-10'); assert.equal(rid(ten.issue), 'duel-rules-10');
+  // the same for a duel-rules-10 ask: an expedition answers it with duel-rules-9, also with HOLOCITY_RULES_10 on
+  const ten = engage({ ...FLAGS5, HOLOCITY_RULES_10: '1' }, 'duel-rules-10'); assert.equal(rid(ten.issue), 'duel-rules-9');
   assert.equal(schema(Z.advanceReply('zone-run-6', 'engage', ten.s.r, { fightIssue: ten.issue }, T + 1000)), true, JSON.stringify(schema.errors));
 });
 

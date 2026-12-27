@@ -155,8 +155,8 @@ refused `unavailable` and nothing is written; status / settle that carry `storyS
 A live fight is issued with `duel-rules-10` only when the client asks for it (`fightRules: "duel-rules-10"`) and the function's
 environment has `HOLOCITY_RULES_10=1` — exactly `1`. Off, that ask gets exactly the `duel-rules-9` issue; older asks never see the
 switch. The other live-duel flags are needed as for `duel-rules-9`. A fight that was issued with it settles with it, whatever the
-switch says later. Read by `rivalBattleHost`, the daily PvP host, `arenaMatchHost`, `holoZoneHost` (Guild Court, expedition) and
-`wildDuelHost`. The rules are `src/sim/fight` (`rules.ts` `KO_DEFAULTS`, `core.ts`, `koBrain.ts`), the rows and rates by rank
+switch says later. Read by `rivalBattleHost`, the daily PvP host, `arenaMatchHost`, `holoZoneHost` (Guild Court) and
+`wildDuelHost`; an expedition answers the ask with `duel-rules-9`, because its pending fight has no end time. The rules are `src/sim/fight` (`rules.ts` `KO_DEFAULTS`, `core.ts`, `koBrain.ts`), the rows and rates by rank
 `src/lib/rules10Issue.ts`; a core is checked against `scripts/fixtures/duel-rules-10/`.
 
 Such a fight is left without a loss only until FIGHT! appears. The client says so once on the fight's own host:
