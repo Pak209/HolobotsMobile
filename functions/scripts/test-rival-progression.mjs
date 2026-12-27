@@ -100,9 +100,25 @@ test('settle win: every fielded bot gets the one-table EXP of the issued tier; b
   const kuma = s.reply.progression[1];
   // early-progression-1: KUMA's stored old-curve 400 reads as 200; its stored 350 already held LV2 (+1 point), and
   // 350 + 180 = 530 reaches LV3 (500): +3 points.
-  assert.deepEqual(kuma, { holobotId: 'kuma', expGained: 180, levelBefore: 1, levelAfter: 3, attributePoints: 4, experience: 530, nextLevelExp: 1000, rank: 'Starter' });
+  assert.deepEqual(kuma, { holobotId: 'kuma', expGained: 180, levelBefore: 1, levelAfter: 3, attributePoints: 4, experience: 530, nextLevelExp: 1000, rank: 'Starter', attributePointsGained: 4 });
   assert.deepEqual(s.battleUpdates.settlement.progression, s.reply.progression);
   assert.deepEqual(s.battleUpdates.settlement.fielded, ['ace', 'kuma']);
+});
+
+test('attributePointsGained: what the settle paid, on level-up rows only; a resend repeats it, an older record has none, v2 and v1 never show it', () => {
+  // 95 EXP at tier 0. HARE: LV2 reached by the award (3). KUMA: 350 already held LV2 (1), 445 does not reach LV3. ACE: 1,700 + 95 stays LV 4.
+  const p = profile({ holobots: [...bots(), { name: 'HARE', level: 1, experience: 150, nextLevelExp: 200, attributePoints: 5 }] });
+  const i = issue(p, ['ace', 'kuma', 'hare']);
+  const s = settle(p, i, true, ['ace', 'kuma', 'hare']);
+  const [ace, kuma, hare] = s.reply.progression;
+  assert.deepEqual([ace.levelAfter, 'attributePointsGained' in ace], [4, false]);
+  assert.deepEqual([kuma.levelBefore, kuma.levelAfter, kuma.attributePoints, kuma.attributePointsGained], [1, 2, 1, P.OWED_LEVEL_ATTRIBUTE_POINTS]);
+  assert.deepEqual([hare.levelBefore, hare.levelAfter, hare.attributePoints, hare.attributePointsGained], [1, 2, 8, P.LEVEL_UP_ATTRIBUTE_POINTS]);
+  const settled = { ...i.battle, ...s.battleUpdates };
+  assert.deepEqual(L.settleRivalBattle(p, settled, i.battle.battleId, true, T0 + 1).reply.progression, s.reply.progression);
+  const older = structuredClone(settled); for (const row of older.settlement.progression) delete row.attributePointsGained;
+  assert.ok(L.settleRivalBattle(p, older, i.battle.battleId, true, T0 + 1).reply.progression.every(row => !('attributePointsGained' in row)));
+  for (const v of ['rival-battle-2', 'rival-battle-1']) assert.equal(JSON.stringify(L.rivalReplyForVersion(s.reply, v)).includes('attributePointsGained'), false);
 });
 
 test('fielded never changes the ladder ruling: rivalWins / Buddy Units identical with and without it', () => {

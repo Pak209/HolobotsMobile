@@ -32,6 +32,13 @@ test('progression rows report the after-state; level-ups grant +3 points each', 
   assert.equal(row.rank, P.getHolobotRank(row.levelAfter)); assert.equal(row.nextLevelExp, P.calculateExperience(row.levelAfter + 1));
 });
 
+test('attributePointsGained only for a caller that asks (the rival settle): every other reply keeps its eight keys', () => {
+  const award = options => G.awardBattleExperienceRaw(profile(), ['ace'], { kind: 'beast', tier: 9, didWin: true }, NOW, options).progression[0];
+  assert.deepEqual(Object.keys(award()).sort(), ['attributePoints', 'expGained', 'experience', 'holobotId', 'levelAfter', 'levelBefore', 'nextLevelExp', 'rank']);
+  const { attributePointsGained, ...row } = award({ pointsGained: true });
+  assert.deepEqual(row, award()); assert.equal(attributePointsGained, row.attributePoints - 1, 'the legacy record reads as 1 point at LV 1');
+});
+
 test('fails closed on an unknown id or kind; withheld reports zeros and leaves holobots untouched', () => {
   assert.equal(G.awardBattleExperienceRaw(profile(), ['wolf'], { kind: 'beast', tier: 0, didWin: true }, NOW), null);
   assert.equal(G.awardBattleExperienceRaw(profile(), ['ace'], { kind: 'pvp', tier: 0, didWin: true }, NOW), null);

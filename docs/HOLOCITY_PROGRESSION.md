@@ -201,8 +201,12 @@ Reply addition (values are after the award):
 ]
 ```
 
-`levelAfter > levelBefore` is the level-up cue; `attributePoints` is the bot's new total. No row says how many
-points this settle paid.
+`levelAfter > levelBefore` is the level-up cue; `attributePoints` is the bot's new total.
+
+`attributePointsGained` (optional, **rival-battle-3 only**): on a row that went up a level, the points this settle paid: 3 for
+a level the award reached, 1 for a level the stored EXP already held. Absent on a row with no level-up, on a battle settled
+before this field existed (a resend of it too), and on every zone, arena, tournament and board reply. The levels alone do
+not say how many points were paid.
 
 `tierPrize` (optional, **rival-battle-3 only**): the settle that takes the pilot to a ladder tier (`floor(rivalWins / 10)`)
 the pilot has not held or been paid for before adds
