@@ -17,14 +17,17 @@ export type LeaderboardEntry = {
 };
 
 const EMAIL_TOKEN = /\S*@\S*/g;
+/** A name without its address-like tokens (any token with an "@"), spaces collapsed; "" when nothing else is left. */
+export function withoutAddresses(name: string): string {
+  return name.replace(EMAIL_TOKEN, " ").replace(/\s+/g, " ").trim();
+}
 /** leaderboard-no-email-1 (QA retest 2026-11-12): the public board shows a display name only, never an email. Any token with
  * an "@" is dropped ("LIVEPILOT1 live-1@pilot.test" -> "LIVEPILOT1"); nothing left reads "Unnamed pilot". No username keeps
  * the old pilot_<uid8> fallback. */
 export function publicPilotName(raw: unknown, uid: string): string {
   const name = typeof raw === "string" ? raw : raw == null ? "" : String(raw);
   if (!name.trim()) return `pilot_${uid.slice(0, 8)}`;
-  const clean = name.replace(EMAIL_TOKEN, " ").replace(/\s+/g, " ").trim();
-  return clean || "Unnamed pilot";
+  return withoutAddresses(name) || "Unnamed pilot";
 }
 
 export function projectLeaderboardEntry(uid: string, data: Record<string, unknown>): LeaderboardEntry {

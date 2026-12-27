@@ -1,5 +1,6 @@
 /** M1: host-owned public projection. No private profile/economy fields cross this boundary. */
 import { readTravelSquad } from '../acquisition/captureOwnership';
+import { publicPilotName } from '../lib/leaderboardProjection';
 import { toHolobotKey } from '../lib/mintingEconomy';
 import { loadoutRecipes, readWardrobeState, Recipe } from '../lib/wardrobe';
 
@@ -34,7 +35,7 @@ export function projectPresence(uid: string, profile: Record<string, unknown>, w
     return { holobotId, level: bot.level as number, rank: bot.rank };
   });
   const bounds = SCENE_BOUNDS[command.scene];
-  const username = typeof profile.username === 'string' && profile.username.trim() ? profile.username.trim().slice(0, 64) : `pilot_${uid.slice(0, 8)}`;
+  const username = publicPilotName(profile.username, uid).slice(0, 64);
   return { username, pilot: loadoutRecipes(readWardrobeState(wardrobe)).city, squad, deployed: [...command.deployed], pos: command.pos.map((v, i) => Math.max(bounds.min[i], Math.min(bounds.max[i], Math.round(v * 2) / 2))), yaw: ((command.yaw % 360) + 360) % 360, updatedAtMs: now, expiresAtMs: now + PRESENCE_TTL_MS };
 }
 export function prunePresence(raw: unknown, now: number): PresenceScene {
