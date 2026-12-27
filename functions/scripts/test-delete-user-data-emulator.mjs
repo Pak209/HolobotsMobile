@@ -65,6 +65,50 @@ test('deleteUserData removes orphaned Arena receipt and match subcollections', a
   assert.equal((await db.collection(`arenaBrackets/${uid}/brackets/am_orphan/receipts`).get()).size,0);
 });
 
+test('deleteUserData: what only this pilot has goes, a shared match stays without him, other pilots are untouched', async () => {
+  const uid = `del_shared_${Date.now()}`, other = `${uid.replace('shared', 'other')}`, invited = `${uid.replace('shared', 'invited')}`, NAME = 'Kestrel Nine';
+  const room = id => `${id}_${uid}`.replace(/[^A-Za-z0-9]/g, '').slice(0, 20).padEnd(20, '0');
+  const seat = (u, username, holobotName) => ({ uid: u, username, holobotName, level: 7, maxHP: 200, currentHP: 80, moves: [{ id: `pvp-${u.slice(0, 6)}-jab` }], isConnected: true });
+  for (const [u, username] of [[uid, NAME], [other, 'Mako']]) {
+    await db.doc(`users/${u}`).set({ username, holobots: [], buddyUnits: 0 });
+    await db.doc(`travelSquadCommands/${u}/receipts/r1`).set({ digest: 'x' });
+    await db.doc(`pvpDaily/${u}`).set({ schemaVersion: 'pvp-daily-1', day: '2026-12-26' });
+    await db.doc(`leaderboard/${u}`).set({ username });
+    await db.doc(`battle_pool_entries/${u}`).set({ userId: u, username, isActive: true });
+    await db.doc(`battle_pool_entries/web_${u}`).set({ userId: u, username, isActive: false });   // the web client's own ids
+    await db.doc(`fightPlausibilityFlags/${u}_b1`).set({ uid: u, battleId: 'b1' });
+  }
+  await db.doc(`users/${invited}`).set({ username: 'New', holobots: [], referredBy: uid });
+  const [asP1, asP2, waiting, foreign] = ['aa', 'bb', 'cc', 'dd'].map(room);
+  const rooms = { [asP1]: [seat(uid, NAME, 'ACE'), seat(other, 'Mako', 'KUMA'), 'active'], [asP2]: [seat(other, 'Mako', 'KUMA'), seat(uid, NAME, 'ACE'), 'completed'],
+    [waiting]: [seat(uid, NAME, 'ACE'), seat('', '', ''), 'waiting'], [foreign]: [seat(other, 'Mako', 'KUMA'), seat(invited, 'New', 'ERA'), 'active'] };
+  for (const [id, [p1, p2, status]] of Object.entries(rooms)) {
+    await db.doc(`battle_rooms/${id}`).set({ roomId: id, status, winner: status === 'completed' ? 'p1' : null, players: { p1, p2 }, battleLog: [{ message: `${p1.username} used Jab.` }] });
+    await db.doc(`pvpRoomSeats/${id}`).set({ schemaVersion: 'pvp-room-fighters-1', roomId: id, byUid: Object.fromEntries([p1, p2].filter(p => p.uid).map(p => [p.uid, { fighters: {} }])) });
+  }
+  const read = async path => (await db.doc(path).get()).data();
+  const foreignBefore = [await read(`battle_rooms/${foreign}`), await read(`pvpRoomSeats/${foreign}`)];
+  await deleteUserData(db, uid);
+  for (const path of [`users/${uid}`, `travelSquadCommands/${uid}/receipts/r1`, `pvpDaily/${uid}`, `leaderboard/${uid}`, `battle_pool_entries/${uid}`, `battle_pool_entries/web_${uid}`,
+    `fightPlausibilityFlags/${uid}_b1`, `battle_rooms/${waiting}`, `pvpRoomSeats/${waiting}`]) assert.equal(await read(path), undefined, path);
+  for (const path of [`users/${other}`, `travelSquadCommands/${other}/receipts/r1`, `pvpDaily/${other}`, `leaderboard/${other}`, `battle_pool_entries/${other}`, `battle_pool_entries/web_${other}`,
+    `fightPlausibilityFlags/${other}_b1`]) assert.notEqual(await read(path), undefined, path);
+  assert.deepEqual([await read(`battle_rooms/${foreign}`), await read(`pvpRoomSeats/${foreign}`)], foreignBefore);
+  for (const [id, mine, his, status] of [[asP1, 'p1', 'p2', 'abandoned'], [asP2, 'p2', 'p1', 'completed']]) {
+    const kept = await read(`battle_rooms/${id}`), seats = await read(`pvpRoomSeats/${id}`);
+    assert.doesNotMatch(JSON.stringify([kept, seats]), new RegExp(`${uid}|${NAME}`));
+    assert.deepEqual([kept.status, kept.players[mine].uid, kept.players[mine].holobotName, kept.players[his].username, kept.players[his].uid], [status, '', 'ACE', 'Mako', other]);
+    assert.deepEqual(Object.keys(seats.byUid), [other]);
+  }
+  const guest = await read(`users/${invited}`);
+  assert.deepEqual([guest.username, guest.referredBy], ['New', 'deleted_account'], 'still one invite code for each account');
+  await deleteUserData(db, uid);   // sent again after a break: nothing left to do, nothing else touched
+  assert.deepEqual([await read(`battle_rooms/${foreign}`), await read(`pvpRoomSeats/${foreign}`)], foreignBefore);
+  // the other pilot leaves too: the matches they shared belong to nobody any more
+  await deleteUserData(db, other);
+  for (const id of [asP1, asP2]) { assert.equal(await read(`battle_rooms/${id}`), undefined); assert.equal(await read(`pvpRoomSeats/${id}`), undefined); }
+});
+
 after(()=>db.terminate());
 
 // Critic review 2026-10-17 S11: a data-field ID token is verified with checkRevoked; request.auth needs no token.
