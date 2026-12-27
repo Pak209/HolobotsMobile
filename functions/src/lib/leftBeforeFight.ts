@@ -58,7 +58,7 @@ export function fightMarkReply(fight: FightMark, isNew: boolean, closedBy?: stri
 
 /** The free leaves of an account's duel-rules-10 fights by UTC day: how many of each kind of fight, and how many of all came late. Server only,
  * at freeLeavesPath, deleted with the account. */
-export type FreeLeaveKind = 'rival' | 'arena' | 'court' | 'wild';
+export type FreeLeaveKind = 'rival' | 'arena' | 'court' | 'wild' | 'cup';
 type FreeLeaveDay = Partial<Record<FreeLeaveKind | 'late', number>>;
 /**
  * What the host drew for a fight: its seed, and for a rival the draws behind the opponent. A duel-rules-10 fight that was left for free is

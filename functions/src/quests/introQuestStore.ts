@@ -1,6 +1,7 @@
 import { Firestore, Transaction } from 'firebase-admin/firestore';
 import { ArenaError, readArenaMatchRecord } from '../arena/arenaMatchStore';
 import { playerWonABout, readArenaBracket } from '../story/arenaBracket';
+import { CUP_LIVE_PLAYER_ID, CupLiveError, readCupLive } from '../story/cupLive';
 import { StoryError } from '../story/storyFlags';
 import { claimIntroStep, INTRO_QUEST_STEPS, IntroQuestError, introStatusReply, readIntroQuestState, readRivalWinsForQuest, validateIntroCommand } from '../lib/introQuests';
 
@@ -33,7 +34,12 @@ async function hasCaptured(db: Firestore, tx: Transaction, uid: string, holobotI
 export const INTRO_ARENA_MATCH_LIMIT = 100;
 
 /** C7.25 / P34: whether the pilot won at least one bout in this cup, from its server-only bracket (arenaBrackets/{uid}/brackets), recomputed before it is trusted. */
-async function wonACupBout(db: Firestore, tx: Transaction, uid: string, matchId: string): Promise<boolean> {
+async function wonACupBout(db: Firestore, tx: Transaction, uid: string, matchId: string, live: boolean): Promise<boolean> {
+  if (live) { // cup-live-1: only a bout the host replayed counts
+    const saved = await tx.get(db.doc(`arenaBrackets/${uid}/live/${matchId}`));
+    try { return saved.exists && readCupLive(saved.data()).rows.some(r => r.how === 'live' && r.winnerId === CUP_LIVE_PLAYER_ID); }
+    catch (e) { if (e instanceof CupLiveError) return false; throw e; }
+  }
   const snap = await tx.get(db.doc(`arenaBrackets/${uid}/brackets/${matchId}`));
   if (!snap.exists) return false;
   try {
@@ -56,17 +62,17 @@ async function wonACupBout(db: Firestore, tx: Transaction, uid: string, matchId:
  */
 async function hasArenaWinSince(db: Firestore, tx: Transaction, uid: string, sinceMs: number): Promise<boolean> {
   const snap = await tx.get(db.collection(`arenaMatches/${uid}/matches`).where('closedAtMs', '>', sinceMs).orderBy('closedAtMs', 'desc').limit(INTRO_ARENA_MATCH_LIMIT));
-  const cups: string[] = [];
+  const cups: { matchId: string; live: boolean }[] = [];
   for (const doc of snap.docs) {
     try {
       const m = readArenaMatchRecord(doc.data(), doc.id);
       if (m.state === 'settled' && m.settlementReceipt.outcome === 'win') return true;
-      if (m.tournament && m.bracket) cups.push(m.matchId);
+      if (m.tournament && m.bracket) cups.push({ matchId: m.matchId, live: m.bracket.live === true });
     } catch (e) {
       if (!(e instanceof ArenaError)) throw e;
     }
   }
-  for (const matchId of cups) if (await wonACupBout(db, tx, uid, matchId)) return true;
+  for (const cup of cups) if (await wonACupBout(db, tx, uid, cup.matchId, cup.live)) return true;
   return false;
 }
 

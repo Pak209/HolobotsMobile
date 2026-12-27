@@ -2,6 +2,8 @@ import { arenaFighterSnapshot } from '../lib/arenaFighterSnapshot';
 import { expeditionOpen } from '../lib/arenaActivity';
 import { cupEntryAdmission, cupOpponentLevel, cupTierAllowed, tournamentIndex, tournamentLevel, ARENA_TOURNAMENT_SCHEMA } from '../story/arenaTournament';
 import { StoryError } from '../story/storyFlags';
+import { CUP_LIVE_ENTRY_TTL_MS, CUP_LIVE_RANK_TIER, CUP_LIVE_SCHEMA, cupLiveEnabled } from '../story/cupLive';
+import { cupLiveLineupOk, cupLivePins, cupLivePinsOk } from '../story/cupLiveIssue';
 import { PilotRankError } from '../account/pilotRank';
 /** Durable economy/HP receipts for the client-observed CPU practice sim (#56/#58).
  * This binds admission and settlement; it does NOT prove the simulated combat happened.
@@ -31,6 +33,7 @@ import { FIGHT_ATTRS_FLAG, FIGHT_CHASE_FLAG, FIGHT_INPUTS_CAPABILITY_FIELD, FIGH
 import { FightReplayError, FightReplayVerdict, readIssue, verifyFightReplay } from '../sim/fight/replay';
 import { isLiveFightRulesAsk, rulesAskFlags } from '../lib/rules9Issue';
 import { duelLessonUpdates, liveWinFloorMs, rules10Granted, rules10Input } from '../lib/rules10Issue';
+import { RULES_SCHEMA_10 } from '../sim/fight/rules';
 import { isRules10Id } from '../sim/fight/rules10';
 import { equippedSignatureFor } from '../lib/signatureMoves';
 import { buildFightReplayIssue, inputLogCombatant } from '../rival/fightReplayIssue';
@@ -84,7 +87,7 @@ export function arenaLiveOpponentLevel(tierId: string, fixedLevel: number, entra
   const lv = Number.isSafeInteger(entrantLevel) ? entrantLevel : 1;
   return Math.max(1, Math.min(ARENA_ROOKIE_LIVE_MAX_LEVEL, lv));
 }
-export type ArenaMatchOptions = { arenaFightReplay?: boolean; fightChase?: boolean; fightAttrs?: boolean; fightSeed?: () => string };
+export type ArenaMatchOptions = { arenaFightReplay?: boolean; cupLive?: boolean; fightChase?: boolean; fightAttrs?: boolean; fightSeed?: () => string };
 export function arenaFightReplayEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env[ARENA_FIGHT_REPLAY_FLAG] === '1' && env[FIGHT_REPLAY_FLAG] === '1';
 }
@@ -142,7 +145,7 @@ const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFi
 const whole = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0;
 const terminal = (m: Match) => ['settled', 'cancelled', 'expired'].includes(m.state);
 const fail = (code: string): never => { throw new ArenaError(code); };
-function command(raw: unknown): Command {
+function command(raw: unknown, cupLive: boolean): Command {
   if (!object(raw) || raw.schemaVersion !== ARENA_MATCH_SCHEMA) return fail('invalid_request');
   const fields: Record<string, string[]> = {
     issue: ['requestId','tierId','paymentMethod','holobotId','opponentName','tournamentId','duelSchema',FIGHT_INPUTS_CAPABILITY_FIELD,FIGHT_RULES_CAPABILITY_FIELD],
@@ -162,9 +165,11 @@ function command(raw: unknown): Command {
     }
     // Opt-in: a host-resolved CPU fight (arena plan + send). A cup match always settles through the host bracket.
     if (raw.duelSchema !== undefined && (raw.duelSchema !== DUEL_RECEIPT_SCHEMA || raw.tournamentId !== undefined)) return fail('invalid_request');
-    // arena-live-1: the live-duel capability (the rival host's `duelInputs`) and the duel-rules-6 ask; never on a cup issue.
-    if (raw[FIGHT_INPUTS_CAPABILITY_FIELD] !== undefined && (raw[FIGHT_INPUTS_CAPABILITY_FIELD] !== FIGHT_INPUTS_SCHEMA || raw.tournamentId !== undefined)) return fail('invalid_request');
-    if (raw[FIGHT_RULES_CAPABILITY_FIELD] !== undefined && (!isLiveFightRulesAsk(raw[FIGHT_RULES_CAPABILITY_FIELD]) || raw.tournamentId !== undefined)) return fail('invalid_request');
+    // arena-live-1: the live-duel capability (the rival host's `duelInputs`) and the duel-rules-6 ask. On a cup issue both or neither, only
+    // the ask for duel-rules-10, and only while cup-live-1 is on (story/cupLive): refused here before any charge, so the app asks again for the automatic cup.
+    const liveCup = raw.tournamentId !== undefined && cupLive && raw[FIGHT_INPUTS_CAPABILITY_FIELD] !== undefined && raw[FIGHT_RULES_CAPABILITY_FIELD] === RULES_SCHEMA_10;
+    if (raw[FIGHT_INPUTS_CAPABILITY_FIELD] !== undefined && (raw[FIGHT_INPUTS_CAPABILITY_FIELD] !== FIGHT_INPUTS_SCHEMA || (raw.tournamentId !== undefined && !liveCup))) return fail('invalid_request');
+    if (raw[FIGHT_RULES_CAPABILITY_FIELD] !== undefined && (!isLiveFightRulesAsk(raw[FIGHT_RULES_CAPABILITY_FIELD]) || (raw.tournamentId !== undefined && !liveCup))) return fail('invalid_request');
     const tier = getArenaTier(raw.tierId)!;
     const pool = tier.id === 'rookie' ? [...tier.opponentPool,'KUMA','SHADOW'] : [...tier.opponentPool];
     if (!pool.includes(raw.opponentName)) return fail('invalid_request');
@@ -209,6 +214,7 @@ function match(raw: unknown, id: string): Match {
     catch { return fail('unavailable'); }
   }
   if (raw.partBoosts !== undefined && (raw.tournament === undefined || !object(raw.partBoosts) || ['attack','defense','speed','special','hp'].some(k => !whole((raw.partBoosts as Data)[k])))) return fail('unavailable');
+  if (raw.cupLive !== undefined && (raw.tournament === undefined || raw.duel !== undefined || !cupLivePinsOk(raw.cupLive))) return fail('unavailable');
   if (raw.bracket !== undefined && (!object(raw.bracket) || raw.bracket.schemaVersion !== 'arena-bracket-1'
     || raw.bracket.matchId !== id || !whole(raw.bracket.boundAtMs) || raw.bracket.boundAtMs < raw.issuedAtMs)) return fail('unavailable');
   assertFiniteTree(raw);
@@ -359,6 +365,7 @@ function reply(stored: Match, alreadyProcessed = false) {
   return { schemaVersion: ARENA_MATCH_SCHEMA, matchId: m.matchId, alreadyProcessed, ...resolver, ...(duelReceipt ? { duelReceipt } : {}), ...(fightReceipt ? { [FIGHT_RECEIPT_FIELD]: fightReceipt } : {}), ...(progression ? { progression } : {}), ...firstWin, match: {
     ...m, entrant: { ...m.entrant, ...arenaFighterSnapshot({holobotId:m.entrant.holobotId,level:m.entrant.level}, tier) },
     opponent: { ...m.opponent, ...arenaFighterSnapshot({holobotId:m.opponent.holobotId,level:m.opponent.level}, tier) },
+    ...(m.cupLive ? { cupLive: { schemaVersion: CUP_LIVE_SCHEMA, fightRules: m.cupLive.fightRules } } : {}), // replaces the stored pins: the gear stays on the host
   } };
 }
 function guardOtherActivities(rival: Data|undefined, zone: Data|undefined, duel: Data|undefined, now: number) {
@@ -483,7 +490,7 @@ async function sweepExpiredLiveMatch(firestore: Firestore, uid: string, nowMs: n
 }
 
 export async function transactArenaMatch(firestore: Firestore, uid: string, raw: unknown, nowMs = Date.now(), options: ArenaMatchOptions = {}) {
-  const c = command(raw);
+  const c = command(raw, options.cupLive ?? cupLiveEnabled());
   if (!whole(nowMs)) return fail('invalid_request');
   const generatedId = `am_${randomBytes(16).toString('hex')}`; // Stable across transaction retries.
   const duelSeed = randomBytes(4).readUInt32LE(0); // Resolver seed: pinned here, never disclosed before settle.
@@ -572,7 +579,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         let keptRest: ReturnType<typeof takeKeptFight>['rest'];
         // arena-live-1: a live duel when the flag is on and the client declares duel-inputs-2 (the rival rule: the capability only opts
         // INTO the verified mode). A lineup the fight core cannot express (no kit / profile row) keeps the next mode down.
-        if (arenaFightReplay && c[FIGHT_INPUTS_CAPABILITY_FIELD] === FIGHT_INPUTS_SCHEMA) {
+        if (!tournament && arenaFightReplay && c[FIGHT_INPUTS_CAPABILITY_FIELD] === FIGHT_INPUTS_SCHEMA) {
           if (Math.floor(hp) <= 0) return fail('holobot_ko');
           const tempo = rules6Asked && fightChase && fightAttrs;
           const liveOpponent = playerCombatant(c.opponentName.toLowerCase(), {name:c.opponentName,level:arenaLiveOpponentLevel(tier.id,tier.opponentLevel,player.level)});
@@ -587,7 +594,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         }
         // rival-live-only (Pak 2026-11-11), the rival host's rule: a live-only client (duel-inputs-2 + the duel-rules-6 ask, no
         // duelSchema) that cannot get an input-log match is refused here, before the fee, the match, the request row or the lease.
-        if (!resolverDuel && c[FIGHT_INPUTS_CAPABILITY_FIELD] === FIGHT_INPUTS_SCHEMA && rules6Asked && c.duelSchema === undefined)
+        if (!tournament && !resolverDuel && c[FIGHT_INPUTS_CAPABILITY_FIELD] === FIGHT_INPUTS_SCHEMA && rules6Asked && c.duelSchema === undefined)
           throw new ArenaError('live_unavailable', undefined, arenaFightReplay ? 'lineup_unsupported' : 'replay_off');
         if (!resolverDuel && c.duelSchema === DUEL_RECEIPT_SCHEMA) {
           if (Math.floor(hp) <= 0) return fail('holobot_ko');
@@ -597,14 +604,19 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         }
         // A cup has no opt-in (the host always plays its bracket), so its parts are pinned here for the bracket to use at start.
         const cupParts = tournament ? equippedPartBoosts(profile,c.holobotId) : undefined;
+        // cup-live-1: a cup fought live pins the rules asked for and the whole gear; a lineup it cannot express is refused before the fee.
+        const cupLive = tournament && c[FIGHT_INPUTS_CAPABILITY_FIELD] !== undefined ? cupLivePins(profile,c.holobotId,c[FIGHT_RULES_CAPABILITY_FIELD]) : undefined;
+        if (cupLive && !cupLiveLineupOk(uid,{rankTier:CUP_LIVE_RANK_TIER[tournament!.tournamentId],entrant:player,pins:cupLive,playerHealth:hp,opponentLevel,
+          flags:{chase:fightChase,attrs:fightAttrs,rivalScale:rivalScalingEnabled(),lessonBits:0}})) throw new ArenaError('live_unavailable',undefined,'lineup_unsupported');
         const m: Match = {
           schemaVersion:ARENA_MATCH_SCHEMA,matchId:generatedId,requestId:c.requestId,state:'issued',tierId:tier.id as ArenaTierId,
-          issuedAtMs:nowMs,expiresAtMs:nowMs+ARENA_MATCH_TTL_MS,startedAtMs:null,closedAtMs:null,
+          issuedAtMs:nowMs,expiresAtMs:nowMs+(cupLive ? CUP_LIVE_ENTRY_TTL_MS : ARENA_MATCH_TTL_MS),startedAtMs:null,closedAtMs:null,
           entrant:{...player,name:owned.name,currentHealth:entrantHp,nextLevelExp:calculateExperience(player.level+1)},opponent:{...matchOpponent,name:c.opponentName},
           entryReceipt:{matchId:generatedId,method:c.paymentMethod,amount,balanceBefore:before,balanceAfter:before-amount,chargedAtMs:nowMs,...(starterFree ? {starterFree:true} : {})},
           // early-progression-1: a live match quotes the win-bonus cap (its win multiplier comes from the verified receipt).
           rules:{version:'arena-economy-legacy-1',entryFeeHolos:tier.entryFeeHolos,...getArenaBaseRewards(tier),blueprints:getArenaBlueprintAmount(tier),comboBonus:BATTLE_COMBO_BONUS,perfectDefenseBonus:BATTLE_PERFECT_DEFENSE_BONUS,lossExpFraction:BATTLE_LOSS_EXP_FRACTION,lossSyncFraction:BATTLE_LOSS_SYNC_FRACTION,maxPerformanceEvents:MAX_PERFORMANCE_EVENTS,expBoosterMultiplier:EXP_BOOSTER_MULTIPLIER,
             ...(resolverDuel?.mode === FIGHT_REPLAY_MODE ? {winBonusCap:LIVE_WIN_BONUS_CAP} : {})},
+          ...(cupLive ? {cupLive} : {}),
           settlementReceipt:null,...(tournament ? {tournament} : {}),...(cupParts && partBoostsChangeFight(cupParts) ? {partBoosts:cupParts} : {}),...(resolverDuel ? {duel:resolverDuel} : {}),
         };
         match(m,generatedId);
