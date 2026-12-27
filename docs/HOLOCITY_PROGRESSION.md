@@ -426,6 +426,11 @@ holobots, blueprints, travelSquad, blueprintTiers, buddyUnits{light, medium, hea
 no version) are unchanged: one-off proof against the `origin/main` callable on the emulator, 384 calls (96
 profiles × 4 request forms), replies and the post-call user doc byte-identical.
 
+**Optional `training` (desktop-training-1), opt-in.** A plain read may send `"training": true`. The reply then carries, on
+every version, `training`: `null` (no drill) or `{ "courseId", "holobotName", "endsAtMs", "ready" }`, where `ready: true` means
+the drill has run out and waits to be collected. The key is left out when it was not asked for, and when the stored
+`progressionTimers` record is malformed (`desktop/desktopTraining.ts`). The two acks refuse the key, as they refuse `pilotLook`.
+
 Optional mobile follow-up (not changed here): `HolobotStatsModal.tsx` (lines 140, 160–163) shows the
 **unleveled** base + boost via `getHolobotBaseProfile`, so that modal does not scale with level; parity with
 TrainingScreen would use `getHolobotDisplayStats`.
