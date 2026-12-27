@@ -145,10 +145,31 @@ test('a log that does not replay closes the cup without pay; one that cannot be 
   assert.deepEqual([w.match().state, w.lease().open, w.user().holosTokens], ['cancelled', false, 950]);
 });
 
-test('a bout that ran out closes the cup before the refusal', async () => {
-  const w = await cup(), b = await w.bout(w.started.cup, 10_000);
+test('a bout that ran out after FIGHT! closes the cup before the refusal', async () => {
+  const w = await cup(), b = await w.bout(w.started.cup, 10_000); await w.call({ operation: 'fight_started', battleId: b.battleId }, 14_000);
   await assert.rejects(w.call({ operation: 'settle', battleId: b.battleId, inputLog: rush(b.duel) }, 10_001 + C.CUP_LIVE_BOUT_TTL_MS), code('bout_expired'));
   assert.equal(w.lease().open, false);
+});
+
+const HOUR = 3_600_000;
+test('back later the same day: the cup waits, a bout closed by the app in the countdown comes again, and the cup can still be given up', async () => {
+  for (const how of ['resume', 'bout', 'leave']) {
+    const w = await cup(), b = await w.bout(w.started.cup, 10_000);
+    let r = how === 'bout' ? undefined : await w.call({ operation: how, ...(how === 'leave' ? { battleId: b.battleId, leftBeforeFight: true } : {}) }, 9 * HOUR);
+    if (r) assert.deepEqual([r.cup.phase, r.cup.open, r.free], ['ready', null, how === 'leave' ? true : undefined]);
+    const again = await w.call({ operation: 'bout', requestId: 'req_evening_1', expectedRound: w.started.cup.round }, 9 * HOUR + 1_000);
+    assert.deepEqual([again.duel.seed, again.opponentId], [b.duel.seed, b.opponentId]); assert.deepEqual(FREE(w).days[DAY], { cup: 1, late: 1 });
+    assert.equal((await w.call({ operation: 'settle', battleId: again.battleId, inputLog: rush(again.duel) }, 9 * HOUR + 60_000)).cup.phase, 'ready');
+    r = await w.call({ operation: 'give_up' }, 23 * HOUR); assert.deepEqual([r.cup.phase, r.cup.endedBy, w.lease().open], ['forfeited', 'gave_up', false]);
+  }
+});
+
+test('a bout that ran out unmarked: a late result is refused and nothing is written; a leave that says it was after FIGHT!, or a fourth time a day, loses', async () => {
+  const w = await cup(), b = await w.bout(w.started.cup, 10_000), late = 10_001 + C.CUP_LIVE_BOUT_TTL_MS, before = dump(w.db);
+  await assert.rejects(w.call({ operation: 'settle', battleId: b.battleId, inputLog: rush(b.duel) }, late), code('unknown_bout')); assert.equal(dump(w.db), before);
+  await assert.rejects(w.call({ operation: 'leave', battleId: b.battleId }, late), code('bout_expired')); assert.equal(w.lease().open, false);
+  const v = await cup(); let c = v.started.cup;
+  for (let n = 1; n <= 4; n++) { await v.bout(c, n * HOUR); c = (await v.call({ operation: 'resume' }, n * HOUR + HOUR / 2)).cup; assert.equal(c.phase, n <= 3 ? 'ready' : 'forfeited'); }
 });
 
 test('the sweep closes a live cup nobody came back to, and leaves one that still has time', async () => {

@@ -41,6 +41,7 @@ test('off by default; ON only for exactly "1" together with the live duel and du
 
 test('the time limits fit together: four bouts in one entry, a full 180 s fight in the least time left', () => {
   assert.ok(4 * C.CUP_LIVE_BOUT_TTL_MS <= C.CUP_LIVE_ENTRY_TTL_MS);
+  assert.equal(C.CUP_LIVE_ENTRY_TTL_MS, 24 * 60 * MIN, 'paid in the morning, fought in the evening');
   assert.ok(180_000 < C.CUP_LIVE_MIN_LEFT_MS && C.CUP_LIVE_MIN_LEFT_MS < C.CUP_LIVE_BOUT_TTL_MS);
   assert.ok(C.CUP_LIVE_DUEL_RESEND_MS < C.CUP_LIVE_BOUT_TTL_MS);
 });
@@ -100,9 +101,9 @@ test('bout: refused for a wrong round, a bad id, an entry that is ending or over
   assert.equal(late.open.expiresAtMs, s.expiresAtMs, 'a bout never outlives the paid entry');
 });
 
-test('three wins from a bye win the cup; between two bouts a quarter of the health comes back, never above the entry', () => {
+test('three wins from a bye win the cup; between two bouts half of the health comes back, never above the entry', () => {
   let s = start(), now = T0;
-  for (const [n, hp, next, rows, left] of [[1, 100, 120, 5, 4], [2, 60, 97, 7, 2], [3, 10, 10, 8, 1]]) { // 150 at most, 120 at the entry
+  for (const [n, hp, next, rows, left] of [[1, 100, 120, 5, 4], [2, 20, 95, 7, 2], [3, 10, 10, 8, 1]]) { // 150 at most, 120 at the entry
     s = ok(open(s, n, now)); now += 60_000;
     s = ok(settle(s, n, won(hp), now));
     assert.deepEqual([s.rows.length, s.remaining.length, s.player.currentHealth], [rows, left, next]);
@@ -116,13 +117,13 @@ test('three wins from a bye win the cup; between two bouts a quarter of the heal
   assert.throws(() => open(s, 4, now), code('cup_over'));
 });
 
-test('the next rival gets the same quarter back, those who are out get nothing', () => {
-  assert.equal(C.CUP_LIVE_REST_SHARE, 0.25);
+test('the next rival gets the same half back, those who are out get nothing', () => {
+  assert.deepEqual(C.CUP_LIVE_REST, { player: 0.5, rival: 0.5 });
   const s = settle(open(start(), 1), 1, won(), T0 + MIN), after = new Map(s.rows.flatMap(r => [[r.leftId, r.leftHealth], [r.rightId, r.rightHealth]]));
   let hurt = 0;
   for (const c of s.citizens) {
     const hp = after.get(c.entrantId), rests = s.remaining.includes(c.entrantId);
-    assert.equal(c.currentHealth, rests ? Math.min(100, hp + 25) : hp); if (rests && hp < 100) hurt++;
+    assert.equal(c.currentHealth, rests ? Math.min(100, hp + 50) : hp); if (rests && hp < 100) hurt++;
   }
   assert.ok(hurt > 0);
 });

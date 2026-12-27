@@ -9,7 +9,7 @@
  * Rules kept from the automatic cup (story/arenaBracket.ts): nine entrants, the last two of the draw play in, HP carries between
  * rounds, bouts of two citizens are resolved by the host with the resolver, one pay at the end of the cup.
  * New: the host never plays the player's bout, it waits for a verified fight; between two bouts a part of the health comes back
- * (CUP_LIVE_REST_SHARE); every bout is a duel-rules-10 fight against a rival of the cup's rank (CUP_LIVE_RANK_TIER); a bout may be
+ * (CUP_LIVE_REST); every bout is a duel-rules-10 fight against a rival of the cup's rank (CUP_LIVE_RANK_TIER); a bout may be
  * left until FIGHT! (lib/leftBeforeFight) and is then the same fight again, after FIGHT! leaving loses the cup.
  *
  * Nothing here pays, charges or reads a price.
@@ -36,13 +36,14 @@ export function cupLiveEnabled(env: Record<string, string | undefined> = process
 
 /** The rival's rank in each cup, as the rival tier that picks it (rival/fightReplayIssue.fightRankForTier): Starter, Champion, Rare, Elite. */
 export const CUP_LIVE_RANK_TIER: Readonly<Record<TournamentId, number>> = Object.freeze({ starter: 2, champion: 4, rare: 6, legends: 8 });
-/** Between two bouts everyone who is still in gets this part of their full health back, never above what they entered the cup with. */
-export const CUP_LIVE_REST_SHARE = 0.25;
+/** The part of their full health that comes back between two bouts, never above what they entered the cup with: the player, and every citizen still in. */
+export const CUP_LIVE_REST: Readonly<{ player: number; rival: number }> = Object.freeze({ player: 0.5, rival: 0.5 });
 
 /** One bout, from the host's issue to its last accepted settle. A fight is at most 180 s (rules maxTicks 5400 at 30 ticks a second). */
 export const CUP_LIVE_BOUT_TTL_MS = 10 * 60_000;
-/** The whole paid entry, from the payment: four bouts of 10 min plus 5 min to walk in. The automatic cup has 30 min. */
-export const CUP_LIVE_ENTRY_TTL_MS = 45 * 60_000;
+/** The whole paid entry, from the payment: a day, so a player who leaves can come back in the evening. The automatic cup has 30 min. The
+ * entry holds the account's Arena lease as long; giving the cup up frees it at any time. */
+export const CUP_LIVE_ENTRY_TTL_MS = 24 * 60 * 60_000;
 /** No new bout when less than this is left of the entry: a full 180 s fight, its countdown and its send must still fit. */
 export const CUP_LIVE_MIN_LEFT_MS = 4 * 60_000;
 /** The fight block (with its seed) is served again to the same request only this long after its issue. Later it stays hidden, so a
@@ -191,11 +192,11 @@ function closeRound(s: CupLiveState, mine: CupLiveRow | null): CupLiveState {
   return next;
 }
 
-/** The rest between two bouts (CUP_LIVE_REST_SHARE): the player and every citizen still in. The rows keep the health of the bout. */
+/** The rest between two bouts (CUP_LIVE_REST): the player and every citizen still in. The rows keep the health of the bout. */
 function rest(s: CupLiveState): void {
-  const after = (hp: number, max: number, entry: number) => Math.max(hp, Math.min(entry, hp + Math.floor(max * CUP_LIVE_REST_SHARE)));
-  s.player.currentHealth = after(s.player.currentHealth, s.player.maxHealth, s.player.entryHealth);
-  for (const c of s.citizens) if (s.remaining.includes(c.entrantId)) c.currentHealth = after(c.currentHealth, c.fighter.maxHealth, c.fighter.currentHealth ?? c.fighter.maxHealth);
+  const after = (hp: number, max: number, entry: number, share: number) => Math.max(hp, Math.min(entry, hp + Math.floor(max * share)));
+  s.player.currentHealth = after(s.player.currentHealth, s.player.maxHealth, s.player.entryHealth, CUP_LIVE_REST.player);
+  for (const c of s.citizens) if (s.remaining.includes(c.entrantId)) c.currentHealth = after(c.currentHealth, c.fighter.maxHealth, c.fighter.currentHealth ?? c.fighter.maxHealth, CUP_LIVE_REST.rival);
 }
 
 // ---- Start ----
@@ -353,20 +354,23 @@ export function markCupBout(s: CupLiveState, battleId: string, nowMs: number): {
   return { state, reply: fightMarkReply({}, true) };
 }
 
-/** Leaving the open bout. `free` is the caller's ruling (lib/leftBeforeFight.ruleLeave): the bout is given back, and the next open brings the
- * same fight (cupBoutSeed) under a new id. Any other leave loses the bout and ends the cup. */
+/** The open bout is given back: it was not fought, and the next open brings the same fight (cupBoutSeed) under a new id. */
+export function giveBackBout(s: CupLiveState): CupLiveState {
+  if (!s.open) throw new CupLiveError('no_bout_open');
+  const state = structuredClone(s);
+  state.freeLeaves = [...state.freeLeaves, { battleId: s.open.battleId, requestId: s.open.requestId }].slice(-CUP_LIVE_LEAVES_KEPT);
+  state.open = null; state.phase = 'ready';
+  return state;
+}
+
+/** Leaving the open bout. `free` is the caller's ruling (lib/leftBeforeFight.ruleLeave): the bout is given back. Any other leave loses the bout and ends the cup. */
 export function leaveCupBout(s: CupLiveState, battleId: string, free: boolean, nowMs: number): { state: CupLiveState; free: boolean; alreadyProcessed: boolean } {
   if (s.freeLeaves.some(f => f.battleId === battleId)) return { state: s, free: true, alreadyProcessed: true };
   if (s.rows.some(r => r.battleId === battleId)) return { state: s, free: false, alreadyProcessed: true };
   if (over(s)) throw new CupLiveError('cup_over');
   const open = s.open;
   if (!open || open.battleId !== battleId) throw new CupLiveError('unknown_bout');
-  if (free && nowMs <= open.expiresAtMs) {
-    const state = structuredClone(s);
-    state.freeLeaves = [...state.freeLeaves, { battleId: open.battleId, requestId: open.requestId }].slice(-CUP_LIVE_LEAVES_KEPT);
-    state.open = null; state.phase = 'ready';
-    return { state, free: true, alreadyProcessed: false };
-  }
+  if (free && nowMs <= open.expiresAtMs) return { state: giveBackBout(s), free: true, alreadyProcessed: false };
   return { state: loseOpenBout(s, nowMs > open.expiresAtMs ? 'bout_expired' : 'bout_left', nowMs), free: false, alreadyProcessed: false };
 }
 

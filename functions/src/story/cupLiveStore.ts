@@ -25,7 +25,7 @@ import { ARENA_BRACKET_SCHEMA } from './arenaBracket';
 import { gatheringRoster } from './arenaGathering';
 import { ARENA_TOURNAMENT_SCHEMA, tournamentAdmission } from './arenaTournament';
 import { createCupLive, CUP_LIVE_PLAYER_ID, CUP_LIVE_RANK_TIER, CUP_LIVE_SCHEMA, CupBoutResult, cupBoutResult, cupBoutSeed, cupLiveClose, CupLiveCommand, cupLiveEnabled, CupLiveError, cupLiveOrder,
-  CupLiveState, cupLiveView, expireCupLive, giveUpCup, leaveCupBout, markCupBout, nextCupBout, openCupBout, readCupLive, settleCupBout, validateCupLiveCommand } from './cupLive';
+  CupLiveOpenBout, CupLiveState, cupLiveView, expireCupLive, giveBackBout, giveUpCup, leaveCupBout, markCupBout, nextCupBout, openCupBout, readCupLive, settleCupBout, validateCupLiveCommand } from './cupLive';
 import { cupBoutDuel } from './cupLiveIssue';
 import { readStoryFlags, StoryError, storyFlagsForReply } from './storyFlags';
 import { transactTournamentResult } from './tournamentResultStore';
@@ -105,7 +105,15 @@ export async function transactCupLive(db: Firestore, uid: string, raw: unknown, 
       const stored = readCupLive(live.data()), wasOver = cupLiveClose(stored) !== null;
       if (stored.matchId !== m.matchId || stored.tournamentId !== m.tournament.tournamentId || m.bracket?.live !== true) throw new CupLiveError('unavailable');
       const counted = c.operation === 'settle' && stored.rows.some(r => r.battleId === c.battleId && r.how === 'live');
-      const s = expireCupLive(stored, nowMs), ranOut = s !== stored;
+      const ruleOf = async (open: CupLiveOpenBout) => ruleLeave(async path => (await read(db.doc(path))).data(), uid, 'cup',
+        { rulesId: ((await read(boutRef(open.battleId))).data()?.duel as FightReplayIssueWire | undefined)?.rulesId, sinceMs: open.issuedAtMs, fightStartedAtMs: open.fightStartedAtMs }, nowMs);
+      // A bout that ran out although FIGHT! never appeared (the app was closed in the countdown) is a late free leave, not a lost cup.
+      let ruling: LeaveRuling = { free: false }, held = stored;
+      if (stored.open && nowMs > stored.open.expiresAtMs && nowMs <= stored.expiresAtMs && c.operation !== 'give_up' && !(c.operation === 'leave' && !c.leftBeforeFight)) {
+        ruling = await ruleOf(stored.open);
+        if (ruling.free) held = giveBackBout(stored);
+      }
+      const s = expireCupLive(held, nowMs), ranOut = s !== held;
       const openDoc = counted ? (await read(boutRef((c as { battleId: string }).battleId))).data() : c.operation === 'bout' && s.open ? (await read(boutRef(s.open.battleId))).data() : undefined;
       let next = s, already = true, extra: Data = {}, refuse: CupLiveError | undefined;
       const updates: Data = {};
@@ -147,14 +155,13 @@ export async function transactCupLive(db: Firestore, uid: string, raw: unknown, 
         } else refuse = new CupLiveError('replay_mismatch', undefined, pre.mismatch);
       } else if (c.operation === 'leave') {
         const open = s.open?.battleId === c.battleId ? s.open : undefined;
-        const ruling: LeaveRuling = open && c.leftBeforeFight ? await ruleLeave(async path => (await read(db.doc(path))).data(), uid, 'cup',
-          { rulesId: ((await read(boutRef(open.battleId))).data()?.duel as FightReplayIssueWire | undefined)?.rulesId, sinceMs: open.issuedAtMs, fightStartedAtMs: open.fightStartedAtMs }, nowMs) : { free: false };
+        if (open && c.leftBeforeFight) ruling = await ruleOf(open);
         const r = leaveCupBout(s, c.battleId, ruling.free, nowMs);
         next = r.state; already = r.alreadyProcessed; extra = { free: r.free };
-        if (ruling.record) tx.set(db.doc(ruling.record.path), ruling.record.data);
       } else if (c.operation === FIGHT_STARTED_OPERATION) {
         const r = markCupBout(s, c.battleId, nowMs);
         if (r.state !== stored) tx.set(liveRef, r.state);
+        if (ruling.record) tx.set(db.doc(ruling.record.path), ruling.record.data);
         return { state: r.state, refuse, reply: { schemaVersion: CUP_LIVE_SCHEMA, matchId: m.matchId, battleId: c.battleId, ...r.reply } as Data };
       } else if (c.operation === 'give_up') { const r = giveUpCup(s, nowMs); next = r.state; already = r.alreadyProcessed; }
 
@@ -168,6 +175,7 @@ export async function transactCupLive(db: Firestore, uid: string, raw: unknown, 
       }
       if (Object.keys(updates).length) tx.update(userRef, updates);
       if (next !== stored) tx.set(liveRef, next);
+      if (ruling.record) tx.set(db.doc(ruling.record.path), ruling.record.data);
       return { ...answer(next, match, already, extra), refuse };
     });
     if (out.refuse) throw out.refuse; // only after the close is stored
