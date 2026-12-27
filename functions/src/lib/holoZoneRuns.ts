@@ -652,8 +652,9 @@ export function settleHoloZoneRun(
     if (run.healthSchema !== RIVAL_HEALTH_SCHEMA || !run.issuedVitals) throw new HoloZoneError("invalid_request");
     const issued = run.issuedVitals;
     // One who never fought and is reported exactly as issued lost nothing: his row stays as it is, so the healing time that passed
-    // during the visit is not taken back (a knocked-out one brought along again and again would never get up).
-    const rows = command.health.filter((row) => fielded.includes(row.holobotId) || row.currentHealth !== issued[row.holobotId]?.currentHealth);
+    // during the visit is not taken back (a knocked-out one brought along again and again would never get up). One the run holds at 0
+    // has nothing to lose, so his row stays whatever is reported: time heals him too, and an app may send a little more than 0.
+    const rows = command.health.filter((row) => issued[row.holobotId]?.currentHealth !== 0 && (fielded.includes(row.holobotId) || row.currentHealth !== issued[row.holobotId]?.currentHealth));
     userUpdates.holobotVitals = commitVitals(profile.holobotVitals, asZone(() => settleVitals(profile, issued, rows, nowMs)), nowMs);
   }
   return {

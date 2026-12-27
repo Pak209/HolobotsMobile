@@ -87,10 +87,20 @@ test('the report: one who never fought is accepted at 0 and keeps the healing ti
 
 test('the report: nobody goes up, and a loss off the field still counts', () => {
   const p = profile({ kuma: 40, shadow: 0 }), run = issue(p);
-  for (const health of [[{ holobotId: 'shadow', currentHealth: 1 }], [{ holobotId: 'kuma', currentHealth: 41 }]])
-    assert.throws(() => settle(p, run.doc.runs, run.reply.runId, ['ace'], health), /invalid_request/);
+  assert.throws(() => settle(p, run.doc.runs, run.reply.runId, ['ace'], [{ holobotId: 'kuma', currentHealth: 41 }]), /invalid_request/);
   settle(p, run.doc.runs, run.reply.runId, ['ace'], [{ holobotId: 'kuma', currentHealth: 12 }]);
   assert.equal(p.holobotVitals.kuma.currentHealth, 12);
+});
+
+test('the report: a number above 0 for one the run holds at 0 is left out, and the others are still paid', () => {
+  // Time heals him during a long visit, so an app can show, and send, a little more than the run holds.
+  const later = T0 + 40 * MIN, p = profile({ kuma: 40, shadow: 0 }), run = issue(p), before = structuredClone(p.holobotVitals.shadow);
+  assert.ok(AH.effectiveHealth(before, later) >= 3, 'fixture: forty minutes heal at least 3');
+  const s = settle(p, run.doc.runs, run.reply.runId, ['ace', 'shadow'], [{ holobotId: 'ace', currentHealth: 50 }, { holobotId: 'shadow', currentHealth: 3 }], later);
+  assert.deepEqual(s.reply.progression.map(r => r.holobotId), ['ace']); assert.equal(s.reply.holosGranted, 100);
+  assert.equal(p.holobotVitals.ace.currentHealth, 50);
+  assert.deepEqual(p.holobotVitals.shadow, before, 'neither raised nor set back');
+  assert.throws(() => { const q = profile({ shadow: 0 }), r = issue(q, { squad: ['ace', 'shadow'] }); settle(q, r.doc.runs, r.reply.runId, ['ace'], [{ holobotId: 'kuma', currentHealth: 1 }]); }, /invalid_request/, 'one who is not in the run is still refused');
 });
 
 test('a knocked-out one an app reports as fielded earns nothing; repaired during the run he does', () => {

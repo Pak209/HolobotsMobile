@@ -530,7 +530,8 @@ ledger (effective HP, auto-heal included):
   No user/run write occurs, and an existing open run is not closed.
 
 At the settle, a member who never fought and is reported exactly as issued keeps his ledger row, so the healing time that passed is
-not lost. The Guild Court, rivals, the Arena, wild duels and expeditions keep the 25 % rule (`requireLivingVitals`), and so does a
+not lost. A member the run holds at 0 has nothing to lose: whatever is reported for him is left out and never refuses the settle.
+The Guild Court, rivals, the Arena, wild duels and expeditions keep the 25 % rule (`requireLivingVitals`), and so does a
 zone issue without `healthSchema`: that client cannot be told the health. Missing ledger entries remain eligible as fresh bots.
 Malformed ledger data fails closed as `unavailable`. The rule covers every zone the host enables; unknown/unshipped zones remain
 `unknown_zone`.
