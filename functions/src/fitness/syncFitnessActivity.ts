@@ -134,12 +134,13 @@ export const syncFitnessActivity = onCall(async (request): Promise<SyncFitnessAc
       }
     }
 
+    // A workout that arrives late must not lower the day's steps (energy/energyRegenStore.ts reads them), nor the copies the app shows.
+    const daySteps = Math.max(Number(storedDay.stepsTotal) || 0, Number(outcome.dailyUpdates.stepsTotal) || 0);
     transaction.set(
       dailyRef,
       {
         ...outcome.dailyUpdates,
-        // A workout that arrives late must not lower the day's steps (energy/energyRegenStore.ts reads them).
-        stepsTotal: Math.max(Number(storedDay.stepsTotal) || 0, Number(outcome.dailyUpdates.stepsTotal) || 0),
+        stepsTotal: daySteps,
         lastSampleAt: FieldValue.serverTimestamp(),
       },
       { merge: true },
@@ -167,6 +168,7 @@ export const syncFitnessActivity = onCall(async (request): Promise<SyncFitnessAc
         ...withRankHealingReward(userData,outcome.userUpdates),
         ...(readiness?.update ? { syncReadiness: readiness.update } : {}),
         ...welcomeUpdates,
+        todaySteps: daySteps,
         lastFitnessSyncAt: FieldValue.serverTimestamp(),
         lastStepSync: FieldValue.serverTimestamp(),
       },
@@ -198,8 +200,7 @@ export const syncFitnessActivity = onCall(async (request): Promise<SyncFitnessAc
       );
     }
 
-    return readinessAccrualEnabled()
-      ? { ...outcome.response, readiness: readiness?.award ?? null }
-      : outcome.response;
+    const response = { ...outcome.response, todaySteps: daySteps };
+    return readinessAccrualEnabled() ? { ...response, readiness: readiness?.award ?? null } : response;
   });
 });

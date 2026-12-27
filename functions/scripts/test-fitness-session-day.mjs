@@ -291,9 +291,12 @@ test('phone: a clock two or more days ahead, whose day has become real by the ti
 test('phone: a workout that arrives late does not lower the steps of its day', async (t) => {
   const p = pilot(t);
   await p.phone({ stepsTotal: 8000 });
-  await p.phone({ stepsTotal: 3000, retry: true });
+  const late = await p.phone({ stepsTotal: 3000 });
   assert.equal(p.day(TODAY).stepsTotal, 8000);
-  assert.equal(p.day(TODAY).workoutSessionsCompleted, 2);
+  assert.deepEqual([late.todaySteps, p.user().todaySteps], [8000, 8000], 'the answer and the profile copy too');
+  await p.watch({ stepCount: 900 });
+  assert.deepEqual([p.day(TODAY).stepsTotal, p.user().todaySteps], [8000, 8000], 'and a watch workout');
+  assert.equal(p.day(TODAY).workoutSessionsCompleted, 3);
 });
 
 test('phone and watch without a retry mark: the second try is found whatever date it carries', async (t) => {
