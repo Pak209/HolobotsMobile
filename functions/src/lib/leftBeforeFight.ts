@@ -60,34 +60,59 @@ export function fightMarkReply(fight: FightMark, isNew: boolean, closedBy?: stri
  * at freeLeavesPath, deleted with the account. */
 export type FreeLeaveKind = 'rival' | 'arena' | 'court' | 'wild';
 type FreeLeaveDay = Partial<Record<FreeLeaveKind | 'late', number>>;
-export type FreeLeaves = { schemaVersion: 'free-leaves-1'; days: Record<string, FreeLeaveDay> };
+/**
+ * What the host drew for a fight: its seed, and for a rival the draws behind the opponent. A duel-rules-10 fight that was left for free is
+ * not over: the draw is kept here and the next duel-rules-10 fight of that kind gets it, until one counts.
+ */
+export type FightDraw = { seed: string; draws?: number[] };
+type KeptFights = Partial<Record<FreeLeaveKind, FightDraw>>;
+export type FreeLeaves = { schemaVersion: 'free-leaves-1'; days: Record<string, FreeLeaveDay>; kept?: KeptFights };
 export const freeLeavesPath = (uid: string): string => `rivalBattles/${uid}/ledger/freeLeaves`;
 const FREE_LEAVE_DAYS = 30;
 const dayOf = (nowMs: number) => new Date(nowMs).toISOString().slice(0, 10);
 
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 function readFreeLeaves(raw: unknown): Record<string, FreeLeaveDay> {
-  const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
   const days: Record<string, FreeLeaveDay> = {}, stored = isObj(raw) && isObj(raw.days) ? raw.days : {};
   for (const [day, row] of Object.entries(stored)) if (/^\d{4}-\d{2}-\d{2}$/.test(day) && isObj(row) && Object.values(row).every((n) => Number.isSafeInteger(n))) days[day] = row;
   return days;
 }
-export function freeLeavesAfter(raw: unknown, kind: FreeLeaveKind, nowMs: number, late = false): FreeLeaves {
+function readKeptFights(raw: unknown): KeptFights {
+  const kept: KeptFights = {}, stored = isObj(raw) && isObj(raw.kept) ? raw.kept : {};
+  for (const kind of ['rival', 'arena', 'court', 'wild'] as const) {
+    const d = stored[kind];
+    if (isObj(d) && typeof d.seed === 'string' && /^[0-9a-f]{64}$/.test(d.seed)
+      && (d.draws === undefined || (Array.isArray(d.draws) && d.draws.length > 0 && d.draws.every((x) => typeof x === 'number' && x >= 0 && x < 1)))) kept[kind] = d as FightDraw;
+  }
+  return kept;
+}
+const withKept = (kept: KeptFights) => (Object.keys(kept).length ? { kept } : {});
+/** The kept fight of this kind, and what the caller writes once it has issued it. Nothing kept (or unreadable) = {}: the host draws anew. */
+export function takeKeptFight(raw: unknown, kind: FreeLeaveKind): { kept?: FightDraw; rest?: FreeLeaves } {
+  const { [kind]: kept, ...others } = readKeptFights(raw);
+  return kept ? { kept, rest: { schemaVersion: 'free-leaves-1', days: readFreeLeaves(raw), ...withKept(others) } } : {};
+}
+/** Keeps a fight that never started (an Arena match given back before its start) without counting a leave. */
+export function keepFight(raw: unknown, kind: FreeLeaveKind, draw: FightDraw): FreeLeaves {
+  return { schemaVersion: 'free-leaves-1', days: readFreeLeaves(raw), ...withKept({ ...readKeptFights(raw), [kind]: draw }) };
+}
+export function freeLeavesAfter(raw: unknown, kind: FreeLeaveKind, nowMs: number, late = false, draw?: FightDraw): FreeLeaves {
   const days = readFreeLeaves(raw), day = dayOf(nowMs), row = days[day] ?? {};
   days[day] = { ...row, [kind]: (row[kind] ?? 0) + 1, ...(late ? { late: (row.late ?? 0) + 1 } : {}) };
-  return { schemaVersion: 'free-leaves-1', days: Object.fromEntries(Object.entries(days).sort(([a], [b]) => (a < b ? -1 : 1)).slice(-FREE_LEAVE_DAYS)) };
+  return { schemaVersion: 'free-leaves-1', days: Object.fromEntries(Object.entries(days).sort(([a], [b]) => (a < b ? -1 : 1)).slice(-FREE_LEAVE_DAYS)), ...withKept({ ...readKeptFights(raw), ...(draw ? { [kind]: draw } : {}) }) };
 }
 
 export type LeaveRuling = { free: boolean; record?: { path: string; data: FreeLeaves } };
 /**
  * May this open fight be left without a loss now? For a leave that claims to come before the fight, and for an open fight that a new one
  * replaces. The caller has checked that the fight has not expired. `read` reads a document in the caller's transaction, before its writes;
- * `record` is what the caller writes with a free leave. `sinceMs` = the issue (Arena: the start).
+ * `record` is what the caller writes with a free leave. `sinceMs` = the issue (Arena: the start); `draw` is kept for the next fight.
  */
-export async function ruleLeave(read: (path: string) => Promise<unknown>, uid: string, kind: FreeLeaveKind, fight: { rulesId: unknown; sinceMs: unknown } & FightMark,
+export async function ruleLeave(read: (path: string) => Promise<unknown>, uid: string, kind: FreeLeaveKind, fight: { rulesId: unknown; sinceMs: unknown; draw?: FightDraw } & FightMark,
   nowMs: number): Promise<LeaveRuling> {
   if (!isRules10Id(fight.rulesId)) return { free: leftBeforeFightInWindow(fight.sinceMs, nowMs) };
   if (fight.fightStartedAtMs !== undefined || typeof fight.sinceMs !== 'number' || !(nowMs >= fight.sinceMs)) return { free: false };
   const path = freeLeavesPath(uid), raw = await read(path), late = nowMs - fight.sinceMs > FREE_LEAVE_MS;
   if (late && (readFreeLeaves(raw)[dayOf(nowMs)]?.late ?? 0) >= LATE_FREE_LEAVES_PER_DAY) return { free: false };
-  return { free: true, record: { path, data: freeLeavesAfter(raw, kind, nowMs, late) } };
+  return { free: true, record: { path, data: freeLeavesAfter(raw, kind, nowMs, late, fight.draw) } };
 }

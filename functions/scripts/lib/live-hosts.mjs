@@ -11,7 +11,9 @@ const { transactHoloZoneRun } = require('../../lib/holozone/holoZoneStore.js');
 const { transactRivalBattle } = require('../../lib/rival/rivalBattleStore.js');
 
 export const T0 = Date.UTC(2026, 11, 26, 12), SEED = '3e'.repeat(32);
-export const FIGHT = { fightChase: true, fightAttrs: true, fightSeed: () => SEED };
+/** What the hosts draw for the next issue; a test may change it. */
+export const next = { seed: SEED, roll: 0.4 };
+export const FIGHT = { fightChase: true, fightAttrs: true, fightSeed: () => next.seed };
 export const code = (c, more = () => true) => (e) => e.code === c && more(e);
 export const dump = (db) => JSON.stringify([...db.docs.entries()].map(([k, v]) => [k, v.data]).sort(([a], [b]) => (a < b ? -1 : 1)));
 export const id = (issue) => issue.rulesId.split(':')[0];
@@ -28,7 +30,7 @@ export function account(extra = {}) {
 export const HOSTS = {
   async rival(fightRules, extra, at = T0) {
     const a = account(extra), { db, uid } = a;
-    const call = (c, t) => transactRivalBattle(db, uid, { schemaVersion: 'rival-battle-3', ...c }, t, () => 0.4, { fightReplay: true, issueLegacy: false, allowLegacySettlement: false, ...FIGHT });
+    const call = (c, t) => transactRivalBattle(db, uid, { schemaVersion: 'rival-battle-3', ...c }, t, () => next.roll, { fightReplay: true, issueLegacy: false, allowLegacySettlement: false, ...FIGHT });
     const issue = (t) => call({ operation: 'issue', duelInputs: 'duel-inputs-2', fightRules }, t), i = await issue(at);
     return { ...a, from: at, id: i.battleId, duel: i.duel, settle: (inputLog, t) => call({ operation: 'settle', battleId: i.battleId, inputLog }, t), again: issue, resting: 'rival_cooldown',
       leave: (t, left) => call({ operation: 'forfeit', battleId: i.battleId, ...(left ? { leftBeforeFight: true } : {}) }, t), closedBy: (r) => r.closedBy,
@@ -43,6 +45,7 @@ export const HOSTS = {
     return { ...a, from: T0 + 5_000, id: i.matchId, duel: i.duel, settle: (inputLog, t) => call({ operation: 'settle', matchId: i.matchId, inputLog }, t),
       leave: (t, left) => call({ operation: 'cancel', matchId: i.matchId, ...(left ? { leftBeforeFight: true } : {}) }, t), closedBy: (r) => (r.match.settlementReceipt.leftBeforeFight ? 'left_before_fight' : r.match.settlementReceipt.outcome),
       mark: (t, matchId = i.matchId) => call({ operation: 'fight_started', matchId }, t), stored: () => db.read(`arenaMatches/${uid}/matches/${i.matchId}`),
+      again: async (t, opponentName = 'HARE') => { const n = await call({ operation: 'issue', requestId: `req_rules10_${t}`, tierId: 'rookie', paymentMethod: 'tokens', holobotId: 'ace', opponentName, duelInputs: 'duel-inputs-2', fightRules }, t); await call({ operation: 'start', matchId: n.matchId }, t); return n; },
       won: (r) => r.match.settlementReceipt.outcome === 'win', paid: (r) => { const s = { ...r.match.settlementReceipt.settlement }; return [s.exp, s.holos, s.syncPoints]; } };
   },
   async court(fightRules, extra) {
@@ -62,6 +65,7 @@ export const HOSTS = {
     return { ...a, battleIds, from: T0, id: i.battleId, duel: i.duel, settle: (inputLog, t) => call({ operation: 'settle', battleId: i.battleId, inputLog }, t),
       leave: (t, left) => call({ operation: 'forfeit', battleId: i.battleId, ...(left ? { leftBeforeFight: true } : {}) }, t), closedBy: (r) => r.closedBy,
       mark: (t, battleId = i.battleId) => call({ operation: 'fight_started', battleId }, t), stored: () => db.read(`wildDuels/${uid}/duels/${i.battleId}`), call,
+      again: (t) => { battleIds.push(`wd_${String(battleIds.length + 1).padStart(32, '0')}`); return call({ operation: 'issue', requestId: `req_rules10_${t}`, spotId: 'kuma_transit', tier: 'light', holobotId: 'ace', duelInputs: 'duel-inputs-2', fightRules }, t); },
       won: (r) => r.winner === 'player', paid: (r) => [r.progression[0].expGained, r.holosGranted] };
   },
 };

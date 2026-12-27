@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { withFlagsAsync } from './lib/flag-env.mjs';
-import { HOSTS, rushLog } from './lib/live-hosts.mjs';
+import { HOSTS, next, rushLog, SEED } from './lib/live-hosts.mjs';
 import { F, recordFightLog, verifyFightReplay } from './lib/fight-replay-helpers.mjs';
 if (!process.env.FIRESTORE_EMULATOR_HOST) throw new Error('Emulator required; never run against production');
 const require = createRequire(import.meta.url);
@@ -80,4 +80,12 @@ test('three late leaves a day, also when the last two come at once', () => withF
   const other = (t) => transactRivalBattle(db, w.uid, { schemaVersion: 'rival-battle-3', operation: 'forfeit', battleId: 'second', leftBeforeFight: true }, t);
   const twice = (f) => f().catch(f), r = await Promise.all([twice(() => w.leave(T0 + 60_000, true)), twice(() => other(T0 + 60_000))]);
   assert.deepEqual(r.map((x) => x.closedBy).sort(), ['forfeit', 'left_before_fight']); assert.equal((await path.get()).data().days['2026-12-26'].late, 3);
+}));
+
+for (const name of Object.keys(HOSTS)) test(`${name}: a fight left for free comes again`, () => withFlagsAsync({ HOLOCITY_RULES_10: '1' }, async () => {
+  const w = await onEmulator(name, 'duel-rules-10'), path = db.doc(`rivalBattles/${w.uid}/ledger/freeLeaves`);
+  await w.leave(w.from + 1_000, true); assert.equal((await path.get()).data().kept[name].seed, w.duel.seed);
+  next.seed = 'b7'.repeat(32);
+  try { assert.equal((await w.again(w.from + 5_000)).duel.seed, w.duel.seed); } finally { next.seed = SEED; }
+  assert.equal((await path.get()).data().kept, undefined);
 }));

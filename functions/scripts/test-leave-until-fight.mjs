@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { pinFlags } from './lib/flag-env.mjs';
-import { account, code, dump, HOSTS, id, played, rushLog, T0 } from './lib/live-hosts.mjs';
+import { account, code, dump, FIGHT, HOSTS, id, next, played, rushLog, SEED, T0 } from './lib/live-hosts.mjs';
 import { verifyFightReplay } from './lib/fight-replay-helpers.mjs';
 const L = createRequire(import.meta.url)('../lib/lib/leftBeforeFight.js');
 
@@ -72,11 +72,63 @@ for (const [name, open] of Object.entries(HOSTS)) {
   });
 }
 
+/** Runs `f` while the hosts would draw another fight than the first one. */
+const redrawn = async (f) => { next.seed = 'b7'.repeat(32); next.roll = 0.9; try { return await f(); } finally { next.seed = SEED; next.roll = 0.4; } };
+const kept = (w) => w.db.read(`rivalBattles/${w.uid}/ledger/freeLeaves`)?.kept;
+const cpu = (duel) => duel.cpu.roster.map((x) => x.holobotId);
+for (const [name, open] of Object.entries(HOSTS)) {
+  test(`${name}: a fight left for free comes again, as often as it is left; after a fight that counted a new one is drawn`, async () => {
+    for (const late of [2_000, 20_000]) {
+      const w = await open(TEN); await w.leave(w.from + late, true); assert.equal(kept(w)[name].seed, w.duel.seed);
+      const second = await redrawn(() => w.again(T0 + 30_000));
+      assert.equal(second.duel.seed, w.duel.seed); assert.deepEqual(cpu(second.duel), cpu(w.duel)); assert.equal(kept(w)?.[name], undefined, 'on its way again');
+      assert.ok(!JSON.stringify(second).includes('fightDraws'));
+    }
+    const lost = await open(TEN); await lost.mark(lost.from + 1_000); await lost.leave(lost.from + 2_000, true);
+    assert.notEqual((await redrawn(() => lost.again(T0 + 3_600_000 * 3))).duel.seed, lost.duel.seed);
+  });
+
+  test(`${name}: older rules draw anew each time, keep nothing and leave a kept fight where it is`, async () => {
+    const w = await open('duel-rules-9'); await w.leave(w.from + 2_000, true); assert.equal(kept(w), undefined);
+    w.db.put(`rivalBattles/${w.uid}/ledger/freeLeaves`, { schemaVersion: 'free-leaves-1', days: {}, kept: { [name]: { seed: 'aa'.repeat(32) } } });
+    assert.equal((await redrawn(() => w.again(T0 + 30_000))).duel.seed, 'b7'.repeat(32)); assert.equal(kept(w)[name].seed, 'aa'.repeat(32));
+  });
+}
+
+test('Arena: the kept fight is one for the Arena, not one for each opponent', async () => {
+  const w = await HOSTS.arena(TEN); await w.leave(w.from + 1_000, true);
+  assert.equal((await redrawn(() => w.again(T0 + 30_000, 'KUMA'))).duel.seed, w.duel.seed);
+});
+
+test('Arena: a match given back before its start keeps its fight too, and is no free leave', async () => {
+  const { transactArenaMatch } = createRequire(import.meta.url)('../lib/arena/arenaMatchStore.js'), { db, uid } = account();
+  const call = (c, t) => transactArenaMatch(db, uid, { schemaVersion: 'arena-match-1', ...c }, t, { arenaFightReplay: true, ...FIGHT });
+  const issue = (n, t, fightRules = TEN) => call({ operation: 'issue', requestId: `req_back_${n}`, tierId: 'rookie', paymentMethod: 'tokens', holobotId: 'ace', opponentName: 'HARE', duelInputs: 'duel-inputs-2', fightRules }, t);
+  const w = { db, uid }, a = await issue(1, T0); await call({ operation: 'cancel', matchId: a.matchId }, T0 + 1_000);
+  assert.equal(kept(w).arena.seed, a.duel.seed); assert.deepEqual(leaves(w), {});
+  const b = await redrawn(() => issue(2, T0 + 2_000)); assert.equal(b.duel.seed, a.duel.seed);
+  await call({ operation: 'cancel', matchId: b.matchId }, T0 + 3 * 3_600_000); assert.equal(kept(w).arena.seed, a.duel.seed, 'also when it ran out before the start');
+  const nine = account(); const c = await transactArenaMatch(nine.db, nine.uid, { schemaVersion: 'arena-match-1', operation: 'issue', requestId: 'req_back_9', tierId: 'rookie', paymentMethod: 'tokens', holobotId: 'ace', opponentName: 'HARE', duelInputs: 'duel-inputs-2', fightRules: 'duel-rules-9' }, T0, { arenaFightReplay: true, ...FIGHT });
+  await transactArenaMatch(nine.db, nine.uid, { schemaVersion: 'arena-match-1', operation: 'cancel', matchId: c.matchId }, T0 + 1_000); assert.equal(nine.db.read(`rivalBattles/${nine.uid}/ledger/freeLeaves`), undefined);
+});
+
+test('wild: a duel replaced for free hands its fight to the new one; one replaced at a loss does not', async () => {
+  const w = await HOSTS.wild(TEN); assert.equal((await redrawn(() => w.again(T0 + 10_000))).duel.seed, w.duel.seed); assert.equal(kept(w)?.wild, undefined);
+  const gone = await HOSTS.wild(TEN); await gone.mark(T0 + 4_000); assert.equal((await redrawn(() => gone.again(T0 + 10_000))).duel.seed, 'b7'.repeat(32));
+});
+
+test('a kept fight that cannot be read is no obstacle: a new one is drawn; the others stay kept', () => {
+  const seed = 'aa'.repeat(32), doc = { days: {}, kept: { rival: { seed, draws: [0.5] }, wild: { seed } } };
+  assert.deepEqual(L.takeKeptFight(doc, 'wild'), { kept: { seed }, rest: { schemaVersion: 'free-leaves-1', days: {}, kept: { rival: { seed, draws: [0.5] } } } });
+  for (const bad of [undefined, null, 3, { kept: 3 }, { kept: { wild: { seed: 'x' } } }, { kept: { wild: { seed, draws: [2] } } }, { kept: { wild: { seed, draws: 'x' } } }]) assert.deepEqual(L.takeKeptFight(bad, 'wild'), {});
+  assert.deepEqual(L.freeLeavesAfter(doc, 'court', T0, false, { seed }).kept, { ...doc.kept, court: { seed } });
+});
+
 test('rival: three free leaves in a row count three; the next issue is open at once, as before', async () => {
   const w = await HOSTS.rival(TEN); await w.leave(T0 + 1_000, true);
   let i = await w.again(T0 + 2_000);
   const { transactRivalBattle } = createRequire(import.meta.url)('../lib/rival/rivalBattleStore.js');
-  for (const t of [3_000, 5_000]) { await transactRivalBattle(w.db, w.uid, { schemaVersion: 'rival-battle-3', operation: 'forfeit', battleId: i.battleId, leftBeforeFight: true }, T0 + t); i = await w.again(T0 + t + 1_000); }
+  for (const t of [3_000, 5_000]) { await transactRivalBattle(w.db, w.uid, { schemaVersion: 'rival-battle-3', operation: 'forfeit', battleId: i.battleId, leftBeforeFight: true }, T0 + t); i = await redrawn(() => w.again(T0 + t + 1_000)); assert.deepEqual([i.duel.seed, cpu(i.duel)], [w.duel.seed, cpu(w.duel)]); }
   assert.deepEqual(leaves(w), { '2026-12-26': { rival: 3 } });
 });
 

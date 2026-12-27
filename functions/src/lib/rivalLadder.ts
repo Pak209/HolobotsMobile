@@ -509,6 +509,8 @@ export type RivalBattleRecord = {
   replayGate?: "dry_run";
   /** duel-rules-10: when the app first said that FIGHT! had appeared (lib/leftBeforeFight). */
   fightStartedAtMs?: number;
+  /** duel-rules-10: the draws behind the opponent, kept when the fight is left for free (host-only). */
+  fightDraws?: number[];
   /** The dry run's bounded verdict, written once with the settlement (analysis handle; never read by a rule). */
   replayDryRun?: { verdict: string; reason: string | null; bytes: number; claimedWin: boolean | null; atMs: number };
 };
