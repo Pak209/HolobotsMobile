@@ -13,6 +13,7 @@ import {
 } from "../lib/referrals";
 
 import { db } from "../admin";
+import { requireAppCheck } from "../lib/appCheckGate";
 import { accrueWorkoutReadiness, readinessAccrualEnabled } from "../lib/syncReadiness";
 import {
   computeFitnessSyncOutcome,
@@ -69,6 +70,7 @@ function parseRequest(data: unknown): SyncFitnessActivityRequest {
  * cooldown is server-computed.
  */
 export const syncFitnessActivity = onCall(async (request): Promise<SyncFitnessActivityResponse> => {
+  requireAppCheck(request, "fitness");
   const uid = request.auth?.uid;
   if (!uid) {
     throw new HttpsError("unauthenticated", "You must be signed in to sync fitness activity.");

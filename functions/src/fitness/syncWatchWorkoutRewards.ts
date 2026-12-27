@@ -9,6 +9,7 @@ import {
   computeLeaderboardScore,
   getSyncRank,
 } from "../lib/progression";
+import { requireAppCheck } from "../lib/appCheckGate";
 import { fitnessReplayDays, hasProcessedActivity, resolveFitnessDay } from "../lib/fitnessSyncOutcome";
 import { RawWorkoutRewardInput, clampWorkoutReward } from "../shared/workoutRewardLimits";
 import { accrueWorkoutReadiness, readinessAccrualEnabled, type ReadinessAward } from "../lib/syncReadiness";
@@ -208,6 +209,7 @@ async function persistWatchWorkoutReward(
 }
 
 export const syncWatchWorkoutRewards = onCall(async (request) => {
+  requireAppCheck(request, "fitness");
   const uid = request.auth?.uid;
   if (!uid) {
     throw new HttpsError("unauthenticated", "You must be signed in to sync watch rewards.");

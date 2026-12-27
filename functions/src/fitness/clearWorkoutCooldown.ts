@@ -2,6 +2,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 
 import { db } from "../admin";
+import { requireAppCheck } from "../lib/appCheckGate";
 import { DAILY_WORKOUT_CAP, resolveFitnessDay } from "../lib/fitnessSyncOutcome";
 
 const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -18,6 +19,7 @@ type ClearCooldownResponse = {
  * push past the cap.
  */
 export const clearWorkoutCooldown = onCall(async (request): Promise<ClearCooldownResponse> => {
+  requireAppCheck(request, "fitness");
   const uid = request.auth?.uid;
   if (!uid) {
     throw new HttpsError("unauthenticated", "You must be signed in to use Quick Refill.");
