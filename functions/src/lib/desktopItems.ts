@@ -6,7 +6,7 @@ import {repairStock,repairGrant,repairUse,RepairError,REPAIR_ITEM,healingItem,he
 export const ITEMS_SCHEMA = "desktop-items-2";
 /** `extra` (desktop-items-quantity-1, quantity buy only) adds host numbers to the callable error's details next to rejectionCode:
  * over_cap {cap, owned, maxQuantity}, not_enough_holos {price, holosTokens, shortfall}. Every other refusal carries none. */
-export class ItemError extends Error { constructor(public code:string,public readonly extra?:Readonly<Record<string,number>>){super(code);} }
+export class ItemError extends Error { constructor(public code:string,public readonly extra?:Readonly<Record<string,unknown>>){super(code);} }
 export type ItemCommand={schemaVersion:string;operation:"read"|"favorite"|"buy"|"use";itemId?:string;requestId?:string;packId?:string;holobotId?:string;currentHealth?:number;quantity?:number};
 export function validateItemCommand(raw:unknown):ItemCommand {
  const c=raw as ItemCommand;

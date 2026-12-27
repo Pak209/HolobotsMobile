@@ -6,7 +6,7 @@ export { verifyRivalInputLog } from './rivalInputVerification';
 import { DUEL_RECEIPT_SCHEMA, DUEL_MAX_ROUNDS, duelFighterFromCombatant, resolveDuel, validateDuelIntents, DuelReceipt } from '../lib/duelResolver';
 import { bindGatheringRival, gatheringRivalRequest } from '../story/gatheringRival';
 import { pilotRankAfterWin, PilotRankError } from '../account/pilotRank';
-import { ActivityError, expeditionOpen, leaseHolder } from '../lib/arenaActivity';
+import { ActivityError, cupRefusal, expeditionOpen, leaseHolder } from '../lib/arenaActivity';
 import {withRankHealingReward} from "../lib/rankHealingReward";
 import { allyAfterZellVictory, bindZellLineup, meetZell, readZellStory, storyRequest, StoryRivalRecord, ZELL_STORY_SCHEMA, zellStoryView } from '../lib/zellStory';
 import {fightReadySquad,issueVitals,requireLivingVitals,settleVitals,RIVAL_HEALTH_SCHEMA,HealthError,Vitals} from "../lib/rivalHealth";
@@ -30,7 +30,7 @@ import { FIRST_WIN_COLLECTION, firstWinAvailable, firstWinRecord, livePerformanc
 import { isLiveFightRulesAsk, rulesAskFlags } from '../lib/rules9Issue';
 import { duelLessonUpdates, liveWinFloorMs, rules10Granted, rules10Input } from '../lib/rules10Issue';
 import { equippedSignatureFor, type SignatureMoveRow } from '../lib/signatureMoves';
-import { FIGHT_STARTED_OPERATION, fightMarkReply, freeLeavesPath, LEFT_BEFORE_FIGHT_CLOSED_BY, readLeftBeforeFight, ruleLeave, takeKeptFight, takesFightMark, type LeaveRuling } from '../lib/leftBeforeFight';
+import { FIGHT_STARTED_OPERATION, fightMarkReply, freeLeavesPath, keepsLeftFights, LEFT_BEFORE_FIGHT_CLOSED_BY, readLeftBeforeFight, ruleLeave, takeKeptFight, takesFightMark, type LeaveRuling } from '../lib/leftBeforeFight';
 import { FightPlausibility } from '../sim/fight/plausibility';
 import { TICK_HZ } from '../sim/fight/rules';
 import { isRules10Id } from '../sim/fight/rules10';
@@ -92,7 +92,7 @@ function requireArenaClosed(raw: unknown): void {
     if (error instanceof ActivityError) throw new RivalError('unavailable');
     throw error;
   }
-  if (open) throw new RivalError('activity_conflict');
+  if (open) throw new RivalError('activity_conflict', undefined, cupRefusal(raw));
 }
 /** The single account-parent lease read (Arena match OR duel-healing run), inside the issue transaction. */
 async function requireLeaseFree(read: TxRead, db: Firestore, uid: string): Promise<void> {
@@ -105,7 +105,7 @@ async function requireLeaseFree(read: TxRead, db: Firestore, uid: string): Promi
     if (error instanceof ActivityError) throw new RivalError('unavailable');
     throw error;
   }
-  if (holder === 'arena') throw new RivalError('activity_conflict');
+  if (holder === 'arena') throw new RivalError('activity_conflict', undefined, cupRefusal(arena));
   if (holder === 'duel') throw new RivalError('too_many_open');
 }
 /** fight-host-1: the settle-time replay, run OUTSIDE the transaction (CPU work never repeats on a transaction retry). */
@@ -215,8 +215,8 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
   const runRef = db.doc(`duelHealingRuns/${uid}`);
   // P33 A: today's paid legacy rival settles (read in a settle's first read with the other fixed-path docs; parallel settles serialise on it)
   const legacyPaidRef = db.doc(legacyPaidPath('rivalBattles', uid));
-  // duel-rules-10: a fight that was left for free is kept there and comes again (lib/leftBeforeFight.takeKeptFight)
-  const leavesRef = inputLogIssue && rules10Granted(rulesAsked) ? db.doc(freeLeavesPath(uid)) : undefined;
+  // A fight that was left for free is kept there and comes again (lib/leftBeforeFight.takeKeptFight)
+  const leavesRef = inputLogIssue && keepsLeftFights() ? db.doc(freeLeavesPath(uid)) : undefined;
   // P33 A: one log line per first-time legacy settle the daily limit ruled on, written after the commit (set by the last attempt)
   let payLimitLine: { kind: 'rival_win' | 'rival_loss'; counted: boolean; capped: boolean } | undefined;
   // One log line per committed settle that reached a new tier, same rules. paid false: the stored prize note was unreadable or already
@@ -310,9 +310,9 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       // DECISIONS #58 am. 1 (3): the SAME rival (pilotId, after the story binding) is refused within RIVAL_COOLDOWN_MS of its last settle.
       requireRivalOffCooldown(lastSettled, r.battle.lineup.opponentPilot.pilotId, nowMs);
       const nextOpen = openBattlesAfterIssue(open, r.battle);
-      if (fightIssue && isRules10Id(fightIssue.rulesId)) {
+      if (fightIssue && leavesRef) {
         r.battle.fightDraws = draws;
-        if (leavesRef && again.rest) tx.set(leavesRef, again.rest);
+        if (again.rest) tx.set(leavesRef, again.rest);
       }
       if (Object.keys(r.userUpdates).length) tx.update(userRef, withRankHealingReward(profile,r.userUpdates));
       tx.set(ledgerRef, { [RIVAL_OPEN_BATTLES_FIELD]: nextOpen, [RIVAL_LAST_SETTLED_FIELD]: lastSettled });

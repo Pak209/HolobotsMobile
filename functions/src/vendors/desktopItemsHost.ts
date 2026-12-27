@@ -1,5 +1,5 @@
 import { expeditionOpen } from '../lib/arenaActivity';
-import {ActivityError,arenaOpen,duelOpen} from "../lib/arenaActivity";
+import {ActivityError,arenaOpen,cupRefusal,duelOpen} from "../lib/arenaActivity";
 import {DUEL_SWITCH_LOCKOUT_MS} from "../duels/duelHealingHost";
 import {readHoloZoneRuns,HoloZoneError} from "../lib/holoZoneRuns";
 import {readOpenBattles} from "../lib/rivalLadder";
@@ -36,7 +36,7 @@ export async function transactDesktopItems(firestore:Firestore,uid:string,raw:un
    // #78: the Arena parent is read in the repair transaction, before any stock/HP/receipt write.
     // Receipt replays above are read-only and remain available while another activity owns the lease.
     const arena=await read(firestore.doc(`arenaMatches/${uid}`));
-    try{if(arenaOpen(arena.data()))throw new ItemError("arena_no_heal");}
+    try{if(arenaOpen(arena.data()))throw new ItemError("arena_no_heal",cupRefusal(arena.data()));}
     catch(e){if(e instanceof ActivityError)throw new ItemError("unavailable");throw e;}
    
    duel=await read(firestore.doc(`duelHealingRuns/${uid}`));zone=await read(firestore.doc(`holoZoneRuns/${uid}`));

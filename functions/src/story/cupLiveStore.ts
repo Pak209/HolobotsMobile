@@ -13,7 +13,7 @@ import { ARENA_TIERS } from '../lib/arenaEconomy';
 import { CUP_PRIZE_SCHEMA, CupId, cupPrizeView, readCupPrizeLedger } from '../lib/cupRewards';
 import { duelFighterFromCombatant } from '../lib/duelResolver';
 import { HealthError } from '../lib/rivalHealth';
-import { FIGHT_STARTED_OPERATION, freeLeavesPath, LeaveRuling, ruleLeave } from '../lib/leftBeforeFight';
+import { FIGHT_STARTED_OPERATION, LeaveRuling, ruleLeave } from '../lib/leftBeforeFight';
 import { playerCombatant, RivalError } from '../lib/rivalLadder';
 import { rivalScalingEnabled } from '../lib/rivalScaling';
 import { duelLessonsOf, duelLessonUpdates } from '../lib/rules10Issue';
@@ -98,7 +98,7 @@ export async function transactCupLive(db: Firestore, uid: string, raw: unknown, 
           player: { holobotId, level, maxHealth, currentHealth }, citizens: field, order: cupLiveOrder(seed, uid, m.matchId, [CUP_LIVE_PLAYER_ID, ...field.map(x => x.entrantId)]) });
         const bound = { ...m, state: 'active', startedAtMs: nowMs, bracket: { schemaVersion: ARENA_BRACKET_SCHEMA, matchId: m.matchId, boundAtMs: nowMs, live: true } };
         readArenaMatchRecord(bound, m.matchId);
-        tx.set(matchRef, bound); tx.create(liveRef, s);
+        tx.set(matchRef, bound); tx.create(liveRef, s); tx.set(leaseRef, { ...lease, cup: { tournamentId: s.tournamentId, started: true } });
         return answer(s, bound, false);
       }
 

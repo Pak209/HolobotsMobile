@@ -1,17 +1,16 @@
-import { ActivityError, expeditionOpen, leaseHolder } from '../lib/arenaActivity';
+import { ActivityError, cupRefusal, expeditionOpen, leaseHolder } from '../lib/arenaActivity';
 import {withRankHealingReward} from "../lib/rankHealingReward";
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Firestore } from 'firebase-admin/firestore';
 import { readTravelSquad } from '../acquisition/captureOwnership';
 import { duelLessonUpdates, liveWinFloorMs, rules10Enabled } from '../lib/rules10Issue';
-import { isRules10Id } from '../sim/fight/rules10';
 import { closeCourtRunNoPay, CourtLivePre, courtSettleCommand, isCityCourtZone, HOLOZONE_COOLDOWN_MS, HOLOZONE_LAST_SETTLED_FIELD, HOLOZONE_MIN_XP_MS, HOLOZONE_RECORD_SCHEMA, holoZoneLastSettledAfterExpiry, holoZoneLastSettledAfterSettle, HoloZoneRunRecord, readHoloZoneLastSettled, requireHoloZoneOffCooldown, HoloZoneError, holoZoneStatus, issueHoloZoneRun, readHoloZoneRuns, settleHoloZoneRun, validateHoloZoneCommand } from '../lib/holoZoneRuns';
 import { holoZonesArcBuiltFor, readStoryFlags, StoryError } from '../story/storyFlags';
 import { holoZoneIssueReplyForVersion, holoZoneSettleReplyForVersion, holoZoneStatusReplyForVersion } from '../lib/holoZoneWire';
 import { FIGHT_ATTRS_FLAG, FIGHT_CHASE_FLAG, FIGHT_RECEIPT_FIELD, FIGHT_REPLAY_MODE, FightReplayIssueWire } from '../shared/fightReplayContract';
 import { FightReplayError, verifyFightReplay } from '../sim/fight/replay';
 import { courtFightReplayEnabled } from '../lib/holoZoneCourtLive';
-import { FIGHT_STARTED_OPERATION, fightMarkReply, freeLeavesPath, LEFT_BEFORE_FIGHT_CLOSED_BY, ruleLeave, takeKeptFight, takesFightMark, type LeaveRuling } from '../lib/leftBeforeFight';
+import { FIGHT_STARTED_OPERATION, fightMarkReply, freeLeavesPath, keepsLeftFights, LEFT_BEFORE_FIGHT_CLOSED_BY, ruleLeave, takeKeptFight, takesFightMark, type LeaveRuling } from '../lib/leftBeforeFight';
 import { FIGHT_PLAUSIBILITY_COLLECTION } from '../rival/rivalBattleStore';
 import { FIRST_WIN_COLLECTION, firstWinAvailable, firstWinRecord, livePerformanceFromReceipt } from '../lib/liveWinRewards';
 import { sweepDuelRun } from '../duels/duelRunLease';
@@ -40,7 +39,7 @@ function requireArenaClosed(raw: unknown): void {
     if (error instanceof ActivityError) throw new HoloZoneError('unavailable');
     throw error;
   }
-  if (open) throw new HoloZoneError('activity_conflict');
+  if (open) throw new HoloZoneError('activity_conflict', undefined, cupRefusal(raw));
 }
 /** The single account-parent lease read (Arena match OR duel-healing run), inside the issue transaction. */
 async function requireLeaseFree(read: TxRead, db: Firestore, uid: string): Promise<void> {
@@ -52,7 +51,7 @@ async function requireLeaseFree(read: TxRead, db: Firestore, uid: string): Promi
     if (error instanceof ActivityError) throw new HoloZoneError('unavailable');
     throw error;
   }
-  if (holder === 'arena') throw new HoloZoneError('activity_conflict');
+  if (holder === 'arena') throw new HoloZoneError('activity_conflict', undefined, cupRefusal(arena));
   if (holder === 'duel') throw new HoloZoneError('unavailable');
 }
 /**
@@ -186,8 +185,8 @@ export async function transactHoloZoneRun(db: Firestore, uid: string, raw: unkno
       } catch {
         throw new HoloZoneError('unavailable');
       }
-      // duel-rules-10: a fight that was left for free comes again (lib/leftBeforeFight.takeKeptFight)
-      const leavesRef = live?.rules10 && rules10Enabled() ? db.doc(freeLeavesPath(uid)) : undefined;
+      // A fight that was left for free comes again (lib/leftBeforeFight.takeKeptFight)
+      const leavesRef = live && keepsLeftFights() ? db.doc(freeLeavesPath(uid)) : undefined;
       const again = leavesRef ? takeKeptFight((await tx.get(leavesRef)).data(), 'court') : {};
       const r = issueHoloZoneRun(runs, command.zoneId, squadIds, runId, nowMs, { profile, includeHealth: command.healthSchema !== undefined || command.duelSchema !== undefined || live !== undefined,
         ...(command.duelSchema !== undefined ? { courtDuel: { holobotId: command.holobotId!, seed: courtSeed } } : {}),
@@ -195,7 +194,7 @@ export async function transactHoloZoneRun(db: Firestore, uid: string, raw: unkno
       if (Object.keys(r.userUpdates).length) tx.update(userRef, withRankHealingReward(profile,r.userUpdates));
       tx.set(runsRef, { ...r.doc, [HOLOZONE_LAST_SETTLED_FIELD]: lastSettled });
       const issued = r.doc.runs.find(x => x.runId === runId)?.duel;
-      if (leavesRef && again.rest && issued?.mode === FIGHT_REPLAY_MODE && isRules10Id(issued.rulesId)) tx.set(leavesRef, again.rest);
+      if (leavesRef && again.rest && issued?.mode === FIGHT_REPLAY_MODE) tx.set(leavesRef, again.rest);
       // A receipt lives as long as its run stays in the bounded history.
       const kept = new Set(r.doc.runs.map(x => x.runId));
       for (const old of runs) if (old.duel && !kept.has(old.runId)) tx.delete(db.doc(`holoZoneRuns/${uid}/receipts/${old.runId}`));

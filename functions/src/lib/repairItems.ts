@@ -50,8 +50,8 @@ export function healingPurchase(profile:Record<string,unknown>,id:string){
  if(typeof balance!=="number"||!Number.isFinite(balance)||balance<0)throw new RepairError("unavailable");
  if(balance<item.price)throw new RepairError("not_enough_holos");return {...healingDelta(profile,id,1),holosTokens:balance-item.price};
 }
-/** `extra` (quantity path only) adds host numbers to the callable error's details next to rejectionCode. */
-export class RepairError extends Error { constructor(public code:string,public readonly extra?:Readonly<Record<string,number>>){super(code);} }
+/** `extra` joins the callable error's details next to rejectionCode: host numbers (quantity path), or the live cup that causes the refusal (arenaActivity.cupRefusal). */
+export class RepairError extends Error { constructor(public code:string,public readonly extra?:Readonly<Record<string,unknown>>){super(code);} }
 export function repairStock(profile:Record<string,unknown>):number {
  const n=profile[REPAIR_FIELD]??0;
  if(typeof n!=="number"||!Number.isSafeInteger(n)||n<0)throw new RepairError("unavailable");

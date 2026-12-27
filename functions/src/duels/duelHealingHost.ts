@@ -4,7 +4,7 @@ import {Firestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {db} from '../admin';
 import {readTravelSquad} from '../acquisition/captureOwnership';
-import {arenaOpen,duelOpen} from '../lib/healingGuards';
+import {arenaOpen,cupRefusal,duelOpen,healRefusalDetails} from '../lib/healingGuards';
 import {RepairError} from '../lib/repairItems';
 import {typedReason} from '../lib/typedReason';
 import {healthRows,Vitals} from '../lib/rivalHealth';
@@ -49,7 +49,7 @@ export async function transactDuelHealing(firestore:Firestore,uid:string,raw:unk
   // made after users/{uid} was held could wait on its commit while that commit waited on this transaction (a lock deadlock).
   const [user,stored,arena]=await tx.getAll(userRef,ref,firestore.doc(`arenaMatches/${uid}`));
   if(!user.exists)throw new RepairError('unavailable');const profile=user.data()!;const r=stored.data();
-  if(arenaOpen(arena.data()))throw new RepairError('arena_no_heal');
+  if(arenaOpen(arena.data()))throw new RepairError('arena_no_heal',cupRefusal(arena.data()));
   const deployment=(squad:string[])=>{if(!Array.isArray(c.fielded)||c.fielded.length<1||c.fielded.length>3||new Set(c.fielded).size!==c.fielded.length||c.fielded.some(id=>typeof id!=='string'||!squad.includes(id)))throw new RepairError('invalid_request');return c.fielded as string[];};
   if(c.operation==='issue'){
    if(c.runId!==undefined||c.health!==undefined)throw new RepairError('invalid_request');
@@ -86,5 +86,5 @@ export async function transactDuelHealing(firestore:Firestore,uid:string,raw:unk
 export const duelHealingHost=onCall(async request=>{
  if(!request.auth)throw new HttpsError('unauthenticated','Sign in.');
  try{return await transactDuelHealing(db,request.auth.uid,request.data);}
- catch(e){const reason=typedReason(e);if(reason===null)throw e;throw new HttpsError('failed-precondition',reason,{rejectionCode:reason});}
+ catch(e){const reason=typedReason(e);if(reason===null)throw e;throw new HttpsError('failed-precondition',reason,{...healRefusalDetails(e),rejectionCode:reason});}
 });

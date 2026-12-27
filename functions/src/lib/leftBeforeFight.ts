@@ -1,4 +1,5 @@
 import { isRules10Id } from '../sim/fight/rules10';
+import { rules10Enabled } from './rules10Issue';
 
 /**
  * no-loss-before-fight (Pak 2026-11-11): leaving a live (input-log) duel during its 3-2-1 countdown, before the fight clock has stepped
@@ -61,10 +62,12 @@ export function fightMarkReply(fight: FightMark, isNew: boolean, closedBy?: stri
 export type FreeLeaveKind = 'rival' | 'arena' | 'court' | 'wild' | 'cup';
 type FreeLeaveDay = Partial<Record<FreeLeaveKind | 'late', number>>;
 /**
- * What the host drew for a fight: its seed, and for a rival the draws behind the opponent. A duel-rules-10 fight that was left for free is
- * not over: the draw is kept here and the next duel-rules-10 fight of that kind gets it, until one counts.
+ * What the host drew for a fight: its seed, and for a rival the draws behind the opponent. A live fight that was left for free is not over:
+ * the draw is kept here and the next live fight of that kind gets it, until one counts, whatever rules either was asked under. Only while
+ * duel-rules-10 is on (keepsLeftFights); without it every fight is drawn anew.
  */
 export type FightDraw = { seed: string; draws?: number[] };
+export function keepsLeftFights(): boolean { return rules10Enabled(); }
 type KeptFights = Partial<Record<FreeLeaveKind, FightDraw>>;
 export type FreeLeaves = { schemaVersion: 'free-leaves-1'; days: Record<string, FreeLeaveDay>; kept?: KeptFights };
 export const freeLeavesPath = (uid: string): string => `rivalBattles/${uid}/ledger/freeLeaves`;
@@ -110,7 +113,10 @@ export type LeaveRuling = { free: boolean; record?: { path: string; data: FreeLe
  */
 export async function ruleLeave(read: (path: string) => Promise<unknown>, uid: string, kind: FreeLeaveKind, fight: { rulesId: unknown; sinceMs: unknown; draw?: FightDraw } & FightMark,
   nowMs: number): Promise<LeaveRuling> {
-  if (!isRules10Id(fight.rulesId)) return { free: leftBeforeFightInWindow(fight.sinceMs, nowMs) };
+  if (!isRules10Id(fight.rulesId)) {
+    const free = leftBeforeFightInWindow(fight.sinceMs, nowMs), path = freeLeavesPath(uid);
+    return free && fight.draw && keepsLeftFights() ? { free, record: { path, data: keepFight(await read(path), kind, fight.draw) } } : { free };
+  }
   if (fight.fightStartedAtMs !== undefined || typeof fight.sinceMs !== 'number' || !(nowMs >= fight.sinceMs)) return { free: false };
   const path = freeLeavesPath(uid), raw = await read(path), late = nowMs - fight.sinceMs > FREE_LEAVE_MS;
   if (late && (readFreeLeaves(raw)[dayOf(nowMs)]?.late ?? 0) >= LATE_FREE_LEAVES_PER_DAY) return { free: false };

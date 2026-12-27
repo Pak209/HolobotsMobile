@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { fakeDb } from './lib/fake-firestore.mjs';
 import { pinFlags } from './lib/flag-env.mjs';
 import { F, recordFightLog } from './lib/fight-replay-helpers.mjs';
+import { CONFIG } from './zone-expedition-fixtures.mjs';
 const require = createRequire(import.meta.url);
 const A = require('../lib/arena/arenaMatchStore.js');
 const BR = require('../lib/story/tournamentBracketStore.js');
@@ -193,4 +194,54 @@ test('First Steps: a bout won live in a cup counts, also when the cup is given u
     const claim = I.transactIntroQuest(w.db, w.uid, { operation: 'claim', stepId: 'win_arena_battle', requestId: 'claim_1' }, T0 + 80_000);
     if (fought) assert.equal((await claim).reward.holos, 150); else await assert.rejects(claim);
   }
+});
+
+test('an open live cup is named in every refusal it causes; the automatic cup and any other Arena match are not', async () => {
+  const R = require('../lib/rival/rivalBattleStore.js'), Z = require('../lib/holozone/holoZoneStore.js'), W = require('../lib/city/wildDuelHost.js'), City = require('../lib/city/cityEncounterHost.js'), H = require('../lib/workshop/workshopHealHost.js'),
+    D = require('../lib/vendors/desktopItemsHost.js'), U = require('../lib/duels/duelHealingHost.js'), E = require('../lib/holozone/expeditionStore.js');
+  const tries = {
+    rival: (w, t) => R.transactRivalBattle(w.db, w.uid, { schemaVersion: 'rival-battle-3', operation: 'issue' }, t),
+    court: (w, t) => Z.transactHoloZoneRun(w.db, w.uid, { schemaVersion: 'holozone-run-2', operation: 'issue', zoneId: 'guild_court' }, t),
+    arena: (w, t) => w.issue({ requestId: 'req_second_1', tournamentId: undefined }, {}, t),
+    expedition: (w, t) => E.transactExpedition(w.db, w.uid, { schemaVersion: 'zone-run-3', operation: 'buy', itemId: 'item.expedition_energy', requestId: 'req_buy_1' }, t, { config: CONFIG }),
+    workshop: (w, t) => H.transactWorkshopHeal(w.db, w.uid, { schemaVersion: 'healing-workshop-1', operation: 'heal', requestId: 'req_heal_1' }, t),
+    item: (w, t) => D.transactDesktopItems(w.db, w.uid, { schemaVersion: 'desktop-items-2', operation: 'use', itemId: 'item.repair_kit', requestId: 'req_kit_1', holobotId: 'ace' }, t),
+    bench: (w, t) => U.transactDuelHealing(w.db, w.uid, { schemaVersion: 'duel-healing-1', operation: 'issue', fielded: ['ace'] }, t),
+    wild: async (w, t) => { await City.provisionCityEncounter(w.db, w.uid, { schemaVersion: 'city-encounter-1', operation: 'provisionSpot', spotId: 'kuma_transit' }, 'cd'.repeat(32), t);
+      return W.transactWildDuel(w.db, w.uid, { schemaVersion: 'wild-duel-1', operation: 'issue', requestId: 'req_wild_1', spotId: 'kuma_transit', tier: 'light', holobotId: 'ace', duelInputs: 'duel-inputs-2', fightRules: 'duel-rules-9' }, t, { enabled: true, fightChase: true, fightAttrs: true }); },
+  };
+  const heals = ['workshop', 'item', 'bench'], said = (e) => e.detail ?? e.extra ?? e.details;
+  for (const kind of ['paid', 'fought', 'automatic']) for (const [name, attempt] of Object.entries(tries)) {
+    let w;
+    if (kind === 'fought') { w = await cup(); const b = await w.bout(w.started.cup, 10_000); await w.call({ operation: 'settle', battleId: b.battleId, inputLog: rush(b.duel) }, 60_000); }
+    else { w = account(); w.matchId = (await w.issue(kind === 'paid' ? LIVE : {}, FIGHT)).matchId; }
+    w.db.put(`users/${w.uid}`, { ...w.user(), travelSquad: { schemaVersion: 'travel-squad-1', revision: 1, holobotIds: ['ace'] }, buddyUnits: { light: 1, medium: 0, heavy: 0 } });
+    const at = T0 + 120_000, before = w.user();
+    await assert.rejects(attempt(w, at), (e) => {
+      assert.equal(e.code, heals.includes(name) ? 'arena_no_heal' : 'activity_conflict', `${kind} ${name}`);
+      if (kind === 'automatic') assert.equal(said(e)?.reason, undefined, name);
+      else assert.deepEqual([said(e)?.reason, said(e)?.cup], ['cup_open', { matchId: w.matchId, tournamentId: 'starter', started: kind === 'fought', expiresAtMs: T0 + C.CUP_LIVE_ENTRY_TTL_MS }], `${kind} ${name}`);
+      return true;
+    });
+    assert.deepEqual(w.user(), before, name);
+  }
+});
+
+test('CONTINUE and GIVE UP work from the refusal alone, before the first call and after a bout', async () => {
+  const a = account(), { matchId } = await a.issue(LIVE, FIGHT), live = (operation, ms) => S.transactCupLive(a.db, a.uid, { schemaVersion: 'cup-live-1', operation, matchId }, T0 + ms, FIGHT);
+  assert.equal((await live('start', 1_000)).alreadyProcessed, false); const again = await live('start', 5 * HOUR); assert.deepEqual([again.alreadyProcessed, again.cup.phase], [true, 'ready']);
+  await live('give_up', 6 * HOUR); assert.deepEqual([a.lease().open, a.user().holosTokens], [false, 950]);
+  const b = account(), paid = await b.issue(LIVE, FIGHT);
+  await A.transactArenaMatch(b.db, b.uid, { schemaVersion: 'arena-match-1', operation: 'cancel', matchId: paid.matchId }, T0 + 6 * HOUR); assert.deepEqual([b.lease().open, b.user().holosTokens], [false, 1000]);
+});
+
+test('the refusals reach the app with the cup in their details', async () => {
+  const { cupRefusal } = require('../lib/lib/arenaActivity.js'), w = await cup(), detail = cupRefusal(w.lease());
+  assert.deepEqual(Object.keys(detail), ['reason', 'cup']); for (const raw of [undefined, null, 1, {}, { ...w.lease(), open: false }, { ...w.lease(), cup: undefined }, { ...w.lease(), cup: { tournamentId: 7 } }]) assert.equal(cupRefusal(raw), undefined);
+  const { RepairError } = require('../lib/lib/repairItems.js'), { RivalError } = require('../lib/lib/rivalLadder.js'), { ExpeditionError } = require('../lib/holozone/expedition.js');
+  const { healRefusalDetails } = require('../lib/lib/healingGuards.js'), { pvpErrorDetails } = require('../lib/pvp/pvpDailyStore.js'), { expeditionRejection } = require('../lib/holozone/expeditionErrors.js');
+  assert.deepEqual(healRefusalDetails(new RepairError('arena_no_heal', detail)), { ...detail, rejectionCode: 'arena_no_heal' });
+  assert.deepEqual(healRefusalDetails(new RepairError('over_cap', { cap: 9 })), { rejectionCode: 'over_cap' });
+  assert.deepEqual(pvpErrorDetails(new RivalError('activity_conflict', undefined, detail)), { ...detail, rejectionCode: 'activity_conflict' });
+  assert.deepEqual(expeditionRejection(new ExpeditionError('activity_conflict', detail)).details, { rejectionCode: 'activity_conflict', ...detail });
 });

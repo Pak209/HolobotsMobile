@@ -1,9 +1,9 @@
 // Leaving a live duel is free until FIGHT! appears; after that it is a loss. duel-rules-10 fights only: the app marks the moment
-// (`fight_started`). Older rules keep their 60 seconds and take no mark. The same in rival, Arena, Guild Court and wild duel.
+// (`fight_started`). Older rules keep their 60 seconds and take no mark; with duel-rules-10 on, their fights left for free come again too. The same in rival, Arena, Guild Court and wild duel.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { pinFlags } from './lib/flag-env.mjs';
+import { pinFlags, withFlagsAsync } from './lib/flag-env.mjs';
 import { account, code, dump, FIGHT, HOSTS, id, next, played, rushLog, SEED, T0 } from './lib/live-hosts.mjs';
 import { verifyFightReplay } from './lib/fight-replay-helpers.mjs';
 const L = createRequire(import.meta.url)('../lib/lib/leftBeforeFight.js');
@@ -47,7 +47,7 @@ for (const [name, open] of Object.entries(HOSTS)) {
   test(`${name}: older rules take no mark and keep their 60 seconds`, async () => {
     const w = await open('duel-rules-9'), before = dump(w.db), m = await w.mark(w.from + 4_000);
     assert.equal(m.started, false); assert.equal(dump(w.db), before, 'nothing written');
-    assert.equal(w.closedBy(await w.leave(w.from + 60_000, true)), FREE); assert.equal(leaves(w), undefined, 'and nothing counted');
+    assert.equal(w.closedBy(await w.leave(w.from + 60_000, true)), FREE); assert.deepEqual(leaves(w) ?? {}, {}, 'and nothing counted');
     const late = await open('duel-rules-9'); assert.equal(late.closedBy(await late.leave(late.from + 60_001, true)), 'forfeit');
   });
 
@@ -88,11 +88,22 @@ for (const [name, open] of Object.entries(HOSTS)) {
     assert.notEqual((await redrawn(() => lost.again(T0 + 3_600_000 * 3))).duel.seed, lost.duel.seed);
   });
 
-  test(`${name}: older rules draw anew each time, keep nothing and leave a kept fight where it is`, async () => {
-    const w = await open('duel-rules-9'); await w.leave(w.from + 2_000, true); assert.equal(kept(w), undefined);
+  test(`${name}: with duel-rules-10 on, a fight left for free comes again whatever rules it is asked under`, async () => {
+    for (const rules of ['duel-rules-9', 'duel-rules-6']) {
+      const w = await open(rules), first = w.duel; let last = await w.leave(w.from + 2_000, true); assert.equal(w.closedBy(last), FREE); assert.equal(kept(w)[name].seed, first.seed);
+      assert.deepEqual(leaves(w), {}, 'only duel-rules-10 leaves are counted');
+      const again = await redrawn(() => w.again(T0 + 30_000));
+      assert.ok(again.duel.rulesId.startsWith(rules)); assert.deepEqual([again.duel.seed, cpu(again.duel)], [first.seed, cpu(first)]); assert.equal(kept(w)?.[name], undefined);
+    }
+    const lost = await open('duel-rules-9'); await lost.leave(lost.from + 2_000); assert.equal(kept(lost), undefined);
+    assert.notEqual((await redrawn(() => lost.again(T0 + 3_600_000 * 3))).duel.seed, lost.duel.seed);
+  });
+
+  test(`${name}: with duel-rules-10 off, every fight is drawn anew, nothing is kept and a kept fight stays where it is`, () => withFlagsAsync({ HOLOCITY_RULES_10: undefined }, async () => {
+    const w = await open('duel-rules-9'); await w.leave(w.from + 2_000, true); assert.equal(w.db.read(`rivalBattles/${w.uid}/ledger/freeLeaves`), undefined);
     w.db.put(`rivalBattles/${w.uid}/ledger/freeLeaves`, { schemaVersion: 'free-leaves-1', days: {}, kept: { [name]: { seed: 'aa'.repeat(32) } } });
     assert.equal((await redrawn(() => w.again(T0 + 30_000))).duel.seed, 'b7'.repeat(32)); assert.equal(kept(w)[name].seed, 'aa'.repeat(32));
-  });
+  }));
 }
 
 test('Arena: the kept fight is one for the Arena, not one for each opponent', async () => {
@@ -109,7 +120,7 @@ test('Arena: a match given back before its start keeps its fight too, and is no 
   const b = await redrawn(() => issue(2, T0 + 2_000)); assert.equal(b.duel.seed, a.duel.seed);
   await call({ operation: 'cancel', matchId: b.matchId }, T0 + 3 * 3_600_000); assert.equal(kept(w).arena.seed, a.duel.seed, 'also when it ran out before the start');
   const nine = account(); const c = await transactArenaMatch(nine.db, nine.uid, { schemaVersion: 'arena-match-1', operation: 'issue', requestId: 'req_back_9', tierId: 'rookie', paymentMethod: 'tokens', holobotId: 'ace', opponentName: 'HARE', duelInputs: 'duel-inputs-2', fightRules: 'duel-rules-9' }, T0, { arenaFightReplay: true, ...FIGHT });
-  await transactArenaMatch(nine.db, nine.uid, { schemaVersion: 'arena-match-1', operation: 'cancel', matchId: c.matchId }, T0 + 1_000); assert.equal(nine.db.read(`rivalBattles/${nine.uid}/ledger/freeLeaves`), undefined);
+  await transactArenaMatch(nine.db, nine.uid, { schemaVersion: 'arena-match-1', operation: 'cancel', matchId: c.matchId }, T0 + 1_000); assert.equal(kept(nine).arena.seed, c.duel.seed);
 });
 
 test('wild: a duel replaced for free hands its fight to the new one; one replaced at a loss does not', async () => {

@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Firestore } from 'firebase-admin/firestore';
-import { arenaOpen, duelOpen, expeditionOpen } from '../lib/arenaActivity';
+import { arenaOpen, cupRefusal, duelOpen, expeditionOpen } from '../lib/arenaActivity';
 import { readHoloZoneRuns, HOLOZONE_RECORD_SCHEMA } from '../lib/holoZoneRuns';
 import { readOpenBattles } from '../lib/rivalLadder';
 import { healingStock } from '../lib/repairItems';
@@ -66,6 +66,7 @@ export async function transactExpedition(db:Firestore,uid:string,raw:unknown,now
       if(!configured)throw new ExpeditionError('expedition_unavailable');
       const config=expeditionConfig(configured);
       const arena=await read(db.doc(`arenaMatches/${uid}`)),duel=await read(db.doc(`duelHealingRuns/${uid}`)),rival=await read(db.doc(`rivalBattles/${uid}`));
+      const cup=cupRefusal(arena.data());if(cup)throw new ExpeditionError('activity_conflict',cup);
       if(arenaOpen(arena.data())||duelOpen(duel.data())||Object.keys(readOpenBattles(rival.data(),now)).length||readHoloZoneRuns(parentData).some(r=>r.closedAtMs===null&&r.settlement===null&&now<=r.expiresAtMs))throw new ExpeditionError('activity_conflict');
       if(c.operation==='buy'){
         updates=buyExpedition(profile,c.itemId!,config);

@@ -1,5 +1,5 @@
 import { arenaFighterSnapshot } from '../lib/arenaFighterSnapshot';
-import { expeditionOpen } from '../lib/arenaActivity';
+import { cupRefusal, expeditionOpen } from '../lib/arenaActivity';
 import { cupEntryAdmission, cupOpponentLevel, cupTierAllowed, tournamentIndex, tournamentLevel, ARENA_TOURNAMENT_SCHEMA } from '../story/arenaTournament';
 import { StoryError } from '../story/storyFlags';
 import { CUP_LIVE_ENTRY_TTL_MS, CUP_LIVE_RANK_TIER, CUP_LIVE_SCHEMA, cupLiveEnabled } from '../story/cupLive';
@@ -34,13 +34,12 @@ import { FightReplayError, FightReplayVerdict, readIssue, verifyFightReplay } fr
 import { isLiveFightRulesAsk, rulesAskFlags } from '../lib/rules9Issue';
 import { duelLessonUpdates, liveWinFloorMs, rules10Granted, rules10Input } from '../lib/rules10Issue';
 import { RULES_SCHEMA_10 } from '../sim/fight/rules';
-import { isRules10Id } from '../sim/fight/rules10';
 import { equippedSignatureFor } from '../lib/signatureMoves';
 import { buildFightReplayIssue, inputLogCombatant } from '../rival/fightReplayIssue';
 import { liveMoveRanksFor } from '../lib/liveMoveRanks';
 import { FIGHT_PLAUSIBILITY_COLLECTION, FIGHT_RULES_CAPABILITY_FIELD } from '../rival/rivalBattleStore';
 import { RIVAL_MIN_WIN_MS } from '../lib/rivalLadder';
-import { FIGHT_STARTED_OPERATION, fightMarkReply, freeLeavesPath, keepFight, LEFT_BEFORE_FIGHT_CLOSED_BY, LEFT_BEFORE_FIGHT_FIELD, readLeftBeforeFight, ruleLeave, takeKeptFight, takesFightMark, type LeaveRuling } from '../lib/leftBeforeFight';
+import { FIGHT_STARTED_OPERATION, fightMarkReply, freeLeavesPath, keepFight, keepsLeftFights, LEFT_BEFORE_FIGHT_CLOSED_BY, LEFT_BEFORE_FIGHT_FIELD, readLeftBeforeFight, ruleLeave, takeKeptFight, takesFightMark, type LeaveRuling } from '../lib/leftBeforeFight';
 import { rivalScalingEnabled } from '../lib/rivalScaling';
 import { liveWinWaitMs } from '../lib/liveWinClock';
 import { FIRST_WIN_COLLECTION, FIRST_WIN_OF_DAY_MULTIPLIER, LIVE_WIN_BONUS_CAP, firstWinAvailable, firstWinRecord, firstWinWire, livePerformanceFromReceipt, utcDayOf } from '../lib/liveWinRewards';
@@ -537,7 +536,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
           return {...reply(saved,true), payoutCapped: await payoutCapped()};
         }
         const lease = await read(parentRef);
-        if (arenaOpen(lease.data())) return fail('activity_conflict');
+        if (arenaOpen(lease.data())) throw new ArenaError('activity_conflict',undefined,undefined,cupRefusal(lease.data()));
         const rival = await read(firestore.doc(`rivalBattles/${uid}`));
         const zone = await read(firestore.doc(`holoZoneRuns/${uid}`));
         const duel = await read(firestore.doc(`duelHealingRuns/${uid}`));
@@ -575,7 +574,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         // both (entrant currentHealth = max), so the settle maps the fight's end HP onto the ledger as min(ledger now, fight end)
         // (settleVitals never raises the ledger) and a forfeit leaves the ledger as it was. The ledger still needs HP > 0 to enter.
         let matchOpponent = opponentStats, entrantHp = hp;
-        // duel-rules-10: a fight that was left for free comes again (lib/leftBeforeFight.takeKeptFight); one for the Arena, whoever the opponent is
+        // A fight that was left for free comes again (lib/leftBeforeFight.takeKeptFight); one for the Arena, whoever the opponent is
         let keptRest: ReturnType<typeof takeKeptFight>['rest'];
         // arena-live-1: a live duel when the flag is on and the client declares duel-inputs-2 (the rival rule: the capability only opts
         // INTO the verified mode). A lineup the fight core cannot express (no kit / profile row) keeps the next mode down.
@@ -583,13 +582,13 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
           if (Math.floor(hp) <= 0) return fail('holobot_ko');
           const tempo = rules6Asked && fightChase && fightAttrs;
           const liveOpponent = playerCombatant(c.opponentName.toLowerCase(), {name:c.opponentName,level:arenaLiveOpponentLevel(tier.id,tier.opponentLevel,player.level)});
-          const again = rules10Granted(c[FIGHT_RULES_CAPABILITY_FIELD]) ? takeKeptFight((await read(firestore.doc(freeLeavesPath(uid)))).data(), 'arena') : {};
+          const again = keepsLeftFights() ? takeKeptFight((await read(firestore.doc(freeLeavesPath(uid)))).data(), 'arena') : {};
           const live = buildFightReplayIssue({battleId:generatedId,seed:again.kept?.seed ?? fightSeed,tier:ARENA_FIGHT_RANK_TIER[tierIndex] ?? 0,mentor:false,
             player:[inputLogCombatant({...player,currentHealth:player.maxHealth},equippedPartBoosts(profile,c.holobotId),tempo,liveMoveRanksFor(profile,c.holobotId),equippedSignatureFor(profile,c.holobotId))],
             // the Arena CPU never carries a Signature move
             opponent:[{...liveOpponent,statSource:'progression' as const}],chase:fightChase,attrs:fightAttrs,tempo,live:true,guardHold:rules7Asked,staminaWind:rules8Asked,paceRules:rules9Asked,
             ...(rules10Granted(c[FIGHT_RULES_CAPABILITY_FIELD])?rules10Input(profile):{}),...(rivalScalingEnabled()?{rivalScale:{}}:{})});
-          if (live && isRules10Id(live.rulesId)) keptRest = again.rest;
+          if (live) keptRest = again.rest;
           if (live) { resolverDuel = live as unknown as Data; matchOpponent = liveOpponent; entrantHp = player.maxHealth; }
         }
         // rival-live-only (Pak 2026-11-11), the rival host's rule: a live-only client (duel-inputs-2 + the duel-rules-6 ask, no
@@ -628,7 +627,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         tx.create(parentRef.collection('matches').doc(generatedId),m);
         if (keptRest) tx.set(firestore.doc(freeLeavesPath(uid)),keptRest);
         tx.create(requestRef,{schemaVersion:ARENA_MATCH_SCHEMA,identity,matchId:generatedId,createdAtMs:nowMs});
-        tx.set(parentRef,{schemaVersion:'arena-healing-1',recordSchemaVersion:ARENA_MATCH_SCHEMA,matchId:generatedId,open:true,issuedAtMs:nowMs,expiresAtMs:m.expiresAtMs});
+        tx.set(parentRef,{schemaVersion:'arena-healing-1',recordSchemaVersion:ARENA_MATCH_SCHEMA,matchId:generatedId,open:true,issuedAtMs:nowMs,expiresAtMs:m.expiresAtMs,...(cupLive ? {cup:{tournamentId:tournament!.tournamentId,started:false}} : {})});
         return {...reply(m), payoutCapped: capped};
       }
       // A fresh device may have lost both local IDs. Discover only this authenticated account's latest match.
@@ -675,7 +674,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
       }
       let updates: Data = {}, receipt: Data;
       // duel-rules-10 (ruleLeave): only until FIGHT! appeared.
-      const givenBack = c.operation === 'cancel' && m.state === 'issued' && m.duel?.mode === FIGHT_REPLAY_MODE && isRules10Id(m.duel.rulesId)
+      const givenBack = c.operation === 'cancel' && m.state === 'issued' && m.duel?.mode === FIGHT_REPLAY_MODE && keepsLeftFights()
         ? keepFight((await read(firestore.doc(freeLeavesPath(uid)))).data(), 'arena', { seed: m.duel.seed }) : undefined;
       const leave: LeaveRuling = c.operation === 'cancel' && m.state === 'active' && m.duel?.mode === FIGHT_REPLAY_MODE && c[LEFT_BEFORE_FIGHT_FIELD] === true && nowMs <= m.expiresAtMs
         ? await ruleLeave(async path => (await read(firestore.doc(path))).data(), uid, 'arena', { rulesId: m.duel.rulesId, sinceMs: m.startedAtMs, fightStartedAtMs: m.fightStartedAtMs, draw: { seed: m.duel.seed } }, nowMs) : { free: false };
