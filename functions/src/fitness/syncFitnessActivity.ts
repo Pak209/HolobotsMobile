@@ -16,6 +16,7 @@ import { db } from "../admin";
 import { accrueWorkoutReadiness, readinessAccrualEnabled } from "../lib/syncReadiness";
 import {
   computeFitnessSyncOutcome,
+  resolveFitnessDay,
   sanitizeFitnessSyncRequest,
   type SyncFitnessActivityRequest,
   type SyncFitnessActivityResponse,
@@ -41,7 +42,7 @@ function parseRequest(data: unknown): SyncFitnessActivityRequest {
 
   return {
     activityId: typeof raw.activityId === "string" ? raw.activityId : undefined,
-    date,
+    date: resolveFitnessDay(date, Date.now()),
     distanceMeters: optionalNumber(raw.distanceMeters),
     eventId: typeof raw.eventId === "string" ? raw.eventId : undefined,
     expAwarded: optionalNumber(raw.expAwarded),

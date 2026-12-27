@@ -31,6 +31,35 @@ export const STEPS_PER_SYNC_POINT = 1000;
 export const DAILY_WORKOUT_CAP = 4;
 export const WORKOUT_COOLDOWN_MS = 10 * 60 * 1000;
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * How many days back a workout keeps its own day. The watch queue has no expiry and is sent as one call of
+ * at most 25 workouts (MAX_WORKOUTS_PER_CALL), so a daily pilot's longest sendable queue spans 25 days.
+ */
+export const FITNESS_LATE_SYNC_DAYS = 25;
+/** The furthest time zone ahead of UTC. */
+const MAX_ZONE_AHEAD_MS = 14 * 60 * 60 * 1000;
+
+const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+
+/**
+ * The fitness_daily day a request counts for: the device's own day when it is a real one that is current
+ * somewhere on Earth or at most FITNESS_LATE_SYNC_DAYS back, otherwise the host's day. It never refuses, so a
+ * wrong device clock or calendar still syncs, inside that day's session cap.
+ */
+export function resolveFitnessDay(value: unknown, nowMs: number): string {
+  const hostDay = utcDay(nowMs);
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return hostDay;
+  }
+  const atMs = Date.parse(`${value}T00:00:00.000Z`);
+  const isRealDay = Number.isFinite(atMs) && utcDay(atMs) === value;
+  const inWindow =
+    value >= utcDay(nowMs - FITNESS_LATE_SYNC_DAYS * DAY_MS) &&
+    value <= utcDay(nowMs + MAX_ZONE_AHEAD_MS);
+  return isRealDay && inWindow ? value : hostDay;
+}
+
 export type SyncFitnessActivityRequest = {
   activityId?: string;
   cooldownEndsAt?: string | null;
@@ -89,7 +118,8 @@ function calculateAwardDelta(previousStepsSynced: number, incomingStepsTotal: nu
 /**
  * Convert an untrusted request into a server-trusted one:
  *
- * - claimed rewards are clamped to the session-formula ceiling;
+ * - claimed rewards count only with a counted session (other syncs pay new steps),
+ *   clamped to the session-formula ceiling;
  * - activity metrics (steps/distance/minutes) are bounded to plausible values;
  * - a session completion past the daily cap awards nothing;
  * - the cooldown is computed server-side (client value is ignored).
@@ -100,6 +130,9 @@ export function sanitizeFitnessSyncRequest(
   now: Date,
 ): SyncFitnessActivityRequest {
   const sessionIncrement = Math.min(1, Math.max(0, Math.floor(request.sessionIncrement ?? 0)));
+  if (sessionIncrement === 0) {
+    request = { ...request, expAwarded: undefined, holosAwarded: undefined, syncPointsAwarded: undefined };
+  }
   const previousSessionsCompleted = Math.max(0, Number(dailyData.workoutSessionsCompleted ?? 0));
   const capReached = sessionIncrement > 0 && previousSessionsCompleted >= DAILY_WORKOUT_CAP;
 

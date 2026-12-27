@@ -9,6 +9,7 @@ import {
   computeLeaderboardScore,
   getSyncRank,
 } from "../lib/progression";
+import { resolveFitnessDay } from "../lib/fitnessSyncOutcome";
 import { RawWorkoutRewardInput, clampWorkoutReward } from "../shared/workoutRewardLimits";
 import { accrueWorkoutReadiness, readinessAccrualEnabled, type ReadinessAward } from "../lib/syncReadiness";
 
@@ -40,10 +41,7 @@ async function persistWatchWorkoutReward(
   workout: WatchWorkoutPayload,
 ): Promise<WorkoutRewardResult> {
   const activityId = typeof workout.workoutId === "string" ? workout.workoutId.trim() : "";
-  const date =
-    typeof workout.date === "string" && workout.date
-      ? workout.date
-      : new Date().toISOString().slice(0, 10);
+  const date = resolveFitnessDay(workout.date, Date.now());
   const dailyRef = db.doc(`users/${uid}/fitness_daily/${date}`);
   const userRef = db.doc(`users/${uid}`);
 
