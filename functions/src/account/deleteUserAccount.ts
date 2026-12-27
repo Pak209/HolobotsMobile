@@ -26,13 +26,9 @@ export async function deleteUserData(firestore: Firestore, uid: string): Promise
   await removePresence(firestore, uid);
 }
 
+/** An update, so a login without a profile gets none: a deletion that breaks off after this must leave it able to choose a Holobot. */
 async function clearUserPresence(uid: string): Promise<void> {
-  await db.doc(`users/${uid}`).set(
-    {
-      pvpPresence: null,
-    },
-    { merge: true },
-  ).catch(() => undefined);
+  await db.doc(`users/${uid}`).update({ pvpPresence: null }).catch(() => undefined);
 }
 
 /**
