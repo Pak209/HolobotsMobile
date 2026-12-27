@@ -74,10 +74,17 @@ export function resolveFitnessDay(value: unknown, nowMs: number, accountCreatedM
 /**
  * The other fitness_daily days that can already hold the id of a workout counted for `day`: a retry can carry
  * the next date (the phone dates each send), or be placed on the next host day. `sent` is the device's own day.
+ *
+ * A kept workout can be sent again days later. When the host chose the day (`sent` is not `day`), or the phone says it
+ * sent this one before (`retry`), the first try may stand on any host day of the window: all are read. The flag only
+ * adds reads.
  */
-export function fitnessReplayDays(day: string, sent: unknown, nowMs: number): string[] {
+export function fitnessReplayDays(day: string, sent: unknown, nowMs: number, retry = false): string[] {
   const hostDay = utcDay(nowMs);
   const days = new Set([dayBefore(day), hostDay, dayBefore(hostDay), ...(isRealDay(sent) ? [sent] : [])]);
+  if (retry || sent !== day) {
+    for (let back = 2; back <= FITNESS_LATE_SYNC_DAYS; back += 1) days.add(utcDay(nowMs - back * DAY_MS));
+  }
   days.delete(day);
   return [...days];
 }
@@ -98,6 +105,8 @@ export type SyncFitnessActivityRequest = {
   expAwarded?: number;
   holobotName?: string;
   holosAwarded?: number;
+  /** This workout was sent before and got no answer. Only widens the search for its id. */
+  retry?: boolean;
   sessionIncrement?: number;
   stepsTotal: number;
   syncPointsAwarded?: number;

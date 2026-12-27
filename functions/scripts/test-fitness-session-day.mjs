@@ -259,6 +259,43 @@ test('phone and watch: an id on the day the device sent is a replay after that d
   }
 });
 
+// The phone keeps a finished workout until it is answered, so the second try can come days later.
+test('a retry days later finds a workout that the host had put on its own day', async (t) => {
+  for (const [name, kind, sent, days] of [
+    ['a phone clock years ahead', 'phone', '2031-01-01', 3], ['the same', 'phone', '2031-01-01', 25], ['a watch entry with no day', 'watch', undefined, 24],
+  ]) {
+    const p = pilot(t);
+    const row = { activityId: 'kept', workoutId: 'kept', date: sent };
+    await p[kind](row);
+    assert.equal(p.user().syncPoints, 373, name);
+    p.at(NOW + days * DAY);
+    await p[kind]({ ...row, retry: true });
+    assert.equal(p.user().syncPoints, 373, `${name}, ${days} days later`);
+    assert.deepEqual(p.dayDocs(), [TODAY], name);
+    mock.timers.reset();
+  }
+});
+
+test('phone: a clock two or more days ahead, whose day has become real by the time of the retry', async (t) => {
+  for (const ahead of [2, 5, 20]) {
+    const p = pilot(t);
+    const row = { activityId: 'ahead', date: dayKey(NOW + ahead * DAY) };
+    assert.equal((await p.phone(row)).awardedDelta, 373);
+    p.at(NOW + ahead * DAY);
+    assert.equal((await p.phone({ ...row, retry: true })).awardedDelta, 0, `${ahead} days`);
+    assert.equal(p.user().syncPoints, 373);
+    mock.timers.reset();
+  }
+});
+
+test('phone: a workout that arrives late does not lower the steps of its day', async (t) => {
+  const p = pilot(t);
+  await p.phone({ stepsTotal: 8000 });
+  await p.phone({ stepsTotal: 3000, retry: true });
+  assert.equal(p.day(TODAY).stepsTotal, 8000);
+  assert.equal(p.day(TODAY).workoutSessionsCompleted, 2);
+});
+
 test('the replay check reads one more day in the usual case, and none for a sync without an id', async (t) => {
   const p = pilot(t);
   reads = [];
