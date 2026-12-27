@@ -28,7 +28,7 @@ base exp       = floor(95 × tierMultiplier)
 win            = floor(base exp × (1 + 0.05 × perfectDefenses + 0.1 × combos))   counts clamped 0..25
 loss           = floor(base exp × 0.3)                                            no performance bonus
 EXP Booster    = × 2 while users/{uid}.expBoosterActiveUntil is in the future
-level curve    = nextLevelExp(level) = floor(100 × (level + 1)²); +1 attribute point per level (applyHolobotExperience)
+level curve    = nextLevelExp(level) = floor(100 × (level + 1)²); +3 attribute points per level reached (applyHolobotExperience; +1 for a level the stored EXP already held)
 ```
 
 `tier` = arena tier index (rookie 0 … legend 3), rival ladder tier (`floor(rivalWins / 10)`,
@@ -203,6 +203,27 @@ Reply addition (values are after the award):
 
 `levelAfter > levelBefore` is the level-up cue; `attributePoints` is the bot's new total.
 
+`attributePointsGained` (optional, **rival-battle-3 only**): on a row that went up a level, the points this settle paid: 3 for
+a level the award reached, 1 for a level the stored EXP already held. Absent on a row with no level-up, on a battle settled
+before this field existed (a resend of it too), and on every zone, arena, tournament and board reply. The levels alone do
+not say how many points were paid.
+
+`tierPrize` (optional, **rival-battle-3 only**): the settle that takes the pilot to a ladder tier (`floor(rivalWins / 10)`)
+the pilot has not held or been paid for before adds
+
+```json
+"tierPrize": { "tier": 1, "buddyUnitTierGranted": "buddy_medium", "buddyUnitsGranted": 1 }
+```
+
+- `buddyUnitsGranted` is the whole prize: 1 for the tier, and 1 more when the rank name changes too (tiers 2, 4 and 7: 20, 40 and
+  70 wins). Only then the optional `newRank` names it: `"challenger"`, `"elite"` or `"legend"`.
+- Absent on every other settle. A resent settle of the same battle repeats it and pays nothing again.
+- It comes on top of the daily reward: the reply's own `buddyUnitsGranted` / `buddyUnitTierGranted` stay the daily Unit
+  alone, and `status.buddyUnits` is the total after both.
+- The rival-battle-1 and rival-battle-2 replies never carry it; the prize is paid all the same.
+- Each settle that reaches a new tier writes one log line, `{"event":"rival_tier_prize","tier":1,"paid":true}`. `paid` is false
+  when the stored prize note is unreadable, or already at that tier or past it.
+
 ## 5. `holoZoneHost` — beast runs (DECISIONS #53-1 + amendment 1)
 
 The beast counterpart of `rivalBattleHost`: the server issues the run id, owns the zone tier and the EXP,
@@ -344,6 +365,9 @@ bodies and plays the returns; the settle still rules on the counted kills (clamp
 run's population, `null` when no run is open. **settle** (v2) → the v1 settle reply under `"holozone-run-2"` (nothing
 added).
 
+A v2 settle of a run with a boss defeat also carries `bossRepairKitsGranted` (1 paid, 0 not) and, only when the daily kit
+limit alone held it back, `bossRepairKitWithheld: "daily_cap"`. Absent without a boss defeat, on v1, and on runs settled before.
+
 - `beasts[].beastId` / `boss.bossId`: lowercase stable ids (`^[a-z][a-z0-9_]{0,63}$`) — the ids Unity's
   `BeastSnapshot.beastId` already carries (`scrapling`, `nullstalker`, `cacheback`, `wyrm`); `root_nexus` names the Root
   Nexus. **Beast stats are not served** (health / attack / break threshold stay on Unity's encounter payload until Pak
@@ -404,6 +428,11 @@ holobots, blueprints, travelSquad, blueprintTiers, buddyUnits{light, medium, hea
 `desktopAccountParity.test.ts` pins client = server = the pre-move formula). `desktop-account-1` / `-2` (and
 no version) are unchanged: one-off proof against the `origin/main` callable on the emulator, 384 calls (96
 profiles × 4 request forms), replies and the post-call user doc byte-identical.
+
+**Optional `training` (desktop-training-1), opt-in.** A plain read may send `"training": true`. The reply then carries, on
+every version, `training`: `null` (no drill) or `{ "courseId", "holobotName", "endsAtMs", "ready" }`, where `ready: true` means
+the drill has run out and waits to be collected. The key is left out when it was not asked for, and when the stored
+`progressionTimers` record is malformed (`desktop/desktopTraining.ts`). The two acks refuse the key, as they refuse `pilotLook`.
 
 Optional mobile follow-up (not changed here): `HolobotStatsModal.tsx` (lines 140, 160–163) shows the
 **unleveled** base + boost via `getHolobotBaseProfile`, so that modal does not scale with level; parity with
@@ -484,21 +513,31 @@ town → zone → town without a second store.
 (`protectedFieldsUntouched`; never on create), written only by the two hosts' issue / settle and the repair item. Rules
 (`lib/rivalHealth.ts`, unchanged by this section): `issueVitals` serves a bot never seen at full health, clamps a stored
 value to the combatant's current `maxHealth` (a level-up raises the max and the current carries), and applies the host's
-CITY recovery at zero (40 % of max — DECISIONS #56 amendment 5; zones refuse KO before this recovery); `settleVitals` keeps `min(current, reported)` and refuses a
+CITY recovery at zero (40 % of max — DECISIONS #56 amendment 5; not in a zone); `settleVitals` keeps `min(current, reported)` and refuses a
 report above what was issued, a bot the issue did not carry, or a non-finite value (`invalid_request`, nothing written).
 
 ### Zone KO admission (DECISIONS #56 amendment 5)
 
-Every `holoZoneHost` issue, including v1/no-version and v2 requests without `healthSchema`, reads the authenticated
-travel squad against the validated server-owned `holobotVitals` ledger. If any selected member has `currentHealth === 0`,
-issue returns `failed-precondition`, message `holobot_ko`, details `{ rejectionCode: "holobot_ko" }`. The client can present
-that refusal as requiring repair. No user/run write occurs, and an existing open run is not closed. Missing ledger entries
-remain eligible as fresh bots; positive HP carries as before; KO bots outside the travel squad do not block entry.
-Malformed ledger data fails closed as `unavailable`. Status and settle behavior and accepted reply shapes are unchanged.
-The rule covers every zone the host enables, not only Neon Forest; unknown/unshipped zones remain `unknown_zone`.
+A HoloZone issue with `healthSchema` reads the authenticated travel squad against the validated server-owned `holobotVitals`
+ledger (effective HP, auto-heal included):
 
-Use a healing item (Patch +25%, Kit +50%, Full +100%) or the free full-squad Workshop heal; the repaired bot may then enter. The city
-rival host retains its 40% issue recovery. No client flag or submitted health field can waive zone admission.
+- every member with health above 0 may go; one point is enough;
+- a knocked-out member is in the run at 0 (`currentHealth: 0`), after those who can stand in `squad` and
+  `playerCombatants`, and never holds the others back. He may be repaired during the run. Left at 0, he earns nothing even if the
+  app reports him as fielded;
+- only when nobody has health left the issue returns `failed-precondition`, message `holobot_ko`, details
+  `{ rejectionCode, holobotId, currentHealth, maxHealth, minHealthFraction: 0, readyAtMs, readyInMs, fullAtMs, fullInMs, message }`.
+  No user/run write occurs, and an existing open run is not closed.
+
+At the settle, a member who never fought and is reported exactly as issued keeps his ledger row, so the healing time that passed is
+not lost. A member the run holds at 0 has nothing to lose: whatever is reported for him is left out and never refuses the settle.
+The Guild Court, rivals, the Arena, wild duels and expeditions keep the 25 % rule (`requireLivingVitals`), and so does a
+zone issue without `healthSchema`: that client cannot be told the health. Missing ledger entries remain eligible as fresh bots.
+Malformed ledger data fails closed as `unavailable`. The rule covers every zone the host enables; unknown/unshipped zones remain
+`unknown_zone`.
+
+Use a healing item (Patch +25%, Kit +50%, Full +100%) or the free full-squad Workshop heal; the repaired bot may then enter. No
+client flag or submitted health field can waive zone admission.
 
 ### issue + flag → `playerCombatants[]` with `currentHealth`
 

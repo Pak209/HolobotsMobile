@@ -136,6 +136,14 @@ test('candidate projection: combat numbers + callsign only; unservable profiles 
   assert.equal(P.candidateFromProfile('u5', pilot(0, 'x'.repeat(40)), ['ace']).callsign.length, P.PVP_CALLSIGN_MAX);
 });
 
+test('callsign: an address is never shown; a pilot with nothing else gets his stable "Pilot ####"', () => {
+  assert.equal(P.callsignOf('u1', 'Kes x@y.z'), 'Kes');
+  assert.equal(P.callsignOf('u1', `${'k'.repeat(20)} x@y.z`), 'k'.repeat(20), 'dropped before the cut, so no half address stays');
+  assert.match(P.callsignOf('u1', 'x@y.z'), /^Pilot \d{4}$/);
+  assert.equal(P.callsignOf('u1', 'x@y.z'), P.callsignOf('u1', ''));
+  assert.equal(P.callsignOf('u1', '  Town   Pilot '), 'Town Pilot');
+});
+
 test('daily refresh boundary is 00:00 UTC; the countdown points at it', () => {
   const doc = P.buildPvpDaily('me', 0, [], T0);
   assert.equal(doc.day, '2026-11-04');
@@ -145,6 +153,13 @@ test('daily refresh boundary is 00:00 UTC; the countdown points at it', () => {
   const view = P.pvpDailyView(doc, T0);
   assert.equal(view.refreshesAtMs, Date.UTC(2026, 10, 5)); assert.equal(view.energyCost, P.PVP_ENERGY_COST); assert.equal(view.attemptsPerOpponent, 1);
   assert.ok(!JSON.stringify(view).includes('sourceUid'));
+});
+
+test('the stored list holds another pilot\'s callsign and squad, never the account', () => {
+  const doc = P.buildPvpDaily('me', 1, [cand('account-a', 1), cand('account-b', 1)], T0);
+  assert.deepEqual(doc.opponents.map(o => [o.kind, o.sourceUid]), [['player', null], ['player', null], ['seeded', null]]);
+  assert.ok(!/account-/.test(JSON.stringify(doc.opponents.map(({ callsign, ...rest }) => rest))));
+  assert.ok(P.readPvpDaily(structuredClone(doc)), 'reads back');
 });
 
 test('attempts: one per opponent per day; stale list refuses; unknown opponent refuses', () => {

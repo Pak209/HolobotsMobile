@@ -59,14 +59,15 @@ test('issue with the flag: playerCombatants carry currentHealth, the ledger writ
   const rec = i.doc.runs[i.doc.runs.length - 1];
   assert.equal(rec.healthSchema, FLAG); assert.deepEqual(rec.issuedVitals, p.holobotVitals);
   assert.deepEqual(Z.readHoloZoneRuns(i.doc)[i.doc.runs.length - 1].issuedVitals, rec.issuedVitals, 'stored records with the new fields still read');
-  // Zones carry positive HP and clamp to the current max; zero is refused before the city recovery helper runs.
+  // Zones carry every HP and clamp to the current max; only a squad with nobody left is refused (test-holozone-squad-entry.mjs).
   const q = profile({ holobotVitals: { ace: { currentHealth: 30, maxHealth: 100, hpUpdatedAt: T0 }, kuma: { currentHealth: 90, maxHealth: 300, hpUpdatedAt: T0 } } });
   assert.deepEqual(issue(q, true).reply.playerCombatants.map(c => c.currentHealth), [30, 90]);
   const ko = profile({ holobotVitals: { kuma: { currentHealth: 0, maxHealth: 300, hpUpdatedAt: T0 } } });
-  assert.throws(() => issue(ko, true), /holobot_ko/);
+  assert.throws(() => issue(ko, true, [], ['kuma']), /holobot_ko/);
+  assert.deepEqual(issue(structuredClone(ko), true).reply.playerCombatants.map(c => c.currentHealth), [ACE_MAX, 0], 'a knocked-out squad mate does not hold ACE back, and is not healed');
   assert.throws(() => Z.issueHoloZoneRun([], 'neonforest', ['kuma'], uuid(), T0, {profile:ko,includeHealth:false}), /holobot_ko/);
   assert.throws(() => H.requireLivingVitals(ko, ['kuma'], T0), e => e.message === 'holobot_ko' && e.detail.readyInMs === 1.5 * 3_600_000, 'ko-return-25: KO is refused until 25 % (no 40 % floor at issue)');
-  assert.throws(() => issue(profile({ holobotVitals: { kuma: { currentHealth: 74, maxHealth: 300, hpUpdatedAt: T0 } } }), true), /holobot_ko/, 'below 25 % is refused');
+  assert.throws(() => H.requireLivingVitals(profile({ holobotVitals: { kuma: { currentHealth: 74, maxHealth: 300, hpUpdatedAt: T0 } } }), ['kuma'], T0), /holobot_ko/, 'below 25 % is refused a duel');
   const t = profile({ holobotVitals: { ace: { currentHealth: 9999, maxHealth: 192 } } });
   assert.throws(() => issue(t, true), /unavailable/);
   // The v2 projection carries the combatants through and adds population; a v1 projection is the identity.
@@ -131,7 +132,7 @@ test('without the flag, every zone reply is byte-identical to the deployed holoz
   assert.equal(JSON.stringify(i.reply), '{"schemaVersion":"holozone-run-1","runId":"0b9f3c1e-1d2a-4c3b-9a8f-000000000001","zoneId":"neonforest","tier":0,"squad":["ace","kuma"],"issuedAtMs":1791309580000,"expiresAtMs":1791316780000}');
   assert.equal(JSON.stringify(Z.holoZoneStatus(i.doc.runs, T0)), '{"schemaVersion":"holozone-run-1","run":{"runId":"0b9f3c1e-1d2a-4c3b-9a8f-000000000001","zoneId":"neonforest","tier":0,"squad":["ace","kuma"],"issuedAtMs":1791309580000,"expiresAtMs":1791316780000}}');
   const s = Z.settleHoloZoneRun(p, i.doc.runs, { runId: i.reply.runId, kills: 3, bossDefeated: false, fielded: ['ace', 'kuma'] }, T0);
-  assert.equal(JSON.stringify(W.holoZoneSettleReplyForVersion(s.reply, 'holozone-run-1')), '{"schemaVersion":"holozone-run-1","runId":"0b9f3c1e-1d2a-4c3b-9a8f-000000000001","alreadyProcessed":false,"settlement":{"kind":"beast","zoneId":"neonforest","tier":0,"kills":3,"bossDefeated":false,"fielded":["ace","kuma"],"didWin":true,"combosCompleted":3,"perfectDefenses":0,"tableExp":123,"expPerHolobot":123,"expWithheld":false,"settledAtMs":1791309600000},"progression":[{"holobotId":"ace","expGained":123,"levelBefore":4,"levelAfter":5,"attributePoints":2,"experience":1823,"nextLevelExp":3600,"rank":"Starter"},{"holobotId":"kuma","expGained":123,"levelBefore":1,"levelAfter":2,"attributePoints":1,"experience":473,"nextLevelExp":500,"rank":"Starter"}]}');
+  assert.equal(JSON.stringify(W.holoZoneSettleReplyForVersion(s.reply, 'holozone-run-1')), '{"schemaVersion":"holozone-run-1","runId":"0b9f3c1e-1d2a-4c3b-9a8f-000000000001","alreadyProcessed":false,"settlement":{"kind":"beast","zoneId":"neonforest","tier":0,"kills":3,"bossDefeated":false,"fielded":["ace","kuma"],"didWin":true,"combosCompleted":3,"perfectDefenses":0,"tableExp":123,"expPerHolobot":123,"expWithheld":false,"settledAtMs":1791309600000},"progression":[{"holobotId":"ace","expGained":123,"levelBefore":4,"levelAfter":5,"attributePoints":4,"experience":1823,"nextLevelExp":3600,"rank":"Starter"},{"holobotId":"kuma","expGained":123,"levelBefore":1,"levelAfter":2,"attributePoints":1,"experience":473,"nextLevelExp":500,"rank":"Starter"}]}');
   assert.deepEqual(Object.keys(s.userUpdates), ['holobots', 'holosTokens', 'itemStocks']); // DECISIONS #58: a 3-kill non-boss win pays 100 Holos + 1 fragment
   assert.equal(JSON.stringify(s.doc).toLowerCase().includes('health'), false); assert.equal(JSON.stringify(s.doc).includes('Vitals'), false);
   // Known-bad: a key-order-only change trips the pin.

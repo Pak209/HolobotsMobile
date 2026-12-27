@@ -5,7 +5,8 @@ import { logger } from "firebase-functions/v2";
  * host-crawl-fixes-1: durable audit of a host-side legacy-data repair (holobot progression self-heal,
  * economy-field sanitizer). Server-only `accountRepairs/{uid}/entries/{autoId}` (firestore.rules catch-all
  * denies every client read/write; deleteUserData removes the tree). One entry per committed repair pass, plus
- * a structured Cloud Logging line. A pass that changes nothing writes nothing.
+ * a structured Cloud Logging line with the source and the paths (the pilot and the values stay in the entry). A pass that
+ * changes nothing writes nothing.
  */
 export const ACCOUNT_REPAIR_SCHEMA = "account-repair-1" as const;
 export type RepairChange = { path: string; before: unknown; after: unknown };
@@ -32,5 +33,5 @@ export function recordAccountRepair(firestore: Firestore, tx: Transaction, uid: 
   if (!changes.length) return;
   const rows = auditRows(changes);
   tx.create(firestore.collection(`accountRepairs/${uid}/entries`).doc(), { schemaVersion: ACCOUNT_REPAIR_SCHEMA, source, atMs: nowMs, changes: rows });
-  logger.info("accountRepair", { uid, source, changes: rows });
+  logger.info("accountRepair", { source, paths: rows.map((row) => row.path) });
 }

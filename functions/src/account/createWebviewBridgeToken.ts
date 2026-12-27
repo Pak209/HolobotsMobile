@@ -1,5 +1,7 @@
-import { getAuth } from "firebase-admin/auth";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
+
+import { auth } from "../admin";
+import { sessionStillValid } from "../lib/sessionFreshness";
 
 /**
  * Mints a Firebase custom token for the CALLER so the app's embedded web
@@ -17,6 +19,15 @@ export const createWebviewBridgeToken = onCall(async (request): Promise<{ token:
     throw new HttpsError("unauthenticated", "You must be signed in to open the web sections.");
   }
 
-  const token = await getAuth().createCustomToken(uid);
+  // Only a session that is still valid gets a token (lib/sessionFreshness.ts). The app refreshes its ID token just before the call.
+  const user = await auth.getUser(uid).catch((error: { code?: string }) => {
+    if (error?.code === "auth/user-not-found") return null;
+    throw error;
+  });
+  if (!user || !sessionStillValid(user, request.auth?.token.auth_time)) {
+    throw new HttpsError("unauthenticated", "Your session has ended. Please sign in again.");
+  }
+
+  const token = await auth.createCustomToken(uid);
   return { token };
 });

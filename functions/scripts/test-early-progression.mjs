@@ -43,7 +43,7 @@ test('curve: LV2-6 = 200 / 500 / 1,000 / 1,800 / 3,600, then floor(100 x L^2) un
   const fresh = G.buildGenesisStarterHolobot('ACE');
   assert.equal(fresh.nextLevelExp, 200);
   const up = P.applyHolobotExperience(fresh, 200);
-  assert.deepEqual([up.level, up.attributePoints, up.nextLevelExp, up.rank], [2, 2, 500, 'Starter']);
+  assert.deepEqual([up.level, up.attributePoints, up.nextLevelExp, up.rank], [2, 4, 500, 'Starter']);
   assert.equal(P.applyHolobotExperience(fresh, 199).level, 1);
 });
 

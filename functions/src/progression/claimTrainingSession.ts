@@ -40,7 +40,7 @@ export async function transactClaimTrainingSession(firestore: Firestore, uid: st
       return { claimed: true, alreadyProcessed: true };
     }
 
-    const result = applyTrainingClaim(userData, resolved.record);
+    const result = applyTrainingClaim(userData, resolved.record, resolved.source);
     if (!result) {
       throw new HttpsError("invalid-argument", "Unknown training course.");
     }

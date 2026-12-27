@@ -21,6 +21,8 @@ export type HolobotProgressionEntry = {
   experience: number;
   nextLevelExp: number;
   rank: string;
+  /** Attribute points this settle paid. Only on a rival settle's row that went up a level (options.pointsGained); absent on every other reply. */
+  attributePointsGained?: number;
 };
 
 /** Opt-in value of `progressionSchema` where a strict Unity reader rejects unknown keys (tournament bracket / result replies). */
@@ -61,14 +63,16 @@ export function holobotProgressionRow(
  * `holobotIds` are lowercase stable ids (travel-squad ids), distinct. Each must
  * name a Holobot on the profile (toHolobotKey(name) === id), else null so the
  * caller fails closed. `withheld` reports every row with expGained 0 and
- * leaves the holobots untouched (the settle still happens).
+ * leaves the holobots untouched (the settle still happens). `pointsGained` adds
+ * attributePointsGained to the rows that went up a level: a level the stored
+ * EXP already held pays 1 point and not 3, so the levels alone do not say it.
  */
 export function awardBattleExperienceRaw(
   userData: Record<string, unknown>,
   holobotIds: readonly string[],
   input: BattleSettlementInput,
   nowMs: number,
-  options: { withheld?: boolean; bonusCap?: number; expMultiplier?: number } = {},
+  options: { withheld?: boolean; bonusCap?: number; expMultiplier?: number; pointsGained?: boolean } = {},
 ): BattleExperienceAward | null {
   const settlement = computeBattleSettlement(input);
   if (!settlement) return null;
@@ -93,7 +97,9 @@ export function awardBattleExperienceRaw(
     const after = exp > 0 ? applyHolobotExperience(holobots[index], exp) : before;
     if (exp > 0) holobots[index] = after;
 
-    progression.push(holobotProgressionRow(holobotId, exp, before, after));
+    const row = holobotProgressionRow(holobotId, exp, before, after);
+    if (options.pointsGained && row.levelAfter > row.levelBefore) row.attributePointsGained = Math.max(0, row.attributePoints - whole(before.attributePoints));
+    progression.push(row);
   }
 
   return { expPerHolobot: exp, holobots, progression, tableExp };

@@ -225,14 +225,16 @@ export function normalizeUserHolobot(holobot: UserHolobot): UserHolobot {
 
 export function applyHolobotExperience(holobot: UserHolobot, expGain: number): UserHolobot {
   const normalized = normalizeUserHolobot(holobot);
-  const nextExperience = (normalized.experience || 0) + Math.max(0, expGain);
+  const storedExperience = normalized.experience || 0;
+  const nextExperience = storedExperience + Math.max(0, expGain);
   let nextLevel = Math.max(1, normalized.level || 1);
   let nextLevelExp = normalized.nextLevelExp || calculateExperience(nextLevel + 1);
   let attributePoints = normalized.attributePoints || 0;
 
   while (nextExperience >= nextLevelExp) {
     nextLevel += 1;
-    attributePoints += 1;
+    // Mirror of functions/src/lib/progression.ts: 3 for a level this award reaches, 1 for a level the stored EXP already held.
+    attributePoints += storedExperience >= nextLevelExp ? 1 : 3;
     nextLevelExp = calculateExperience(nextLevel + 1);
   }
 

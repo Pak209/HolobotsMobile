@@ -1,4 +1,4 @@
-import { calculateExperience, getHolobotRank, legacyCalculateExperience } from "./progression";
+import { calculateExperience, getHolobotRank, legacyCalculateExperience, OWED_LEVEL_ATTRIBUTE_POINTS } from "./progression";
 import type { RepairChange } from "./accountRepairAudit";
 
 /**
@@ -46,8 +46,8 @@ export function repairHolobotProgression(bot: Data, pathPrefix = "holobot"): Hol
   if (!whole(exp)) return { ok: false, reason: "experience_malformed" };
   // early-progression-1 (Pak 2026-11-12): the curve's levels 2-5 got cheaper. A record that was canonical under the OLD curve
   // (exp below floor(100 x (level+1)^2)) but is at or past the NEW threshold is the curve change, not a forgery: it catches up
-  // to its new-curve level here (+1 attribute point per level gained, the ordinary level-up rule). Past the old threshold it is
-  // still refused, exactly as before.
+  // to its new-curve level here (OWED_LEVEL_ATTRIBUTE_POINTS per level: its EXP was earned before the 3-points rule, which is
+  // not retroactive). Past the old threshold it is still refused, exactly as before.
   let level = storedLevel;
   if (exp >= calculateExperience(level + 1) && exp < legacyCalculateExperience(level + 1)) {
     while (exp >= calculateExperience(level + 1)) level += 1;
@@ -66,9 +66,9 @@ export function repairHolobotProgression(bot: Data, pathPrefix = "holobot"): Hol
   if ((bot.nextLevelExp !== undefined || level !== storedLevel) && bot.nextLevelExp !== threshold) set("nextLevelExp", threshold);
 
   const points = bot.attributePoints;
-  // Levels gained by the early-progression-1 catch-up each grant +1 point. An absent attributePoints already reads as `level`
+  // Levels gained by the early-progression-1 catch-up each grant 1 point (never 3). An absent attributePoints already reads as `level`
   // (normalizeUserHolobot), so it is left absent and follows the new level by itself.
-  const gained = level - storedLevel;
+  const gained = (level - storedLevel) * OWED_LEVEL_ATTRIBUTE_POINTS;
   if (points !== undefined && !whole(points)) {
     let coerced: number;
     if (points === null) coerced = 0;

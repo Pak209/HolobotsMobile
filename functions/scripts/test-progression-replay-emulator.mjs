@@ -42,8 +42,8 @@ const legacyTraining = (startMs, holobotName = 'KUMA', boost = 12) => ({ courseI
 const legacyQuest = (id, startMs, holobotName = 'ACE') => ({ id, questId: 'forest_patrol', holobotName, holobotPower: 900, rewards: { exp: 50, syncPoints: 15 }, startedAt: iso(startMs), endsAt: iso(startMs + 15 * MIN), succeeded: true });
 /** A client's full-map rewardSystem write (TrainingScreen sync-boost toggle / QuestsScreen refresh / any stale snapshot). */
 const writeRewardSystem = (uid, rewardSystem) => db.doc(`users/${uid}`).update({ rewardSystem });
-/** Training payouts so far: each attack-course claim adds its boost to the holobot's boostedAttributes.attack. */
-const trainingPaid = async (uid, name = 'KUMA', boost = 12) => ((await user(uid)).holobots.find((h) => h.name === name).boostedAttributes?.attack ?? 0) / boost;
+/** Training payouts so far: each attack-course claim adds its boost (a legacy record: at most the course maximum, 5) to the holobot's boostedAttributes.attack. */
+const trainingPaid = async (uid, name = 'KUMA', boost = 5) => ((await user(uid)).holobots.find((h) => h.name === name).boostedAttributes?.attack ?? 0) / boost;
 /** Quest payouts so far: roll 0 always succeeds, forest patrol pays 15 SP. */
 const questsPaid = async (uid) => (await user(uid)).syncPoints / 15;
 const settle = async (fn) => { try { return { ok: true, value: await fn() }; } catch (error) { return { ok: false, error }; } };
@@ -79,11 +79,11 @@ test('(a) quest: restoring the claimed legacy activeQuests entry and claiming it
 test('(a) host-started training: a resurrected display copy (no run id, README F4) does not pay the run again', async () => {
   const uid = await setup();
   await transactStartTrainingSession(db, uid, { courseId: 'attack', holobotName: 'KUMA', requestId: 'replay_t_host_01' }, T, 0);
-  const stale = (await user(uid)).rewardSystem; // display copy {courseId, holobotName, statBoosts:{attack:10}, startedAt, endsAt}
+  const stale = (await user(uid)).rewardSystem; // display copy {courseId, holobotName, statBoosts:{attack:3}, startedAt, endsAt}
   assert.equal((await claimT(uid, T + 30 * MIN)).ok, true);
   await writeRewardSystem(uid, stale);
   await claimT(uid, T + 31 * MIN);
-  assert.equal(await trainingPaid(uid, 'KUMA', 10), 1);
+  assert.equal(await trainingPaid(uid, 'KUMA', 3), 1);
 });
 
 test('(a) host-started quest: a resurrected qr_ display copy does not pay the run again', async () => {
@@ -133,7 +133,7 @@ test('(c) training: a start retried with the same / a different requestId and a 
   assert.equal((await claimT(uid, T + 30 * MIN)).ok, true);
   await claimT(uid, T + 30 * MIN + 1000); // reply lost; the identical claim again
   await settle(() => claimTrainingSession.run({ auth: { uid }, data: { requestId: 'retry_claim_02' } }));
-  assert.equal(await trainingPaid(uid, 'KUMA', 10), 1);
+  assert.equal(await trainingPaid(uid, 'KUMA', 3), 1);
 });
 
 test('(c) quest: a start retried with the same / a different requestId and a claim retried after a lost reply pay once', async () => {
@@ -165,7 +165,7 @@ test('(c) a retried claim replays the stored receipt (alreadyProcessed), host an
   await transactStartTrainingSession(db, t, { courseId: 'attack', holobotName: 'KUMA', requestId: 'receipt_t_01' }, T, 0);
   assert.deepEqual(await transactClaimTrainingSession(db, t, T + 30 * MIN, { legacyTimers: false }), { claimed: true });
   assert.deepEqual(await transactClaimTrainingSession(db, t, T + 31 * MIN, { legacyTimers: false }), { claimed: true, alreadyProcessed: true });
-  assert.equal(await questsPaid(uid), 2); assert.equal(await trainingPaid(t, 'KUMA', 10), 1);
+  assert.equal(await questsPaid(uid), 2); assert.equal(await trainingPaid(t, 'KUMA', 3), 1);
 });
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -373,7 +373,7 @@ test('ruling 4: a flagged WIN is recorded for admins and still pays in full; an 
   const v = verifyFightReplay(issue.duel, log, { battleId: issue.battleId });
   assert.equal(v.receipt.winner, 'player', 'the reacting machine wins');
   assert.equal(v.plausibility.flagged, true);
-  const r = await w.call({ operation: 'settle', battleId: issue.battleId, inputLog: log }, later);
+  const r = await w.call({ operation: 'settle', battleId: issue.battleId, inputLog: log }, later + Math.ceil(v.receipt.endTick * 1000 / 30));
   assert.deepEqual([r.didWin, r.holosGranted], [true, 200], 'rewards are not withheld (early-progression-1: first live win of the day x2)');
   assert.deepEqual(w.record(issue.battleId).fightPlausibility, v.plausibility);
   const flag = w.db.read(`${FIGHT_PLAUSIBILITY_COLLECTION}/${w.uid}_${issue.battleId}`);

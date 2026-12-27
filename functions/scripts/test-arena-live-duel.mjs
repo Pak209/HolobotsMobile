@@ -277,7 +277,7 @@ test('a realistic fight (unboosted level 21 ACE vs HARE, rules-6): the settle fo
   const bot = { ...strong(), boostedAttributes: {} };
   const uid = await setup(bot), i = await started(uid), log = winLog(i.duel), v = verifyFightReplay(i.duel, log, { battleId: i.matchId });
   assert.ok(v.ticks > 300, `a real-time length fight (${v.ticks} ticks)`);
-  const s = await settle(uid, i.matchId, log);
+  const s = await settle(uid, i.matchId, log, START + Math.ceil(v.receipt.endTick * 1000 / 30));
   assert.equal(s.match.settlementReceipt.outcome, v.receipt.winner === 'player' ? 'win' : 'loss');
   assert.deepEqual(s.fightReceipt, v.receipt);
   console.log(`# realistic fight: ${v.receipt.winner} by ${v.receipt.reason} at tick ${v.receipt.endTick}`);

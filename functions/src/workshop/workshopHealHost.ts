@@ -5,6 +5,7 @@ import {db} from '../admin';
 import {readTravelSquad} from '../acquisition/captureOwnership';
 import {arenaOpen,duelOpen} from '../lib/healingGuards';
 import {RepairError} from '../lib/repairItems';
+import {typedReason} from '../lib/typedReason';
 import {requireLivingVitals} from '../lib/rivalHealth';
 import {commitVitals,waitWords} from '../lib/autoHeal';
 import {readOpenBattles,buildPlayerCombatants} from '../lib/rivalLadder';
@@ -71,5 +72,5 @@ export const workshopHealHost=onCall(async request=>{
  if(!request.auth)throw new HttpsError('unauthenticated','Sign in to heal.');
  if(request.auth.token?.holoServer===true)throw new HttpsError('permission-denied','server_not_allowed');
  try{return isWorkshopStatusRequest(request.data)?await readWorkshopHealStatus(db,request.auth.uid):await transactWorkshopHeal(db,request.auth.uid,request.data);}
- catch(e){const reason=(e as {code?:string}).code??(e as Error).message;throw new HttpsError('failed-precondition',reason,{...(e instanceof WorkshopDailyError?e.detail:{}),rejectionCode:reason});}
+ catch(e){const reason=typedReason(e);if(reason===null)throw e;throw new HttpsError('failed-precondition',reason,{...(e instanceof WorkshopDailyError?e.detail:{}),rejectionCode:reason});}
 });

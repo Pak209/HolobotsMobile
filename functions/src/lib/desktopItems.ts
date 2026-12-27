@@ -22,17 +22,31 @@ export function validateItemCommand(raw:unknown):ItemCommand {
  return {schemaVersion:ITEMS_SCHEMA,currentHealth:c.currentHealth,operation:c.operation,itemId:c.itemId,requestId:c.requestId,packId:c.packId,holobotId:c.holobotId,quantity:c.quantity};
 }
 function checked(profile:Record<string,unknown>){for(const key of [...Object.values(ITEM_INVENTORY_FIELD),"holosTokens","dailyEnergy","maxDailyEnergy","expBoosterActiveUntil"]){const v=profile[key];if(v!==undefined&&(typeof v!=="number"||!Number.isFinite(v)||v<0))throw new ItemError("unavailable");}}
+/** What the item does, for the player. Shown as sent (Unity ItemsScreen, FavoriteItemHud), never compared. */
+function itemWords(id:string,kind:string):string{
+ const heal=healingItem(id);
+ if(heal)return `${heal.fraction<1?`Restores ${heal.fraction*100}% of`:"Fully restores"} one squad Holobot's health. Not in the Arena.`;
+ if(kind==="buddy_unit")return "Used to catch a wild Holobot. One use.";
+ switch(id){
+  case "item.energy_refill":return "Fills your training energy to its maximum. It heals nobody.";
+  case "item.exp_booster":return "Doubles Holobot EXP from fights for 24 hours.";
+  case "item.gacha_ticket":return "Opens a Cache with random rewards.";
+  case "item.arena_pass":return "Pays one Arena entry.";
+  case "item.rank_skip":return "Lifts one Holobot to its next rank. Use it in the Holobots app.";
+  case "item.wildcard_blueprints":return "Blueprints for any Holobot. Assign them in the Holobots app.";
+  default:return "Used on its own screen.";}
+}
 export function itemSnapshot(profile:Record<string,unknown>,favoriteId:string|null,now:number){
  checked(profile);const catalog=buildCatalog(profile,"marketplace",now);
  const viewListings=[...catalog.listings];viewListings.push({listingId:"buddy.light",kind:"buddy_unit",displayName:"Light Buddy Unit",price:0,currency:"holos",quantity:1,owned:catalog.inventory.buddyUnits.light,affordable:false,available:false,availableAtMs:0,details:{tierId:"buddy_light"},purchase:{callable:"",request:{}}});
  const items=viewListings.filter(l=>l.kind==="item"||l.kind==="buddy_unit").map(l=>({...l,
  useMode:healingItem(l.listingId)?"repair":l.listingId==="item.energy_refill"?"energy":l.listingId==="item.exp_booster"?"boost":l.listingId==="item.gacha_ticket"?"cache":l.kind==="buddy_unit"?"capture":"context",
  canUse:l.owned>0&&(healingItem(l.listingId)?true:l.listingId==="item.energy_refill"?Number(profile.dailyEnergy||0)<Number(profile.maxDailyEnergy||100):l.listingId==="item.exp_booster"?Number(profile.expBoosterActiveUntil||0)<=now:l.listingId==="item.gacha_ticket"),
- description:healingItem(l.listingId)?"Host-owned healing item. Choose a squad Holobot.":l.listingId==="item.energy_refill"?"Refills account training energy. Does not heal a Holobot.":l.listingId==="item.exp_booster"?"Activates the host's arena experience boost.":l.listingId==="item.gacha_ticket"?"Open a Cache Check. The host rolls and grants the contents.":l.kind==="buddy_unit"?"Equip in the wild capture overlay.":"Used by its matching account activity."}));
+ description:itemWords(l.listingId,l.kind)}));
  const concepts=[
  ["market_booster","Market Booster","A limited-use boost that improves rewards from eligible activities."],
  ["holo_pack","Holo Pack","A sealed reward pack containing Parts, materials, currency, or other useful items."],
- ["blueprint_fragment","Blueprint Fragment","Collect fragments to complete a Holobot Blueprint or unlock its next rank."],
+ ["blueprint_fragment","Blueprint Fragment","Found in HoloZones. The Workshop crafts healing items with it."],
  ["sync_shard","Sync Shard","Crystallized Sync energy for Holobot upgrades and advanced crafting."],
  ["holos_chip","HOLOS Chip","A physical HOLOS pickup used for purchases throughout HoloCity."],
  ["bond_catalyst","Bond Catalyst","Strengthens the Pilot–Holobot bond and accelerates Bond progression."],
@@ -42,7 +56,7 @@ export function itemSnapshot(profile:Record<string,unknown>,favoriteId:string|nu
  ["speed_module","Speed Module","Improves movement, reaction speed, and recovery."],
  ["focus_module","Focus Module","Improves Special generation, accuracy, or ability efficiency."]];
  const stocks=profile.itemStocks as Record<string,unknown>|undefined;
- for(const [key,name,description] of concepts){const count=stocks?.[key]??0;if(typeof count!=="number"||!Number.isSafeInteger(count)||count<0)throw new ItemError("unavailable");items.push({listingId:"item."+key,kind:"item",displayName:name,price:0,currency:"holos",quantity:1,owned:count,affordable:false,available:false,availableAtMs:0,details:{},purchase:{callable:"",request:{}},useMode:"context",canUse:false,description:description+" Effect and reward source not connected yet."});}
+ for(const [key,name,description] of concepts){const count=stocks?.[key]??0;if(typeof count!=="number"||!Number.isSafeInteger(count)||count<0)throw new ItemError("unavailable");items.push({listingId:"item."+key,kind:"item",displayName:name,price:0,currency:"holos",quantity:1,owned:count,affordable:false,available:false,availableAtMs:0,details:{},purchase:{callable:"",request:{}},useMode:"context",canUse:false,description:description+(key==="blueprint_fragment"?"":" Not in the game yet.")});}
 
  // auto-heal-1: every row is the bot's regenerated HP at the server's `now`, plus fullAtMs (server ms when regen alone reaches
  // max; null when full) and fullInMs (the same as a duration from this reply, so a client clock that disagrees with the

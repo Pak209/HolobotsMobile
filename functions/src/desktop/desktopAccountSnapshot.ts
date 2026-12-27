@@ -11,6 +11,7 @@ import { projectFirstTravelHolobot } from '../acquisition/captureOwnership';
 import { readBuddyInventory } from '../lib/buddyUnits';
 import { buildDesktopAccountReply, DESKTOP_ACCOUNT_V1, DESKTOP_ACCOUNT_V2, DESKTOP_ACCOUNT_V3, desktopAccountVersionOf, desktopZoneScenesOf } from './desktopAccountReply';
 import { desktopPilotLookOf, readPilotLookFor, withPilotLook } from './desktopPilotLook';
+import { desktopTrainingAskOf, desktopTrainingView, withTraining } from './desktopTraining';
 
 export { DESKTOP_ACCOUNT_V1, DESKTOP_ACCOUNT_V2, DESKTOP_ACCOUNT_V3 };
 
@@ -53,6 +54,9 @@ export const desktopAccountSnapshot = onCall(async request => {
   // pilot-look-1 (owner ruling 2): optional boolean pilotLook on the plain read only (the ack allowlists above refuse it); malformed is refused.
   const wantLook = ack || ackOnboarding ? false : desktopPilotLookOf(data);
   if (wantLook === null) throw new HttpsError('invalid-argument','invalid_request',{rejectionCode:'invalid_request'});
+  // desktop-training-1: optional boolean training, by the same rule; without it the reply is unchanged.
+  const wantTraining = ack || ackOnboarding ? false : desktopTrainingAskOf(data);
+  if (wantTraining === null) throw new HttpsError('invalid-argument','invalid_request',{rejectionCode:'invalid_request'});
   const nowMs = Date.now();
   const userRef = db.doc(`users/${uid}`);
   // One wardrobe point read, started first and kept outside the transaction; it never rejects (null = the field is omitted).
@@ -105,6 +109,7 @@ export const desktopAccountSnapshot = onCall(async request => {
       ...(story.exact && JSON.stringify(profile.storyFlags) !== JSON.stringify(storyFlags) ? {storyFlags} : {}) };
     if (Object.keys(updates).length) tx.update(userRef, updates);
     recordAccountRepair(db, tx, uid, 'desktopAccountSnapshot', [...economy.changes, ...levels.changes], nowMs);
-    return buildDesktopAccountReply({ ...profile, ...updates }, uid, version, inv.units, Date.now(), zoneScenes);
+    const reply = buildDesktopAccountReply({ ...profile, ...updates }, uid, version, inv.units, Date.now(), zoneScenes);
+    return wantTraining ? withTraining(reply, desktopTrainingView(profile, nowMs)) : reply;
   }), await lookRead);
 });

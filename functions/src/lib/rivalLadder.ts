@@ -30,6 +30,23 @@ export const DAILY_RIVAL_REWARD_BUDDY_UNITS = 1;
 /** Tier of the daily rival reward (#44: Light). */
 export const DAILY_RIVAL_REWARD_TIER: BuddyTierKey = "light";
 
+// ---- Tier prize (b78, 2026-12-24) ------------------------------------------
+
+/** Buddy Units paid when a counted win lifts the pilot to a new Arena tier (tierForWins); besides the daily Light Unit. */
+export const RIVAL_TIER_PRIZE_BUDDY_UNITS = 1;
+/** Paid on top when the new tier also has a new rank name (challenger, elite, legend: tiers 2, 4 and 7). */
+export const RIVAL_RANK_PRIZE_BUDDY_UNITS = 1;
+export const RIVAL_TIER_PRIZE_TIER: BuddyTierKey = "medium";
+/**
+ * users/{uid}.rivalTierPrized: the highest tier whose prize is done, either paid or held before the prize existed (no
+ * retroactive pay). It never goes down, so a win count that falls and climbs again pays no tier twice. Not in the Firestore
+ * rules' client-writable keys, so only the server can write it.
+ */
+export const RIVAL_TIER_PRIZED_FIELD = "rivalTierPrized";
+/** Settle reply / settlement record, present only on the settle that paid the prize and on its replays (v3 only). `buddyUnitsGranted` is
+ * the whole prize; `newRank` only when the rank name changed too. */
+export type RivalTierPrizeWire = { tier: number; buddyUnitTierGranted: BuddyTierId; buddyUnitsGranted: number; newRank?: string };
+
 // ---- Repeat battle Holos (DECISIONS #58 (3) + amendment 1 (3)) -------------
 
 /**
@@ -455,6 +472,8 @@ export type RivalSettlement = {
   firstWinOfDay?: string;
   /** P33: the settle closed but paid nothing ('daily_cap': the legacy rival settle's daily cap, lib/legacyPayoutCap.ts). */
   payoutWithheld?: PayoutWithheld;
+  /** b78: this settle reached a new tier and paid its prize. */
+  tierPrize?: RivalTierPrizeWire;
 };
 /** forfeit-is-loss (Pak 2026-11-11): "expired" = a live battle left unplayed past its TTL, recorded as a loss on the next rival touch.
  * no-loss-before-fight (Pak 2026-11-11): "left_before_fight" = the player left during the countdown (lib/leftBeforeFight.ts). Stored
@@ -657,6 +676,9 @@ export type SettleReply = {
   firstWinOfDay?: FirstWinOfDayWire;
   /** P33: present when the settle closed but paid nothing (the legacy rival settle's daily cap), and on its replays (v3 only). */
   payoutWithheld?: PayoutWithheld;
+  /** b78: present when this settle reached a new tier and paid its prize, and on its replays (v3 only). buddyUnitsGranted above
+   * stays the daily Unit alone. */
+  tierPrize?: RivalTierPrizeWire;
 };
 
 /**
@@ -707,7 +729,7 @@ export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | 
     return {
       userUpdates: starterUpdates(l),
       battleUpdates: null,
-      reply: { schemaVersion: RIVAL_SCHEMA_V3, battleId, alreadyProcessed: true, didWin: s.didWin, buddyUnitsGranted: s.buddyUnitsGranted, buddyUnitTierGranted: s.buddyUnitTierGranted ?? (s.buddyUnitsGranted > 0 ? tierByKey(DAILY_RIVAL_REWARD_TIER).id : ""), tierBefore: s.tierBefore, tierAfter: s.tierAfter, status: statusOf(l, nowMs), progression: (s.progression ?? []).map((row) => ({ ...row })), holosGranted: s.holosGranted ?? 0, ...(s.closedBy ? { closedBy: s.closedBy } : {}), ...(s.payoutWithheld ? { payoutWithheld: s.payoutWithheld } : {}),
+      reply: { schemaVersion: RIVAL_SCHEMA_V3, battleId, alreadyProcessed: true, didWin: s.didWin, buddyUnitsGranted: s.buddyUnitsGranted, buddyUnitTierGranted: s.buddyUnitTierGranted ?? (s.buddyUnitsGranted > 0 ? tierByKey(DAILY_RIVAL_REWARD_TIER).id : ""), tierBefore: s.tierBefore, tierAfter: s.tierAfter, status: statusOf(l, nowMs), progression: (s.progression ?? []).map((row) => ({ ...row })), holosGranted: s.holosGranted ?? 0, ...(s.closedBy ? { closedBy: s.closedBy } : {}), ...(s.payoutWithheld ? { payoutWithheld: s.payoutWithheld } : {}), ...(s.tierPrize ? { tierPrize: { ...s.tierPrize } } : {}),
         ...(s.winBonus ? { winBonus: { ...s.winBonus } } : {}), ...(s.firstWinOfDay ? { firstWinOfDay: firstWinWire(s.firstWinOfDay) } : {}) },
     };
   }
@@ -717,8 +739,9 @@ export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | 
   const tierBefore = tierForWins(l.wins);
   const userUpdates: Profile = starterUpdates(l);
   let granted = 0;
+  let tierPrize: RivalTierPrizeWire | undefined;
   const holosOnly = battle.source === PVP_ASYNC_SOURCE;
-  // P33: a capped settle (payoutWithheld) grants no Repair item, counts no win (no tier step) and no Light Buddy Unit.
+  // P33: a capped settle (payoutWithheld) grants no Repair item, counts no win (no tier step, so no tier prize) and no Light Buddy Unit.
   if (didWin && !holosOnly && !payoutWithheld) {
     Object.assign(userUpdates, repairGrant(profile));
     if (l.wins >= Number.MAX_SAFE_INTEGER) throw new RivalError("unavailable");
@@ -731,6 +754,19 @@ export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | 
       l.rewardDay = today;
       userUpdates[BUDDY_UNITS_FIELD] = { ...l.units };
       userUpdates[RIVAL_REWARD_DAY_FIELD] = today;
+    }
+    // b78: the tier prize. An unreadable note pays nothing and is left as it is (never blocks the settle).
+    const prized = profile[RIVAL_TIER_PRIZED_FIELD] ?? (RIVAL_TIER_PRIZED_FIELD in profile ? NaN : 0);
+    if (typeof prized === "number" && Number.isSafeInteger(prized) && prized >= 0) {
+      const done = Math.max(prized, tierBefore), tier = tierForWins(l.wins);
+      if (tier > done) {
+        const rank = getRivalTierRow(tier).label, newRank = rank !== getRivalTierRow(done).label;
+        const prizeUnits = RIVAL_TIER_PRIZE_BUDDY_UNITS + (newRank ? RIVAL_RANK_PRIZE_BUDDY_UNITS : 0);
+        tierPrize = { tier, buddyUnitTierGranted: tierByKey(RIVAL_TIER_PRIZE_TIER).id, buddyUnitsGranted: prizeUnits, ...(newRank ? { newRank: rank } : {}) };
+        l.units = withTierDelta(l.units, RIVAL_TIER_PRIZE_TIER, prizeUnits);
+        userUpdates[BUDDY_UNITS_FIELD] = { ...l.units };
+      }
+      if (Math.max(done, tier) > prized) userUpdates[RIVAL_TIER_PRIZED_FIELD] = Math.max(done, tier);
     }
   }
   // DECISIONS #58: every settled battle pays Holos; a loss inside the anti-farm window pays 0 (wins there are too_fast).
@@ -752,7 +788,7 @@ export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | 
     const withheld = !!payoutWithheld || (!didWin && (!Number.isFinite(battle.issuedAtMs) || nowMs - battle.issuedAtMs < RIVAL_MIN_XP_MS));
     const perf = live && didWin ? live.performance : undefined;
     const award = awardBattleExperienceRaw(profile, fielded, { kind: "rival", tier: battle.tier, didWin, ...(perf ?? {}) }, nowMs,
-      { withheld, ...(perf ? { bonusCap: LIVE_WIN_BONUS_CAP } : {}), expMultiplier: firstWinMultiplier });
+      { withheld, ...(perf ? { bonusCap: LIVE_WIN_BONUS_CAP } : {}), expMultiplier: firstWinMultiplier, pointsGained: true });
     if (!award) throw new RivalError("unavailable");
     progression = award.progression;
     if (award.expPerHolobot > 0) userUpdates.holobots = award.holobots;
@@ -760,12 +796,12 @@ export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | 
   const winBonus = live && didWin && !holosOnly ? liveWinBonusWire(live.performance) : undefined;
   const day = firstWin ? utcDayOf(nowMs) : undefined;
   const settlement: RivalSettlement = { didWin, buddyUnitsGranted: granted, buddyUnitTierGranted: tierGranted, tierBefore, tierAfter: tierForWins(l.wins), settledAtMs: nowMs, fielded: holosOnly ? [] : [...(fielded ?? [])], progression, holosGranted,
-    ...(winBonus ? { winBonus } : {}), ...(day ? { firstWinOfDay: day } : {}), ...(payoutWithheld ? { payoutWithheld } : {}) };
+    ...(winBonus ? { winBonus } : {}), ...(day ? { firstWinOfDay: day } : {}), ...(payoutWithheld ? { payoutWithheld } : {}), ...(tierPrize ? { tierPrize } : {}) };
   return {
     userUpdates,
     battleUpdates: { settlement },
     reply: { schemaVersion: RIVAL_SCHEMA_V3, battleId, alreadyProcessed: false, didWin, buddyUnitsGranted: granted, buddyUnitTierGranted: tierGranted, tierBefore, tierAfter: settlement.tierAfter, status: statusOf(l, nowMs), progression: progression.map((row) => ({ ...row })), holosGranted,
-      ...(winBonus ? { winBonus: { ...winBonus } } : {}), ...(day ? { firstWinOfDay: firstWinWire(day) } : {}), ...(payoutWithheld ? { payoutWithheld } : {}) },
+      ...(winBonus ? { winBonus: { ...winBonus } } : {}), ...(day ? { firstWinOfDay: firstWinWire(day) } : {}), ...(payoutWithheld ? { payoutWithheld } : {}), ...(tierPrize ? { tierPrize: { ...tierPrize } } : {}) },
   };
 }
 
@@ -775,12 +811,12 @@ export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | 
 export type RivalStatusV1 = Omit<RivalStatus, "buddyUnits"> & { buddyUnits: number };
 
 /** The fields rival-battle-3 adds; a v2 projection removes exactly these (and nothing else). */
-export const RIVAL_V3_REPLY_FIELDS = ["playerCombatants", "progression", "holosGranted", "closedBy", "winBonus", "firstWinOfDay", "payoutWithheld"] as const;
+export const RIVAL_V3_REPLY_FIELDS = ["playerCombatants", "progression", "holosGranted", "closedBy", "winBonus", "firstWinOfDay", "payoutWithheld", "tierPrize"] as const;
 export const RIVAL_V3_COMBATANT_FIELDS = ["speed", "intelligence", "commandRules"] as const;
 
 /** The rival-battle-2 shape of a v3 reply: identical to the 2026-10-01 deployment (#44). */
 function toV2(reply: { schemaVersion: string; status: RivalStatus }): Record<string, unknown> & { status: RivalStatus } {
-  const { playerCombatants: _p, progression: _g, holosGranted: _h, closedBy: _c, winBonus: _w, firstWinOfDay: _f, payoutWithheld: _pw, ...rest } = reply as typeof reply & { playerCombatants?: unknown; progression?: unknown; holosGranted?: unknown; closedBy?: unknown; winBonus?: unknown; firstWinOfDay?: unknown; payoutWithheld?: unknown };
+  const { playerCombatants: _p, progression: _g, holosGranted: _h, closedBy: _c, winBonus: _w, firstWinOfDay: _f, payoutWithheld: _pw, tierPrize: _tp, ...rest } = reply as typeof reply & { playerCombatants?: unknown; progression?: unknown; holosGranted?: unknown; closedBy?: unknown; winBonus?: unknown; firstWinOfDay?: unknown; payoutWithheld?: unknown; tierPrize?: unknown };
   const out: Record<string, unknown> & { status: RivalStatus } = { ...rest, schemaVersion: RIVAL_SCHEMA_V2 };
   const encounter = (reply as { encounter?: { opponentSquad?: CombatantSnapshot[] } }).encounter;
   if (encounter && Array.isArray(encounter.opponentSquad)) {

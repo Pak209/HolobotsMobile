@@ -14,6 +14,10 @@ test('projection copies canonical saved city wardrobe and squad, with no private
  const r=P.projectPresence('alice',profile,state,P.validatePresenceCommand(command()),now);
  assert.deepEqual(Object.keys(r),['username','pilot','squad','deployed','pos','yaw','updatedAtMs','expiresAtMs']);assert.deepEqual(r.pilot,recipe);assert.equal(r.squad[0].rank,'Starter');assert.deepEqual(r.pos,[1,2,-4]);assert.equal(r.yaw,90);assert.equal(r.expiresAtMs-now,90000);
 });
+test('the username other pilots see is the public pilot name: no address, 64 characters at most',()=>{
+ const name=username=>P.projectPresence('abcdefghijk',{...profile,username},undefined,P.validatePresenceCommand(command()),now).username;
+ assert.equal(name('Kes x@y.z'),'Kes');assert.equal(name('x@y.z'),'Unnamed pilot');assert.equal(name(undefined),'pilot_abcdefgh');assert.equal(name('n'.repeat(80)).length,64);
+});
 test('unknown scene, non-finite coordinates, forged deployment, duplicate ids fail closed; bounds clamp',()=>{
  for(const x of [{scene:'NeonForest'},{pos:[NaN,0,0]},{pos:[0,0]},{yaw:Infinity},{deployed:['ace','ace']},{schemaVersion:'presence-0'}])assert.throws(()=>P.validatePresenceCommand(command(x)),/invalid_request/);
  assert.throws(()=>P.projectPresence('alice',profile,undefined,P.validatePresenceCommand(command({deployed:['kuma']})),now),/invalid_request/);

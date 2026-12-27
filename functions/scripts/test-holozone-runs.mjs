@@ -86,8 +86,8 @@ test('issue → settle → replay: every fielded bot gets the table EXP once; th
   assert.deepEqual(Object.keys(s.reply.settlement).sort(), SETTLEMENT_KEYS);
   assert.deepEqual(s.reply.settlement, { kind: 'beast', zoneId: 'neonforest', tier: 0, kills: 3, bossDefeated: false, fielded: ['ace', 'kuma'], didWin: true, combosCompleted: 3, perfectDefenses: 0, tableExp: 123, expPerHolobot: 123, expWithheld: false, settledAtMs: T0 });
   assert.deepEqual(s.reply.progression, [
-    // early-progression-1: LV5 is 1,800 now, so 1,700 + 123 levels ACE up (+1 point); KUMA's next threshold is LV3's 500.
-    { holobotId: 'ace', expGained: 123, levelBefore: 4, levelAfter: 5, attributePoints: 2, experience: 1823, nextLevelExp: 3600, rank: 'Starter' },
+    // early-progression-1: LV5 is 1,800 now, so 1,700 + 123 levels ACE up (+3 points); KUMA already held LV2's EXP (+1). KUMA's next threshold is LV3's 500.
+    { holobotId: 'ace', expGained: 123, levelBefore: 4, levelAfter: 5, attributePoints: 4, experience: 1823, nextLevelExp: 3600, rank: 'Starter' },
     { holobotId: 'kuma', expGained: 123, levelBefore: 1, levelAfter: 2, attributePoints: 1, experience: 473, nextLevelExp: 500, rank: 'Starter' },
   ]);
   assert.deepEqual(p.holobots[0], P.applyHolobotExperience(bots()[0], 123)); assert.deepEqual(p.holobots[0].career, { workouts: 2 }); assert.deepEqual(p.holobots[2], bots()[2]);
@@ -199,4 +199,35 @@ test('P33 kit cap only: a boss run still pays Holos and EXP; only the Repair Kit
   const q = profile({ holosTokens: 0 }); const j = issue([]);
   settleCap(q, j.doc.runs, j.reply.runId, 25, true, ['ace'], undefined, false);
   assert.equal(RK.healingStock(q, 'item.repair_kit'), kits + 1);
+});
+
+// ---- the settle reply says what became of the boss's Repair Kit (holozone-run-2 only) ----
+test('boss kit: 1 when paid; 0 + daily_cap at the kit limit; 0 alone when the run itself paid nothing; no field without a boss; stored and replayed; the v1 wire never carries it', () => {
+  const W = require('../lib/lib/holoZoneWire.js');
+  const kitOf = (r) => [r.bossRepairKitsGranted, r.bossRepairKitWithheld];
+  const late = T0 - Z.HOLOZONE_MIN_XP_MS, fast = late + 1;
+  for (const [label, boss, withheld, kitWithheld, issuedAt, expected] of [
+    ['paid', true, undefined, false, late, [1, undefined]],
+    ['kit limit', true, undefined, true, late, [0, 'daily_cap']],
+    ['run limit', true, 'daily_cap', false, late, [0, undefined]],
+    ['run and kit limit', true, 'daily_cap', true, late, [0, undefined]],
+    ['too short', true, undefined, true, fast, [0, undefined]],
+    ['no boss', false, undefined, true, late, [undefined, undefined]],
+  ]) {
+    const p = profile({ holosTokens: 0 }), i = issue([], ['ace'], issuedAt);
+    const kits = RK.healingStock(p, 'item.repair_kit');
+    const s = settleCap(p, i.doc.runs, i.reply.runId, 25, boss, ['ace'], withheld, kitWithheld);
+    assert.deepEqual(kitOf(s.reply), expected, label);
+    assert.equal(RK.healingStock(p, 'item.repair_kit') - kits, expected[0] ?? 0, `${label}: the reply says what the stock got`);
+    const replay = settleCap(p, s.doc.runs, i.reply.runId, 0, false, ['ace'], undefined, false, T0 + 1000);
+    assert.equal(replay.reply.alreadyProcessed, true); assert.deepEqual(kitOf(replay.reply), expected, `${label}: replayed as ruled`);
+    const v2 = W.holoZoneSettleReplyForVersion(s.reply, 'holozone-run-2'), v1 = W.holoZoneSettleReplyForVersion(s.reply, 'holozone-run-1');
+    assert.deepEqual(kitOf(v2), expected, label);
+    assert.deepEqual(Object.keys(v1), ['schemaVersion', 'runId', 'alreadyProcessed', 'settlement', 'progression'], `${label}: the deployed v1 keys, in order`);
+    if (!boss) assert.equal('bossRepairKitsGranted' in v2, false, 'absent, not null: a run without a boss has the bytes it had');
+  }
+  // A run settled before this shipped has no stored field: its replay says nothing of a kit.
+  const p = profile(), i = issue([], ['ace']), s = settleCap(p, i.doc.runs, i.reply.runId, 25, true, ['ace'], undefined, false);
+  const { bossRepairKitsGranted: _k, ...old } = s.doc.runs[0];
+  assert.equal('bossRepairKitsGranted' in settleCap(p, [old], i.reply.runId, 0, false, [], undefined, false).reply, false);
 });

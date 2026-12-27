@@ -129,3 +129,31 @@ test('Cacheback with gear: a full rare set wins clearly more than none, is not a
     assert.ok(rare.hp < 0.6, `level ${level}: HP left ${rare.hp}`);
   }
 });
+
+// ---- a part's numbers on its Workshop listing are the fight table's ----
+test('every shop part names its five boosts as decimal strings; an unknown id gets none', () => {
+  const V = require('../lib/vendors/partBoostDetails.js'), E = require('../lib/lib/economy.js');
+  const row = (id) => Object.values(V.partBoostDetails(id)); // attack, defense, speed, special, health
+  assert.deepEqual(Object.keys(V.partBoostDetails('part.boxerGloves')), ['boostAttack', 'boostDefense', 'boostSpeed', 'boostSpecial', 'boostHealth']);
+  assert.deepEqual(row('part.boxerGloves'), ['2', '0', '0', '0', '0']); assert.deepEqual(row('part.infernoClaws'), ['8', '0', '2', '0', '0']);
+  assert.deepEqual(row('part.combatMask'), ['0', '0', '0', '2', '0'], 'the mask gives only SPECIAL'); assert.deepEqual(row('part.alloyChassis'), ['0', '6', '0', '0', '10']);
+  for (const offer of E.MARKETPLACE_PART_CATALOG) {
+    const b = P.partBoostsFor(offer.slot, offer);
+    assert.deepEqual(row(offer.id), [b.attack, b.defense, b.speed, b.special, b.hp].map(String), offer.id);
+  }
+  assert.equal(V.partBoostDetails('part.not_made'), null); assert.equal(V.partBoostDetails('item.repair_kit'), null);
+});
+
+test('the Workshop catalog gains only the five details; the Marketplace is the builder\'s own output; no price, stock or purchase moves', async () => {
+  const { fakeDb } = await import('./lib/fake-firestore.mjs');
+  const { readVendorCatalog } = require('../lib/vendors/vendorStore.js'), { buildCatalog } = require('../lib/lib/vendors.js');
+  const NOW = Date.UTC(2026, 11, 26, 12), profile = { holosTokens: 9000, buddyUnits: { light: 1, medium: 0, heavy: 0 }, storyFlags: flags(2) };
+  const db = fakeDb({ now: NOW }); db.put('users/u-parts', profile);
+  const read = (vendorId) => readVendorCatalog(db, 'u-parts', { operation: 'catalog', vendorId }, NOW);
+  const workshop = await read('workshop'), KEYS = ['boostAttack', 'boostDefense', 'boostSpeed', 'boostSpecial', 'boostHealth'];
+  assert.equal(workshop.listings.length, 9, 'two cups: every tier is open');
+  for (const l of workshop.listings) for (const k of KEYS) assert.match(l.details[k], /^\d+$/, `${l.listingId} ${k}`);
+  const bare = { ...workshop, listings: workshop.listings.map(l => ({ ...l, details: Object.fromEntries(Object.entries(l.details).filter(([k]) => !KEYS.includes(k))) })) };
+  assert.equal(JSON.stringify(bare), JSON.stringify(buildCatalog(profile, 'workshop', NOW)), 'strip the five and the bytes are the builder\'s');
+  assert.equal(JSON.stringify(await read('marketplace')), JSON.stringify(buildCatalog(profile, 'marketplace', NOW)));
+});

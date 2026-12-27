@@ -56,6 +56,7 @@ import { projectCapture, readTravelSquad } from '../acquisition/captureOwnership
 import { ACQUISITION_SCHEMA, HostError, newRollSeed, Session } from '../acquisition/wildEncounterDomain';
 import { cityWildSpot, currentSpotEncounter } from './cityWildSpots';
 import { rivalScalingEnabled } from '../lib/rivalScaling';
+import { liveWinWaitMs } from '../lib/liveWinClock';
 import { CITY_ENCOUNTER_SCHEMA, CITY_KURAI_ENCOUNTER_ID, provisionCityEncounter, provisionCitySpot } from './cityEncounterHost';
 
 export const WILD_DUEL_FLAG = 'HOLOCITY_WILD_DUEL';
@@ -366,7 +367,8 @@ async function settle(store: Firestore, uid: string, c: Extract<WildDuelCommand,
       return { [THROW_AFTER_COMMIT]: new WildDuelError('replay_mismatch', undefined, pre.mismatch) };
     }
     const verdict = pre.verdict!, receipt: FightReceiptWire = verdict.receipt, won = receipt.winner === 'player';
-    if (won && nowMs - d.issuedAtMs < RIVAL_MIN_WIN_MS) return fail('too_fast', RIVAL_MIN_WIN_MS - (nowMs - d.issuedAtMs));
+    const winWaitMs = liveWinWaitMs(receipt.endTick, nowMs - d.issuedAtMs, RIVAL_MIN_WIN_MS);
+    if (won && winWaitMs > 0) return fail('too_fast', winWaitMs);
     const user = await tx.get(userRef);
     if (!user.exists) return fail('unavailable');
     const profile = user.data()!;

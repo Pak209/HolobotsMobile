@@ -20,6 +20,7 @@ import {
   isSessionComplete,
   normalizeProgressionSystem,
   TRAINING_COURSES,
+  trainingBoostLabel,
 } from "@/lib/progressionSystems";
 
 function formatCountdown(endsAt: string, nowTick: number) {
@@ -245,7 +246,7 @@ export function TrainingScreen() {
                 </Text>
                 <Text style={styles.courseCopy} numberOfLines={2}>{course.copy}</Text>
                 <Text style={[styles.courseRange, { color: course.textColor }]}>
-                  {course.id === "balanced" ? "ALL +5 to +8" : `${course.attributeLabel} +10 to +18`}
+                  {trainingBoostLabel(course)}
                 </Text>
               </View>
               <View style={styles.courseMetaBlock}>

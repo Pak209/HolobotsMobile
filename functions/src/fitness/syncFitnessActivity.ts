@@ -16,8 +16,11 @@ import { db } from "../admin";
 import { accrueWorkoutReadiness, readinessAccrualEnabled } from "../lib/syncReadiness";
 import {
   computeFitnessSyncOutcome,
+  fitnessReplayDays,
+  hasProcessedActivity,
   resolveFitnessDay,
   sanitizeFitnessSyncRequest,
+  syncBoostOn,
   type SyncFitnessActivityRequest,
   type SyncFitnessActivityResponse,
 } from "../lib/fitnessSyncOutcome";
@@ -42,7 +45,7 @@ function parseRequest(data: unknown): SyncFitnessActivityRequest {
 
   return {
     activityId: typeof raw.activityId === "string" ? raw.activityId : undefined,
-    date: resolveFitnessDay(date, Date.now()),
+    date,
     distanceMeters: optionalNumber(raw.distanceMeters),
     eventId: typeof raw.eventId === "string" ? raw.eventId : undefined,
     expAwarded: optionalNumber(raw.expAwarded),
@@ -70,24 +73,33 @@ export const syncFitnessActivity = onCall(async (request): Promise<SyncFitnessAc
     throw new HttpsError("unauthenticated", "You must be signed in to sync fitness activity.");
   }
 
-  const parsed = parseRequest(request.data);
+  const received = parseRequest(request.data);
   const userRef = db.doc(`users/${uid}`);
-  const dailyRef = db.doc(`users/${uid}/fitness_daily/${parsed.date}`);
 
   return db.runTransaction(async (transaction) => {
-    const [userSnapshot, dailySnapshot] = await Promise.all([
-      transaction.get(userRef),
-      transaction.get(dailyRef),
-    ]);
+    const userSnapshot = await transaction.get(userRef);
 
     if (!userSnapshot.exists) {
       throw new HttpsError("not-found", "User profile not found.");
     }
 
-    const userData = userSnapshot.data() ?? {};
-    const dailyData = dailySnapshot.data() ?? {};
     const nowMs = Date.now();
-    const sanitized = sanitizeFitnessSyncRequest(dailyData, parsed, new Date(nowMs));
+    const date = resolveFitnessDay(received.date, nowMs, userSnapshot.createTime?.toMillis());
+    const parsed = { ...received, date };
+    const activityId = parsed.activityId?.trim() || parsed.eventId?.trim() || "";
+    const dayRef = (day: string) => db.doc(`users/${uid}/fitness_daily/${day}`);
+    const dailyRef = dayRef(date);
+    const [dailySnapshot, ...otherDays] = await Promise.all(
+      [date, ...(activityId ? fitnessReplayDays(date, received.date, nowMs) : [])].map((day) => transaction.get(dayRef(day))),
+    );
+
+    const userData = userSnapshot.data() ?? {};
+    const storedDay = dailySnapshot.data() ?? {};
+    // An id found on another day is a replay on this one; the reply still reports this day's sessions.
+    const dailyData = otherDays.some((day) => hasProcessedActivity(day.data(), activityId))
+      ? { ...storedDay, processedActivityIds: { ...storedDay.processedActivityIds, [activityId]: true } }
+      : storedDay;
+    const sanitized = sanitizeFitnessSyncRequest(dailyData, parsed, new Date(nowMs), syncBoostOn(userData));
     const outcome = computeFitnessSyncOutcome(userData, dailyData, sanitized);
 
     if (outcome.alreadyProcessed || !outcome.userUpdates) {
@@ -95,7 +107,7 @@ export const syncFitnessActivity = onCall(async (request): Promise<SyncFitnessAc
     }
 
     const readiness = accrueWorkoutReadiness(userData, {
-      activityId: parsed.activityId?.trim() || parsed.eventId?.trim() || "",
+      activityId,
       counted: sanitized.sessionIncrement === 1,
       holobotName: parsed.holobotName,
       elapsedSeconds: Number(sanitized.workoutMinutes || 0) * 60,

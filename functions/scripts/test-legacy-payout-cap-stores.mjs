@@ -242,3 +242,13 @@ test('P33 log: a logging fault cannot fail a committed settle', async () => {
     assert.equal(r.s.holosGranted, 100); assert.equal(z.cap().zoneRuns, 4);
   } finally { console.info = real; }
 });
+
+test('boss kit: through the store, a boss run at the kit limit says why there is no Repair Kit; one below it says 1', async () => {
+  const at = zoneWorld(); at.seed({ zoneRuns: 5, zoneKits: 10 });
+  const capped = await at.run(25, { bossDefeated: true });
+  assert.deepEqual([capped.s.holosGranted, capped.s.bossRepairKitsGranted, capped.s.bossRepairKitWithheld], [100, 0, 'daily_cap']);
+  const below = zoneWorld(); below.seed({ zoneRuns: 5, zoneKits: 9 });
+  const paid = await below.run(25, { bossDefeated: true });
+  assert.equal(paid.s.bossRepairKitsGranted, 1); assert.equal('bossRepairKitWithheld' in paid.s, false);
+  assert.equal('bossRepairKitsGranted' in (await zoneWorld().run(3)).s, false, 'no boss, no field');
+});

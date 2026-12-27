@@ -76,6 +76,8 @@ export type TrainingCourseEconomy = {
   id: TrainingCourseId;
   maxBoost: number;
   minBoost: number;
+  /** The highest boost any earlier rule rolled. A drill the host started before a change is still valid up to this value. */
+  startedMaxBoost: number;
   /** boostedAttributes keys this course may touch. */
   statKeys: readonly string[];
 };
@@ -88,13 +90,17 @@ const SINGLE_STAT_KEYS: Record<Exclude<TrainingCourseId, "balanced">, string> = 
   speed: "speed",
 };
 
+/**
+ * b78 (2026-12-24): a drill rolls +3 to +5 (was +10 to +18). BALANCED always gives +2 on each of
+ * the five stats (was +5 to +8). Boosts already earned stay.
+ */
 export const TRAINING_ECONOMY: TrainingCourseEconomy[] = [
-  { durationMinutes: 30, energyCost: 10, expReward: 70, id: "attack", maxBoost: 18, minBoost: 10, statKeys: ["attack"] },
-  { durationMinutes: 30, energyCost: 10, expReward: 70, id: "defense", maxBoost: 18, minBoost: 10, statKeys: ["defense"] },
-  { durationMinutes: 30, energyCost: 10, expReward: 70, id: "health", maxBoost: 18, minBoost: 10, statKeys: ["health"] },
-  { durationMinutes: 30, energyCost: 10, expReward: 70, id: "speed", maxBoost: 18, minBoost: 10, statKeys: ["speed"] },
-  { durationMinutes: 30, energyCost: 10, expReward: 70, id: "special", maxBoost: 18, minBoost: 10, statKeys: ["special"] },
-  { durationMinutes: 60, energyCost: 20, expReward: 140, id: "balanced", maxBoost: 8, minBoost: 5, statKeys: ["attack", "defense", "health", "special", "speed"] },
+  { durationMinutes: 30, energyCost: 10, expReward: 70, id: "attack", maxBoost: 5, minBoost: 3, startedMaxBoost: 18, statKeys: ["attack"] },
+  { durationMinutes: 30, energyCost: 10, expReward: 70, id: "defense", maxBoost: 5, minBoost: 3, startedMaxBoost: 18, statKeys: ["defense"] },
+  { durationMinutes: 30, energyCost: 10, expReward: 70, id: "health", maxBoost: 5, minBoost: 3, startedMaxBoost: 18, statKeys: ["health"] },
+  { durationMinutes: 30, energyCost: 10, expReward: 70, id: "speed", maxBoost: 5, minBoost: 3, startedMaxBoost: 18, statKeys: ["speed"] },
+  { durationMinutes: 30, energyCost: 10, expReward: 70, id: "special", maxBoost: 5, minBoost: 3, startedMaxBoost: 18, statKeys: ["special"] },
+  { durationMinutes: 60, energyCost: 20, expReward: 140, id: "balanced", maxBoost: 2, minBoost: 2, startedMaxBoost: 8, statKeys: ["attack", "defense", "health", "special", "speed"] },
 ];
 
 export function getTrainingCourseEconomy(courseId: string): TrainingCourseEconomy | null {
@@ -263,33 +269,40 @@ export type StoredTrainingRecord = {
 
 /**
  * Clamps stored training boosts to the course's legal shape: only the
- * course's stat keys survive, each bounded to [0, maxBoost].
+ * course's stat keys survive, each bounded to [0, max] (the course's
+ * maxBoost unless the caller passes another bound).
  */
 export function clampTrainingBoosts(
   course: TrainingCourseEconomy,
   statBoosts: unknown,
+  max: number = course.maxBoost,
 ): Record<string, number> {
   const raw = (statBoosts && typeof statBoosts === "object" ? statBoosts : {}) as Record<string, unknown>;
   const clamped: Record<string, number> = {};
 
   for (const key of course.statKeys) {
     const value = Math.floor(Number(raw[key] || 0));
-    clamped[key] = Math.min(course.maxBoost, Math.max(0, Number.isFinite(value) ? value : 0));
+    clamped[key] = Math.min(max, Math.max(0, Number.isFinite(value) ? value : 0));
   }
 
   return clamped;
 }
 
+/**
+ * `source` "host": the record is the server-only one startTrainingSession wrote, so a drill that was already running when the
+ * numbers changed pays the boost rolled (and shown) at its start. Any other record pays at most today's maxBoost.
+ */
 export function applyTrainingClaim(
   userData: Record<string, unknown>,
   record: StoredTrainingRecord,
+  source: "host" | "legacy" = "legacy",
 ): { updates: Record<string, unknown> } | null {
   const course = getTrainingCourseEconomy(typeof record.courseId === "string" ? record.courseId : "");
   if (!course) {
     return null;
   }
 
-  const boosts = clampTrainingBoosts(course, record.statBoosts);
+  const boosts = clampTrainingBoosts(course, record.statBoosts, source === "host" ? course.startedMaxBoost : course.maxBoost);
   const targetName = upperName(record.holobotName);
   const currentHolobots: unknown[] = Array.isArray(userData.holobots) ? userData.holobots : [];
 

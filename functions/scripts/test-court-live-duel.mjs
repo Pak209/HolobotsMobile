@@ -277,7 +277,7 @@ test('a realistic fight (unboosted level-21 ACE, scripted CPU-grade player) veri
   const w = world([{ ...strong(), boostedAttributes: {} }, weak('KUMA')]), i = await w.issue();
   const log = recordFightLog(i.duel, smartPlayer(i.duel, 'ace', 'Elite')).wire, expected = verifyFightReplay(i.duel, log, { battleId: i.runId });
   assert.ok(expected.ticks > 300, `a real-length fight (${expected.ticks} ticks)`);
-  const s = await w.settle(i.runId, log);
+  const s = await w.settle(i.runId, log, T0 + Math.ceil(expected.receipt.endTick * 1000 / 30));
   assert.equal(s.settlement.didWin, expected.receipt.winner === 'player');
   assert.deepEqual(s.fightReceipt, expected.receipt);
 });

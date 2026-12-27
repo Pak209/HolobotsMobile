@@ -9,7 +9,7 @@ import {
   computeLeaderboardScore,
   getSyncRank,
 } from "../lib/progression";
-import { resolveFitnessDay } from "../lib/fitnessSyncOutcome";
+import { fitnessReplayDays, hasProcessedActivity, resolveFitnessDay } from "../lib/fitnessSyncOutcome";
 import { RawWorkoutRewardInput, clampWorkoutReward } from "../shared/workoutRewardLimits";
 import { accrueWorkoutReadiness, readinessAccrualEnabled, type ReadinessAward } from "../lib/syncReadiness";
 
@@ -41,26 +41,29 @@ async function persistWatchWorkoutReward(
   workout: WatchWorkoutPayload,
 ): Promise<WorkoutRewardResult> {
   const activityId = typeof workout.workoutId === "string" ? workout.workoutId.trim() : "";
-  const date = resolveFitnessDay(workout.date, Date.now());
-  const dailyRef = db.doc(`users/${uid}/fitness_daily/${date}`);
   const userRef = db.doc(`users/${uid}`);
 
   return db.runTransaction(async (transaction) => {
-    const [userSnapshot, dailySnapshot] = await Promise.all([
-      transaction.get(userRef),
-      transaction.get(dailyRef),
-    ]);
+    const userSnapshot = await transaction.get(userRef);
 
     if (!userSnapshot.exists) {
       throw new HttpsError("not-found", "User profile not found.");
     }
+
+    const nowMs = Date.now();
+    const date = resolveFitnessDay(workout.date, nowMs, userSnapshot.createTime?.toMillis());
+    const dayRef = (day: string) => db.doc(`users/${uid}/fitness_daily/${day}`);
+    const dailyRef = dayRef(date);
+    const [dailySnapshot, ...otherDays] = await Promise.all(
+      [date, ...(activityId ? fitnessReplayDays(date, workout.date, nowMs) : [])].map((day) => transaction.get(dayRef(day))),
+    );
 
     const userData: DocumentData = userSnapshot.data() || {};
     const dailyData: DocumentData = dailySnapshot.data() || {};
     const processedActivityIds = dailyData.processedActivityIds || {};
     const processedWorkoutEvents = dailyData.processedWorkoutEvents || {};
 
-    if (activityId && (processedActivityIds[activityId] || processedWorkoutEvents[activityId])) {
+    if ([dailySnapshot, ...otherDays].some((day) => hasProcessedActivity(day.data(), activityId))) {
       return {
         alreadyProcessed: true,
         capped: false,
@@ -110,7 +113,7 @@ async function persistWatchWorkoutReward(
       counted: true,
       holobotName: workout.holobotName,
       elapsedSeconds: clampedReward.elapsedSeconds,
-      nowMs: Date.now(),
+      nowMs,
     });
 
     const currentHolobots: unknown[] = Array.isArray(userData.holobots) ? userData.holobots : [];

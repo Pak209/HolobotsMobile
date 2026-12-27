@@ -15,6 +15,7 @@ import {
   buildPlayerCombatants, buildRivalLineup, CombatantSnapshot, getRivalTierRow, NpcPilotSnapshot, RIVAL_BATTLE_ID,
   RIVAL_LINEUP_SCALE_WOLF, rivalScaledCombatantStats, tierForWins, utcDay,
 } from "./rivalLadder";
+import { withoutAddresses } from "./leaderboardProjection";
 import { LIVE_FIGHT_RULES_ASKS } from "./rules9Issue";
 import { equippedSignatureFor, signatureMoveById, type SignatureMoveRow } from "./signatureMoves";
 
@@ -46,7 +47,7 @@ export type PvpSquadMember = CombatantSnapshot & { speed: number; intelligence: 
 export type PvpOpponent = {
   opponentId: string;
   kind: "player" | "seeded";
-  /** Server-only: the opponent's uid (exclusion / audit). Never in a reply. */
+  /** The opponent's uid while the list is chosen (exclusion). null in the stored list (buildPvpDaily), and never in a reply. */
   sourceUid: string | null;
   callsign: string;
   tier: number;
@@ -100,9 +101,9 @@ export function validatePvpCommand(raw: unknown): PvpCommand {
 
 // ---- projection of another player's profile --------------------------------
 
-/** Display-safe callsign: trimmed, control characters dropped, capped; a pilot without one gets a stable "Pilot ####". */
+/** Display-safe callsign: control characters and addresses dropped, trimmed, capped; a pilot without one gets a stable "Pilot ####". */
 export function callsignOf(uid: string, raw: unknown): string {
-  const s = typeof raw === "string" ? raw.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, PVP_CALLSIGN_MAX).trim() : "";
+  const s = typeof raw === "string" ? withoutAddresses(raw.replace(/[\u0000-\u001f\u007f]/g, "")).slice(0, PVP_CALLSIGN_MAX).trim() : "";
   if (s) return s;
   const n = parseInt(createHash("sha256").update(uid).digest("hex").slice(0, 8), 16) % 10000;
   return `Pilot ${String(n).padStart(4, "0")}`;
@@ -247,9 +248,10 @@ export function pvpDailyNeedsRefresh(doc: PvpDailyDoc | null, nowMs: number): bo
   return !doc || doc.day !== utcDay(nowMs);
 }
 
+/** The day's list as it is stored: callsigns and squads, no account ids (nothing reads them later, and an account may be deleted). */
 export function buildPvpDaily(callerUid: string, callerTier: number, candidates: readonly PvpCandidate[], nowMs: number): PvpDailyDoc {
   const day = utcDay(nowMs);
-  return { schemaVersion: PVP_DAILY_SCHEMA, day, refreshedAtMs: nowMs, callerTier, opponents: selectDailyOpponents(callerUid, callerTier, candidates, day) };
+  return { schemaVersion: PVP_DAILY_SCHEMA, day, refreshedAtMs: nowMs, callerTier, opponents: selectDailyOpponents(callerUid, callerTier, candidates, day).map((o) => ({ ...o, sourceUid: null })) };
 }
 
 export type PvpResult = "won" | "lost" | "in_progress" | null;

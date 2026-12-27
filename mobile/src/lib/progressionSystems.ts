@@ -91,8 +91,8 @@ export const TRAINING_COURSES: CourseDefinition[] = [
     durationMinutes: 30,
     energyCost: 10,
     id: "attack",
-    maxBoost: 18,
-    minBoost: 10,
+    maxBoost: 5,
+    minBoost: 3,
     textColor: "#ff5d3f",
   },
   {
@@ -102,8 +102,8 @@ export const TRAINING_COURSES: CourseDefinition[] = [
     durationMinutes: 30,
     energyCost: 10,
     id: "defense",
-    maxBoost: 18,
-    minBoost: 10,
+    maxBoost: 5,
+    minBoost: 3,
     textColor: "#4da7ff",
   },
   {
@@ -113,8 +113,8 @@ export const TRAINING_COURSES: CourseDefinition[] = [
     durationMinutes: 30,
     energyCost: 10,
     id: "health",
-    maxBoost: 18,
-    minBoost: 10,
+    maxBoost: 5,
+    minBoost: 3,
     textColor: "#7ee467",
   },
   {
@@ -124,8 +124,8 @@ export const TRAINING_COURSES: CourseDefinition[] = [
     durationMinutes: 30,
     energyCost: 10,
     id: "speed",
-    maxBoost: 18,
-    minBoost: 10,
+    maxBoost: 5,
+    minBoost: 3,
     textColor: "#ffd44d",
   },
   {
@@ -135,8 +135,8 @@ export const TRAINING_COURSES: CourseDefinition[] = [
     durationMinutes: 30,
     energyCost: 10,
     id: "special",
-    maxBoost: 18,
-    minBoost: 10,
+    maxBoost: 5,
+    minBoost: 3,
     textColor: "#b280ff",
   },
   {
@@ -146,11 +146,17 @@ export const TRAINING_COURSES: CourseDefinition[] = [
     durationMinutes: 60,
     energyCost: 20,
     id: "balanced",
-    maxBoost: 8,
-    minBoost: 5,
+    maxBoost: 2,
+    minBoost: 2,
     textColor: "#5fe1ff",
   },
 ] as const;
+
+/** The boost line on a drill card: "ATK +3 to +5", or "ALL +2" when the course always gives the same. */
+export function trainingBoostLabel(course: Pick<CourseDefinition, "attributeLabel" | "id" | "maxBoost" | "minBoost">): string {
+  const who = course.id === "balanced" ? "ALL" : course.attributeLabel;
+  return course.minBoost === course.maxBoost ? `${who} +${course.minBoost}` : `${who} +${course.minBoost} to +${course.maxBoost}`;
+}
 
 export const QUEST_DEFINITIONS: QuestDefinition[] = [
   {

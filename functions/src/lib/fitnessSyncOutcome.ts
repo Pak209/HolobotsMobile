@@ -24,7 +24,7 @@ import {
   getSyncRank,
   normalizeUserHolobot,
 } from "./progression";
-import { clampWorkoutReward } from "../shared/workoutRewardLimits";
+import { clampWorkoutReward, EXP_PER_KM, MAX_SESSION_DISTANCE_METERS, MAX_SESSION_EXP } from "../shared/workoutRewardLimits";
 import type { ReadinessAward } from "./syncReadiness";
 
 export const STEPS_PER_SYNC_POINT = 1000;
@@ -41,23 +41,52 @@ export const FITNESS_LATE_SYNC_DAYS = 25;
 const MAX_ZONE_AHEAD_MS = 14 * 60 * 60 * 1000;
 
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+const dayBefore = (day: string): string => utcDay(Date.parse(`${day}T00:00:00.000Z`) - DAY_MS);
+
+function isRealDay(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+  const atMs = Date.parse(`${value}T00:00:00.000Z`);
+  return Number.isFinite(atMs) && utcDay(atMs) === value;
+}
 
 /**
  * The fitness_daily day a request counts for: the device's own day when it is a real one that is current
- * somewhere on Earth or at most FITNESS_LATE_SYNC_DAYS back, otherwise the host's day. It never refuses, so a
- * wrong device clock or calendar still syncs, inside that day's session cap.
+ * somewhere on Earth, at most FITNESS_LATE_SYNC_DAYS back and not before the account existed, otherwise the
+ * host's day. It never refuses, so a wrong device clock or calendar still syncs, inside that day's session cap.
+ *
+ * `accountCreatedMs`: the creation time Firestore keeps with the users/{uid} document. The syncs read that
+ * document anyway, no client can set the time, and no workout syncs without the document. One day of slack covers
+ * a pilot whose local day is behind the host's. Without a time only the window applies.
  */
-export function resolveFitnessDay(value: unknown, nowMs: number): string {
-  const hostDay = utcDay(nowMs);
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    return hostDay;
+export function resolveFitnessDay(value: unknown, nowMs: number, accountCreatedMs?: number): string {
+  if (!isRealDay(value)) {
+    return utcDay(nowMs);
   }
-  const atMs = Date.parse(`${value}T00:00:00.000Z`);
-  const isRealDay = Number.isFinite(atMs) && utcDay(atMs) === value;
   const inWindow =
     value >= utcDay(nowMs - FITNESS_LATE_SYNC_DAYS * DAY_MS) &&
     value <= utcDay(nowMs + MAX_ZONE_AHEAD_MS);
-  return isRealDay && inWindow ? value : hostDay;
+  const accountExisted = accountCreatedMs === undefined || value >= utcDay(accountCreatedMs - DAY_MS);
+  return inWindow && accountExisted ? value : utcDay(nowMs);
+}
+
+/**
+ * The other fitness_daily days that can already hold the id of a workout counted for `day`: a retry can carry
+ * the next date (the phone dates each send), or be placed on the next host day. `sent` is the device's own day.
+ */
+export function fitnessReplayDays(day: string, sent: unknown, nowMs: number): string[] {
+  const hostDay = utcDay(nowMs);
+  const days = new Set([dayBefore(day), hostDay, dayBefore(hostDay), ...(isRealDay(sent) ? [sent] : [])]);
+  days.delete(day);
+  return [...days];
+}
+
+/** True when a fitness_daily document already holds this workout id. Workout ids never repeat between days. */
+export function hasProcessedActivity(dailyData: Record<string, unknown> | undefined, activityId: string): boolean {
+  const activities = dailyData?.processedActivityIds as Record<string, unknown> | undefined;
+  const events = dailyData?.processedWorkoutEvents as Record<string, unknown> | undefined;
+  return Boolean(activityId && (activities?.[activityId] || events?.[activityId]));
 }
 
 export type SyncFitnessActivityRequest = {
@@ -92,6 +121,20 @@ export type FitnessSyncOutcome = {
   userUpdates: Record<string, unknown> | null;
 };
 
+/** SYNC BOOST, the switch on the training panel: "+20% EXP" on phone workouts. */
+export const SYNC_BOOST_EXP_MULTIPLIER = 1.2;
+
+/** The switch as the profile holds it. The request has no say in it. */
+export function syncBoostOn(userData: Record<string, unknown>): boolean {
+  return (userData.rewardSystem as { syncBoostEnabled?: unknown } | null | undefined)?.syncBoostEnabled === true;
+}
+
+/** The most EXP one workout pays with SYNC BOOST: the app's own formula and rounding (useWorkout.ts calculateRewards). */
+function boostedExpCeiling(distanceMeters: number | undefined): number {
+  const km = Math.min(Math.max(0, Number(distanceMeters) || 0), MAX_SESSION_DISTANCE_METERS) / 1000;
+  return Math.round(Math.min(km * EXP_PER_KM, MAX_SESSION_EXP) * SYNC_BOOST_EXP_MULTIPLIER);
+}
+
 function toIsoString(value?: { toDate?: () => Date } | string | null): string | null {
   if (!value) {
     return null;
@@ -120,6 +163,8 @@ function calculateAwardDelta(previousStepsSynced: number, incomingStepsTotal: nu
  *
  * - claimed rewards count only with a counted session (other syncs pay new steps),
  *   clamped to the session-formula ceiling;
+ * - with SYNC BOOST on (`syncBoost`, from the profile) the EXP ceiling is 20 % higher; every other ceiling and the
+ *   daily cap stay;
  * - activity metrics (steps/distance/minutes) are bounded to plausible values;
  * - a session completion past the daily cap awards nothing;
  * - the cooldown is computed server-side (client value is ignored).
@@ -128,6 +173,7 @@ export function sanitizeFitnessSyncRequest(
   dailyData: Record<string, unknown>,
   request: SyncFitnessActivityRequest,
   now: Date,
+  syncBoost = false,
 ): SyncFitnessActivityRequest {
   const sessionIncrement = Math.min(1, Math.max(0, Math.floor(request.sessionIncrement ?? 0)));
   if (sessionIncrement === 0) {
@@ -145,6 +191,10 @@ export function sanitizeFitnessSyncRequest(
     expEarned: request.expAwarded,
   });
 
+  const exp = syncBoost
+    ? Math.min(Math.max(0, Math.floor(request.expAwarded ?? 0)), boostedExpCeiling(request.distanceMeters))
+    : clamped.exp;
+
   const nextSessionsCompleted = Math.min(
     DAILY_WORKOUT_CAP,
     previousSessionsCompleted + sessionIncrement,
@@ -160,7 +210,7 @@ export function sanitizeFitnessSyncRequest(
     date: request.date,
     distanceMeters: clamped.distanceMeters,
     eventId: request.eventId,
-    expAwarded: capReached ? 0 : request.expAwarded === undefined ? undefined : clamped.exp,
+    expAwarded: capReached ? 0 : request.expAwarded === undefined ? undefined : exp,
     holobotName: request.holobotName,
     holosAwarded: capReached ? 0 : request.holosAwarded === undefined ? undefined : clamped.holos,
     // When the cap is reached, force the explicit award to zero so the

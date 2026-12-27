@@ -94,9 +94,9 @@ test('item 4: training start rolls boosts on the host; the claim uses the record
   const p = pilot();
   const low = PT.buildTrainingStart(p, { courseId: 'attack', holobotName: 'ACE', requestId: 'req_train_0001' }, T0, 0);
   const high = PT.buildTrainingStart(p, { courseId: 'attack', holobotName: 'ACE', requestId: 'req_train_0001' }, T0, 0.999999);
-  assert.deepEqual([low.run.statBoosts, high.run.statBoosts], [{ attack: 10 }, { attack: 18 }]);
+  assert.deepEqual([low.run.statBoosts, high.run.statBoosts], [{ attack: 3 }, { attack: 5 }]);
   const balanced = PT.buildTrainingStart(p, { courseId: 'balanced', holobotName: 'ACE', requestId: 'req_train_0002' }, T0, 0.5);
-  assert.deepEqual(balanced.run.statBoosts, { attack: 7, defense: 7, health: 7, special: 7, speed: 7 });
+  assert.deepEqual(balanced.run.statBoosts, { attack: 2, defense: 2, health: 2, special: 2, speed: 2 });
   assert.equal(balanced.run.endsAtMs, T0 + 60 * MIN); assert.equal(balanced.updates.dailyEnergy, 80);
   assert.deepEqual(balanced.updates.rewardSystem.activeQuests, [], 'rewardSystem kept'); assert.equal(balanced.updates.rewardSystem.activeTraining.endsAt, new Date(T0 + 60 * MIN).toISOString());
   const s = apply(p, low.updates);
@@ -105,7 +105,7 @@ test('item 4: training start rolls boosts on the host; the claim uses the record
   const forged = apply(s, { rewardSystem: { ...s.rewardSystem, activeTraining: { ...s.rewardSystem.activeTraining, endsAt: '2020-01-01T00:00:00.000Z', statBoosts: { attack: 18 } } } });
   assert.throws(() => PT.resolveTrainingClaim(forged, T0 + 30 * MIN - 1, true), code('not_complete'));
   const claim = PT.resolveTrainingClaim(forged, T0 + 30 * MIN, false);
-  assert.deepEqual(claim.record.statBoosts, { attack: 10 }, 'the host roll, not the forged copy');
+  assert.deepEqual(claim.record.statBoosts, { attack: 3 }, 'the host roll, not the forged copy');
   assert.equal(claim.timerUpdates.progressionTimers.training, null);
   assert.throws(() => PT.resolveTrainingClaim(pilot({ rewardSystem: { activeTraining: { courseId: 'attack', endsAt: '2020-01-01T00:00:00.000Z' } } }), T0, false), code('not_started_on_host'));
   assert.equal(PT.resolveTrainingClaim(pilot({ rewardSystem: { activeTraining: { courseId: 'attack', endsAt: '2020-01-01T00:00:00.000Z' } } }), T0, true).source, 'legacy');

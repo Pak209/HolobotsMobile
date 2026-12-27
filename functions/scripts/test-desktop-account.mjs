@@ -475,3 +475,59 @@ test('pilot-look-1 (guard): without the flag, or with pilotLook:false, the reply
   const failed = await s.run({ schemaVersion: 'desktop-account-3', pilotLook: true });
   assert.equal('pilotLook' in failed, false); assert.equal(failed.uid, 'u-pl');
 });
+
+// ---- desktop-training-1: the optional training field, the running drill ----
+const TR = () => require('../lib/desktop/desktopTraining.js');
+const PT = require('../lib/lib/progressionTimers.js');
+/** progressionTimers with one attack drill started at `startMs`, made by the host's own start rule. */
+const drillStarted = (startMs) => PT.buildTrainingStart({ holobots: [ace()], dailyEnergy: 100 }, { courseId: 'attack', holobotName: 'ACE', requestId: 'req_train_0001' }, startMs, 0);
+
+test('desktop-training-1: request training: absent → false; a boolean → itself; anything else → null', () => {
+  const { desktopTrainingAskOf } = TR();
+  for (const data of [undefined, null, {}, { schemaVersion: 'desktop-account-3' }]) assert.equal(desktopTrainingAskOf(data), false, JSON.stringify(data));
+  assert.equal(desktopTrainingAskOf({ training: true }), true); assert.equal(desktopTrainingAskOf({ training: false }), false);
+  for (const bad of [1, 'true', null, {}, [true]]) assert.equal(desktopTrainingAskOf({ training: bad }), null, JSON.stringify(bad));
+});
+
+test('desktop-training-1: the view is null without a drill, ready exactly when the claim would be, the same between two reads, ignores the client copy, and is undefined on a malformed record', () => {
+  const { desktopTrainingView, withTraining } = TR();
+  const T = Date.UTC(2026, 11, 26, 12), { run, updates } = drillStarted(T), progressionTimers = updates.progressionTimers;
+  assert.equal(desktopTrainingView({}, T), null);
+  assert.equal(desktopTrainingView({ rewardSystem: { activeTraining: { courseId: 'attack', holobotName: 'ACE', endsAt: new Date(0).toISOString() } } }, T), null, 'the client-written copy is not a drill');
+  assert.deepEqual(desktopTrainingView({ progressionTimers }, T + 60000), { courseId: 'attack', holobotName: 'ACE', endsAtMs: run.endsAtMs, ready: false });
+  assert.deepEqual(desktopTrainingView({ progressionTimers }, T + 60000), desktopTrainingView({ progressionTimers }, T + 65000), 'nothing ticks: a client that compares whole snapshots sees no change');
+  assert.equal(desktopTrainingView({ progressionTimers }, run.endsAtMs - 1).ready, false);
+  assert.throws(() => PT.resolveTrainingClaim({ progressionTimers }, run.endsAtMs - 1, false), e => e.code === 'not_complete'); assert.equal(PT.resolveTrainingClaim({ progressionTimers }, run.endsAtMs, false).source, 'host');
+  for (const now of [run.endsAtMs, run.endsAtMs + 86400000]) assert.equal(desktopTrainingView({ progressionTimers }, now).ready, true);
+  for (const bad of [null, 'x', { ...progressionTimers, schemaVersion: 'x' }, { ...progressionTimers, training: { ...run, endsAtMs: 1 } }]) assert.equal(desktopTrainingView({ progressionTimers: bad }, T), undefined, JSON.stringify(bad));
+  const reply = { a: 1 };
+  assert.equal(withTraining(reply, undefined), reply, 'the same reference'); assert.equal(JSON.stringify(withTraining(reply, null)), '{"a":1,"training":null}');
+});
+
+test('desktop-training-1 (callable, in-memory double): only a read that asks gets the key; every other key is unchanged; pilotLook stays the last key', async () => {
+  const s = snapshotOnDouble();
+  s.fake.put('users/u-pl', { holobots: [ace()], progressionTimers: drillStarted(Date.now() - 86400000).updates.progressionTimers });
+  await s.run({ schemaVersion: 'desktop-account-3' }); // the first read writes the defaults
+  for (const schemaVersion of ['desktop-account-1', 'desktop-account-2', 'desktop-account-3']) {
+    const plain = await s.run({ schemaVersion });
+    assert.equal('training' in plain, false, `${schemaVersion}: an app that does not ask is told nothing new, a drill running or not`);
+    assert.equal('training' in await s.run({ schemaVersion, training: false }), false);
+    const { training, ...rest } = await s.run({ schemaVersion, training: true });
+    assert.deepEqual(Object.keys(rest), Object.keys(plain)); assert.equal(training.ready, true); assert.equal(training.courseId, 'attack');
+    assert.deepEqual(Object.keys(await s.run({ schemaVersion, training: true, pilotLook: true })), [...Object.keys(plain), 'training', 'pilotLook']);
+  }
+  s.fake.put('users/u-pl', { holobots: [ace()] });
+  assert.equal((await s.run({ schemaVersion: 'desktop-account-3', training: true })).training, null, 'asked, and no drill');
+  s.fake.put('users/u-pl', { holobots: [ace()], progressionTimers: 'broken' });
+  const broken = await s.run({ schemaVersion: 'desktop-account-3', training: true });
+  assert.equal('training' in broken, false); assert.equal(broken.uid, 'u-pl', 'a broken record never fails the snapshot');
+});
+
+test('desktop-training-1 (guard): a malformed ask is invalid_request before any read; the acks refuse the key', async () => {
+  const s = snapshotOnDouble();
+  s.fake.put('users/u-pl', { holobots: [ace()] });
+  for (const bad of [1, 'yes', null, {}]) await assert.rejects(() => s.run({ schemaVersion: 'desktop-account-3', training: bad }), REFUSED, JSON.stringify(bad));
+  await assert.rejects(() => s.run({ schemaVersion: 'desktop-account-3', operation: 'ackTournamentUnlock', tournamentId: 'arena_cup_1', training: true }), REFUSED);
+  await assert.rejects(() => s.run({ schemaVersion: 'desktop-account-3', operation: 'ackOnboarding', onboarding: { skip: true }, training: true }), REFUSED);
+  assert.deepEqual(s.paths, []);
+});

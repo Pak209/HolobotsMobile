@@ -151,37 +151,37 @@ test('pvp dry run: input-log issued with the global flag off; a match settles fr
   const db = world();
   const list = await transactPvpDaily(db, 'me', { operation: 'list' }, T0, 'dry_run');
   const [o1, o2, o3] = list.opponents;
-  // match
+  // match (settled after 180 s, the longest fight: a live win waits for the length of its own log)
   const i1 = await transactPvpDaily(db, 'me', { operation: 'issue', opponentId: o1.opponentId, duelInputs: 'duel-inputs-2' }, T0, 'dry_run');
   assert.equal(i1.duel.mode, 'input-log');
   const rec1 = db.rows.get(`rivalBattles/me/battles/${i1.battleId}`);
   assert.equal(rec1.replayGate, 'dry_run'); assert.equal(rec1.source, 'pvp_async');
   const log1 = recordFightLog(i1.duel, smartPlayer(i1.duel));
-  const s1 = await capture(() => settle(db, { battleId: i1.battleId, inputLog: log1.wire, didWin: false }, T0 + 30000));
+  const s1 = await capture(() => settle(db, { battleId: i1.battleId, inputLog: log1.wire, didWin: false }, T0 + 180000));
   assert.equal(s1.result.fightReceipt.verified, true, 'a match settles from the HOST replay, not the claim');
   assert.equal(s1.result.didWin, log1.winner === 0);
   assert.ok(s1.lines.some(([k, l]) => k === 'info' && l.includes('"verdict":"match"')));
   assert.equal(db.rows.get(`rivalBattles/me/battles/${i1.battleId}`).replayDryRun.verdict, 'match');
   // tamper: never rejected; settled from the claim within the caps (Holos only); verdict logged and recorded
   repair(db);
-  const i2 = await transactPvpDaily(db, 'me', { operation: 'issue', opponentId: o2.opponentId, duelInputs: 'duel-inputs-2' }, T0 + 40000, 'dry_run');
+  const i2 = await transactPvpDaily(db, 'me', { operation: 'issue', opponentId: o2.opponentId, duelInputs: 'duel-inputs-2' }, T0 + 190000, 'dry_run');
   const forged = clone(recordFightLog(i2.duel, smartPlayer(i2.duel)).wire); forged.hashes = 'f'.repeat(16) + forged.hashes.slice(16);
   const before = db.rows.get('users/me').holosTokens;
-  const s2 = await capture(() => settle(db, { battleId: i2.battleId, inputLog: forged, didWin: true }, T0 + 70000));
+  const s2 = await capture(() => settle(db, { battleId: i2.battleId, inputLog: forged, didWin: true }, T0 + 220000));
   assert.equal(s2.result.didWin, true); assert.equal(s2.result.holosGranted, L.BATTLE_WIN_HOLOS); assert.equal(s2.result.fightReceipt, undefined);
   assert.equal(db.rows.get('users/me').holosTokens, before + L.BATTLE_WIN_HOLOS);
   const warn = s2.lines.find(([k]) => k === 'warn'); assert.ok(warn && warn[1].includes('"event":"pvp_replay_dry_run"') && warn[1].includes('"verdict":"tamper"'), JSON.stringify(s2.lines));
   assert.deepEqual(Object.keys(db.rows.get(`rivalBattles/me/battles/${i2.battleId}`).replayDryRun).sort(), ['atMs', 'bytes', 'claimedWin', 'reason', 'verdict']);
   // the claim still obeys the rival caps: a claimed win under RIVAL_MIN_WIN_MS is too_fast
   repair(db);
-  const i3 = await transactPvpDaily(db, 'me', { operation: 'issue', opponentId: o3.opponentId, duelInputs: 'duel-inputs-2' }, T0 + 80000, 'dry_run');
-  await capture(() => assert.rejects(settle(db, { battleId: i3.battleId, inputLogOmitted: 'too_large', didWin: true }, T0 + 81000), /too_fast/));
+  const i3 = await transactPvpDaily(db, 'me', { operation: 'issue', opponentId: o3.opponentId, duelInputs: 'duel-inputs-2' }, T0 + 230000, 'dry_run');
+  await capture(() => assert.rejects(settle(db, { battleId: i3.battleId, inputLogOmitted: 'too_large', didWin: true }, T0 + 231000), /too_fast/));
   // an omitted (over-cap) log: logged as missing, settled from the claim
-  const s3 = await capture(() => settle(db, { battleId: i3.battleId, inputLogOmitted: 'too_large', didWin: false }, T0 + 120000));
+  const s3 = await capture(() => settle(db, { battleId: i3.battleId, inputLogOmitted: 'too_large', didWin: false }, T0 + 270000));
   assert.equal(s3.result.didWin, false); assert.equal(s3.result.holosGranted, L.BATTLE_LOSS_HOLOS);
   assert.ok(s3.lines.some(([, l]) => l.includes('"verdict":"missing"')));
   // duplicate settle replays the stored ruling, no second log needed
-  assert.equal((await settle(db, { battleId: i2.battleId, didWin: false }, T0 + 130000)).alreadyProcessed, true);
+  assert.equal((await settle(db, { battleId: i2.battleId, didWin: false }, T0 + 280000)).alreadyProcessed, true);
 });
 
 test('pvp gate: the same tampered log is refused (replay_mismatch); unset mode keeps today\'s legacy pvp battles', async () => {
@@ -215,10 +215,10 @@ test('pvp-daily-fight-rules: the rules ask is forwarded to the rival issue (duel
     assert.equal(asked.pvp.source, 'pvp_async');
     // settles through rivalBattleHost on the pinned rules: a recorded log verifies
     const log = recordFightLog(asked.duel, smartPlayer(asked.duel));
-    const s = await settle(db, { battleId: asked.battleId, inputLog: log.wire, didWin: false }, T0 + 30000);
+    const s = await settle(db, { battleId: asked.battleId, inputLog: log.wire, didWin: false }, T0 + 180000);
     assert.equal(s.fightReceipt.verified, true); assert.match(s.fightReceipt.rulesId, /^duel-rules-8:/);
     repair(db);
-    const plain = await transactPvpDaily(db, 'me', { operation: 'issue', opponentId: o2.opponentId, duelInputs: 'duel-inputs-2' }, T0 + 40000, 'dry_run');
+    const plain = await transactPvpDaily(db, 'me', { operation: 'issue', opponentId: o2.opponentId, duelInputs: 'duel-inputs-2' }, T0 + 190000, 'dry_run');
     assert.doesNotMatch(plain.duel.rulesId, /^duel-rules-[678]:/, 'no ask: the pre-ask rules');
   });
 });

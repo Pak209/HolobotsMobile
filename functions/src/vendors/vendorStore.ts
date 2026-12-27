@@ -2,13 +2,14 @@ import { Firestore } from 'firebase-admin/firestore';
 import { readWardrobeState } from '../lib/wardrobe';
 import { onboardingAfterEvent } from '../lib/onboarding';
 import { buildBuddyUnitPurchase, buildCatalog, BuddyPurchaseReply, validateBuddyPurchase, validateCatalogCommand, VendorError } from '../lib/vendors';
+import { withPartBoosts } from './partBoostDetails';
 
 /** DECISIONS #47/#48 read: users/{uid} (+ wardrobes/{uid} for the boutique); never writes. */
 export async function readVendorCatalog(db: Firestore, uid: string, raw: unknown, nowMs: number = Date.now()) {
   const command = validateCatalogCommand(raw);
   const user = await db.doc(`users/${uid}`).get();
   if (!user.exists) throw new VendorError('unavailable');
-  if (command.vendorId !== 'boutique') return buildCatalog(user.data()!, command.vendorId, nowMs);
+  if (command.vendorId !== 'boutique') return withPartBoosts(buildCatalog(user.data()!, command.vendorId, nowMs));
   // Boutique owned flags come from the server-only wardrobe; a malformed wardrobe fails closed.
   const wardrobe = await db.doc(`wardrobes/${uid}`).get();
   let entitlements: string[];

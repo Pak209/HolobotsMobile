@@ -32,5 +32,10 @@ export const mirrorLeaderboardEntry = onDocumentWritten("users/{uid}", async (ev
     }
   }
 
-  await entryRef.set(projected, { merge: false });
+  // Events can come late or out of order: publish the profile as it is now, or no row when the pilot is gone.
+  await db.runTransaction(async (transaction) => {
+    const live = await transaction.get(db.doc(`users/${uid}`));
+    if (live.exists) transaction.set(entryRef, projectEntry(uid, live.data() ?? {}), { merge: false });
+    else transaction.delete(entryRef);
+  });
 });

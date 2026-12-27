@@ -5,6 +5,7 @@ import {
   getHolobotPowerScore,
   QUEST_DEFINITIONS,
   TRAINING_COURSES,
+  trainingBoostLabel,
   type ActiveQuestRecord,
   type TrainingSessionRecord,
 } from "@/lib/progressionSystems";
@@ -115,6 +116,12 @@ describe("table parity", () => {
     }
   });
 
+  it("the drill cards name the boost each course pays", () => {
+    const labels = Object.fromEntries(TRAINING_COURSES.map((course) => [course.id, trainingBoostLabel(course)]));
+    expect(labels.attack).toBe("ATK +3 to +5");
+    expect(labels.balanced).toBe("ALL +2");
+  });
+
   it("sync ability requirements match SYNC_ABILITIES", () => {
     expect(
       server.SYNC_ABILITY_REQUIREMENTS.map((ability) => ({ ...ability })),
@@ -204,7 +211,7 @@ describe("training claim", () => {
       expReward: 70,
       holobotName: "ACE",
       startedAt: "2026-07-07T09:30:00.000Z",
-      statBoosts: { attack: 14 },
+      statBoosts: { attack: 4 },
       ...overrides,
     };
   }
@@ -231,17 +238,17 @@ describe("training claim", () => {
         attack: 999,
         health: 999, // off-course stat: dropped
       }),
-    ).toEqual({ attack: 18 });
+    ).toEqual({ attack: 5 });
 
     expect(
       server.clampTrainingBoosts(server.getTrainingCourseEconomy("balanced")!, {
         attack: 999,
-        defense: 6,
+        defense: 1,
         health: -5,
-        special: 7,
+        special: 2,
         speed: 8,
       }),
-    ).toEqual({ attack: 8, defense: 6, health: 0, special: 7, speed: 8 });
+    ).toEqual({ attack: 2, defense: 1, health: 0, special: 2, speed: 2 });
   });
 
   it("pays EXP from the course table, not the stored record", () => {

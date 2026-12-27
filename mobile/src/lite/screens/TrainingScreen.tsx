@@ -21,7 +21,7 @@ import {
   type CityProgression,
 } from "@/lite/lib/progressionHost";
 import { claimTrainingInCity, legacyRefusals, startTrainingInCity, updateRewardSystemKeys } from "@/lite/lib/progressionHostClient";
-import { getTrainingCourse, normalizeProgressionSystem, TRAINING_COURSES } from "@/lib/progressionSystems";
+import { getTrainingCourse, normalizeProgressionSystem, trainingBoostLabel, TRAINING_COURSES } from "@/lib/progressionSystems";
 
 /**
  * Training runs through the City (host #145): SELECT asks startTrainingSession, which rolls the boost, debits the
@@ -260,7 +260,7 @@ export function TrainingScreen({ cityPreview }: { cityPreview?: CityProgression 
                 </Text>
                 <Text style={styles.courseCopy} numberOfLines={2}>{course.copy}</Text>
                 <Text style={[styles.courseRange, { color: course.textColor }]}>
-                  {course.id === "balanced" ? "ALL +5 to +8" : `${course.attributeLabel} +10 to +18`}
+                  {trainingBoostLabel(course)}
                 </Text>
               </View>
               <View style={styles.courseMetaBlock}>

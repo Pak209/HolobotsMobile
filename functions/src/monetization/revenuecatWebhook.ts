@@ -98,12 +98,11 @@ export const revenuecatWebhook = onRequest({ secrets: [webhookAuth] }, async (re
     if (outcome === "unknown-user") {
       // Permanently bad (e.g. an anonymous RevenueCat id): log and acknowledge.
       logger.warn("revenuecatWebhook: no user doc for app_user_id; skipping", {
-        appUserId: event.appUserId,
+        productId: event.productId,
         type: event.type,
       });
     } else {
       logger.info("revenuecatWebhook: event settled", {
-        appUserId: event.appUserId,
         outcome,
         productId: event.productId,
         type: event.type,

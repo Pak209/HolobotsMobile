@@ -91,7 +91,7 @@ export function plainRow(row: VitalsRow): { currentHealth: number; maxHealth: nu
 
 /**
  * ko-return-25 (Pak 2026-11-12): a Holobot whose EFFECTIVE HP is below this fraction of max is not admitted to a fight
- * (rival, Arena, Guild Court, expedition). It replaces the old "HP > 0" gate and the 40 % KO fallback at issue.
+ * (rival, Arena, wild duel, Guild Court, expedition; a HoloZone run asks only for HP above 0). It replaces the old "HP > 0" gate and the 40 % KO fallback at issue.
  */
 export const KO_RETURN_FRACTION = 0.25;
 
@@ -123,4 +123,15 @@ export function koRefusalDetail(holobotId: string, row: VitalsRow, nowMs: number
   return { holobotId, currentHealth: effectiveHealth(row, nowMs), maxHealth: row.maxHealth, minHealthFraction: KO_RETURN_FRACTION,
     readyAtMs: at, readyInMs, fullAtMs: full, fullInMs: full === null ? null : Math.max(0, full - nowMs),
     message: `${holobotId.toUpperCase()} is still repairing. Ready to fight in ${waitWords(readyInMs)}.` };
+}
+
+/** The callable details of a HoloZone refusal because nobody in the squad has health left (requireStandingSquad): the one who gets
+ * his first point back soonest, when that is, and the line. Same keys as koRefusalDetail; minHealthFraction 0 = any health will do. */
+export function squadDownDetail(squad: readonly { holobotId: string; row: VitalsRow }[], nowMs: number): Record<string, unknown> {
+  const firstPointAt = (row: VitalsRow) => (stampOf(row) ?? nowMs) + Math.ceil(AUTO_HEAL_FULL_MS / row.maxHealth);
+  const first = squad.reduce((a, b) => (firstPointAt(b.row) < firstPointAt(a.row) ? b : a));
+  const at = Math.max(nowMs, firstPointAt(first.row)), full = fullAtMs(first.row, nowMs);
+  return { holobotId: first.holobotId, currentHealth: effectiveHealth(first.row, nowMs), maxHealth: first.row.maxHealth, minHealthFraction: 0,
+    readyAtMs: at, readyInMs: at - nowMs, fullAtMs: full, fullInMs: full === null ? null : Math.max(0, full - nowMs),
+    message: `Nobody in your squad has health left. Repair one, or come back in ${waitWords(at - nowMs)}.` };
 }

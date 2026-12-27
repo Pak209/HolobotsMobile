@@ -6,6 +6,9 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
 const docs = new Map();
+/** Stand-in for the time Firestore keeps with a profile document: path to milliseconds. */
+const created = new Map();
+let reads = [];
 const read = (path) => docs.get(path);
 const db = {
   doc: (path) => {
@@ -15,7 +18,11 @@ const db = {
   async runTransaction(fn) {
     const writes = [];
     const out = await fn({
-      async get(ref) { return { exists: docs.has(ref.path), data: () => read(ref.path) }; },
+      async get(ref) {
+        assert.equal(writes.length, 0, 'every read comes before the first write');
+        reads.push(ref.path);
+        return { exists: docs.has(ref.path), data: () => read(ref.path), createTime: created.has(ref.path) ? { toMillis: () => created.get(ref.path) } : undefined };
+      },
       set(ref, data, options) { writes.push(() => docs.set(ref.path, { ...(options?.merge ? read(ref.path) : {}), ...data })); },
     });
     writes.forEach((write) => write());
@@ -32,11 +39,12 @@ const DAY = 86_400_000, NOW = Date.UTC(2026, 11, 26, 12), TODAY = '2026-12-26';
 const dayKey = (ms) => new Date(ms).toISOString().slice(0, 10);
 let serial = 0;
 
-function pilot(t, now = NOW) {
+function pilot(t, now = NOW, createdMs = NOW - 400 * DAY) {
   mock.timers.enable({ apis: ['Date'], now });
   t.after(() => mock.timers.reset());
   const uid = `fit${serial++}`;
   docs.set(`users/${uid}`, { syncPoints: 0, holosTokens: 0, holobots: [{ name: 'ACE', level: 1, experience: 0 }] });
+  created.set(`users/${uid}`, createdMs);
   const run = (callable, data) => callable.run({ auth: { uid, token: {} }, data });
   return {
     phone: (over) => run(syncFitnessActivity, { activityId: `workout_${serial++}`, date: TODAY, distanceMeters: 1000, workoutMinutes: 5, stepsTotal: 1200, sessionIncrement: 1, syncPointsAwarded: 373, holosAwarded: 12, expAwarded: 280, holobotName: 'ACE', ...over }),
@@ -44,6 +52,7 @@ function pilot(t, now = NOW) {
     pause: (over) => run(syncFitnessActivity, { date: TODAY, distanceMeters: 400, workoutMinutes: 2, stepsTotal: 3000, ...over }),
     watch: (...rows) => run(syncWatchWorkoutRewards, { workouts: rows.map((over) => ({ workoutId: `watch_${serial++}`, date: TODAY, distanceMeters: 1000, elapsedSeconds: 300, stepCount: 1200, syncPointsEarned: 373, holosEarned: 12, expEarned: 280, holobotName: 'ACE', ...over })) }),
     refill: (date) => run(clearWorkoutCooldown, { date }),
+    at: (ms) => mock.timers.setTime(ms),
     user: () => read(`users/${uid}`),
     day: (key) => read(`users/${uid}/fitness_daily/${key}`),
     dayDocs: () => [...docs.keys()].filter((path) => path.startsWith(`users/${uid}/`)).map((path) => path.split('/').slice(3).join('/')).sort(),
@@ -140,4 +149,162 @@ test('phone and watch share one count, and Quick Refill reads the same day', asy
   await p.phone();
   await assert.rejects(() => p.refill('2027-06-01'), (error) => error.code === 'failed-precondition');
   assert.deepEqual(p.dayDocs(), [TODAY]);
+});
+
+test('phone and watch: a day before the account existed counts for the host day; one day of slack covers time zones', async (t) => {
+  for (const kind of ['phone', 'watch']) {
+    const p = pilot(t, NOW, NOW - 3_600_000);
+    const paid = [];
+    for (const back of [2, 3, 10, 24, 25]) {
+      const reply = await p[kind]({ date: dayKey(NOW - back * DAY) });
+      paid.push(kind === 'phone' ? reply.awardedDelta : reply.results[0].syncPoints);
+    }
+    assert.deepEqual(paid, [373, 373, 373, 373, 0], kind);
+    assert.deepEqual(p.dayDocs(), [TODAY], kind);
+    // Local time can be a day behind the host's when the account is made.
+    await p[kind]({ date: '2026-12-25' });
+    assert.deepEqual(p.dayDocs(), ['2026-12-25', TODAY], kind);
+    mock.timers.reset();
+  }
+});
+
+test('phone and watch: an account ten days old keeps the days it can have trained on', async (t) => {
+  for (const kind of ['phone', 'watch']) {
+    const p = pilot(t, NOW, NOW - 10 * DAY);
+    for (const back of [12, 11, 10, 1]) await p[kind]({ date: dayKey(NOW - back * DAY) });
+    assert.deepEqual(p.dayDocs(), ['2026-12-15', '2026-12-16', '2026-12-25', TODAY], kind);
+    mock.timers.reset();
+  }
+});
+
+test('an account without a readable creation time keeps the late-sync window', async (t) => {
+  const p = pilot(t);
+  created.clear();
+  await p.watch({ date: dayKey(NOW - 25 * DAY) });
+  assert.deepEqual(p.dayDocs(), [dayKey(NOW - 25 * DAY)]);
+});
+
+test('Quick Refill: the same day rule as the syncs, and no day document without a profile', async (t) => {
+  const p = pilot(t, NOW, NOW - 3_600_000);
+  await p.phone({ date: '2026-12-01' });
+  assert.notEqual(p.day(TODAY).workoutCooldownEndsAt, null);
+  assert.deepEqual(await p.refill('2026-12-01'), { cooldownEndsAt: null, sessionsCompleted: 1 });
+  assert.equal(p.day(TODAY).workoutCooldownEndsAt, null);
+  assert.deepEqual(p.dayDocs(), [TODAY]);
+  await assert.rejects(() => clearWorkoutCooldown.run({ auth: { uid: 'nobody', token: {} }, data: { date: TODAY } }), (error) => error.code === 'not-found');
+  assert.equal([...docs.keys()].some((path) => path.startsWith('users/nobody/')), false);
+});
+
+test('phone: a retry after midnight is a replay, and reports the new day', async (t) => {
+  const p = pilot(t, Date.UTC(2026, 11, 26, 23, 58));
+  const done = { activityId: 'late_finish' };
+  assert.equal((await p.phone(done)).awardedDelta, 373);
+  p.at(Date.UTC(2026, 11, 27, 0, 5));
+  const retry = await p.phone({ ...done, date: '2026-12-27' });
+  assert.deepEqual([retry.awardedDelta, retry.workoutSessionsCompleted, retry.totalSyncPoints], [0, 0, 373]);
+  assert.deepEqual(p.dayDocs(), [TODAY], 'a replay writes nothing');
+  assert.equal((await p.phone({ date: '2026-12-27' })).awardedDelta, 373, 'another workout is paid');
+});
+
+test('phone: the same in the furthest time zones', async (t) => {
+  // UTC+14: the pilot's day turns at 10:00 UTC. UTC-12: at 12:00 UTC.
+  for (const [firstMs, first, second] of [[Date.UTC(2026, 11, 26, 9, 58), '2026-12-26', '2026-12-27'], [Date.UTC(2026, 11, 26, 11, 58), '2026-12-25', '2026-12-26']]) {
+    const p = pilot(t, firstMs);
+    assert.equal((await p.phone({ activityId: 'zone', date: first })).awardedDelta, 373);
+    p.at(firstMs + 5 * 60_000);
+    assert.equal((await p.phone({ activityId: 'zone', date: second })).awardedDelta, 0, second);
+    mock.timers.reset();
+  }
+});
+
+test('watch: a retry on the next host day is a replay when the host chose the day', async (t) => {
+  // Another calendar, the bridge's stand-in, and no date at all: paid on the 26th, sent again on the 27th.
+  const p = pilot(t, Date.UTC(2026, 11, 26, 23, 50));
+  const rows = [{ workoutId: 'a', date: '2569-12-26' }, { workoutId: 'b', date: '4B2A6B1E-6C0B-4B4B-9F0E-0C1D2E3F4A5B' }, { workoutId: 'c', date: undefined }];
+  await p.watch(...rows);
+  p.at(Date.UTC(2026, 11, 27, 0, 10));
+  const retry = await p.watch(...rows);
+  assert.deepEqual(retry.results.map((row) => [row.alreadyProcessed, row.syncPoints]), [[true, 0], [true, 0], [true, 0]]);
+  assert.equal(retry.processedCount, 0);
+  assert.deepEqual(p.dayDocs(), [TODAY]);
+  assert.equal(p.user().syncPoints, 3 * 373);
+});
+
+test('phone: a late retry finds the workout on each of the other days', async (t) => {
+  const at = (day, hour) => Date.UTC(2026, 11, day, hour);
+  for (const [found, firstMs, first, retryMs, second] of [
+    ['the day before', at(26, 11), '2026-12-25', at(27, 1), '2026-12-26'],                 // UTC-12, fourteen hours later
+    ['the host day', at(26, 5), '2031-01-01', at(26, 6), '2026-12-25'],                    // a wrong clock, set right to UTC-12
+    ['the day before the host day', at(26, 12), '2031-01-01', at(27, 12), '2026-12-28'],   // a wrong clock, set right to UTC+14
+  ]) {
+    const p = pilot(t, firstMs);
+    assert.equal((await p.phone({ activityId: 'late', date: first })).awardedDelta, 373, found);
+    p.at(retryMs);
+    assert.equal((await p.phone({ activityId: 'late', date: second })).awardedDelta, 0, found);
+    assert.equal(p.dayDocs().length, 1, found);
+    mock.timers.reset();
+  }
+});
+
+test('phone and watch: an id on the day the device sent is a replay after that day has left the window', async (t) => {
+  for (const kind of ['phone', 'watch']) {
+    const p = pilot(t);
+    const row = { activityId: 'old', workoutId: 'old', date: dayKey(NOW - 25 * DAY) };
+    await p[kind](row);
+    p.at(NOW + 3 * DAY);
+    await p[kind](row);
+    assert.equal(p.user().syncPoints, 373, kind);
+    assert.deepEqual(p.dayDocs(), [row.date], kind);
+    mock.timers.reset();
+  }
+});
+
+test('the replay check reads one more day in the usual case, and none for a sync without an id', async (t) => {
+  const p = pilot(t);
+  reads = [];
+  await p.phone();
+  assert.deepEqual(reads.map((path) => path.split('/')[3] ?? 'profile').sort(), ['2026-12-25', TODAY, 'profile']);
+  reads = [];
+  await p.pause();
+  assert.deepEqual(reads.map((path) => path.split('/')[3] ?? 'profile').sort(), [TODAY, 'profile']);
+});
+
+// SYNC BOOST: "+20% EXP" on phone workouts, by the switch saved in the profile.
+const fresh = (t, value) => { mock.timers.reset(); const p = pilot(t); if (value !== undefined) setBoost(p, value); return p; };
+const setBoost = (p, value) => { p.user().rewardSystem = { syncBoostEnabled: value }; };
+const expOf = (user) => user.holobots[0].experience;
+/** What useWorkout.ts asks for: Math.round(km * 280 * multiplier). */
+const asked = (metres, multiplier) => Math.round((metres / 1000) * 280 * multiplier);
+
+test('SYNC BOOST on: a phone workout pays exactly what the app shows, 20 % more EXP and nothing else', async (t) => {
+  for (const metres of [1000, 1234, 435.9, 2500.7, 0]) {
+    const on = fresh(t, true), off = fresh(t, false);
+    const a = await on.phone({ distanceMeters: metres, expAwarded: asked(metres, 1.2) }), b = await off.phone({ distanceMeters: metres, expAwarded: asked(metres, 1) });
+    assert.equal(expOf(on.user()), asked(metres, 1.2), `${metres} m`);
+    assert.equal(on.user().holosTokens, off.user().holosTokens); assert.equal(on.user().syncPoints, off.user().syncPoints); assert.equal(a.awardedDelta, b.awardedDelta);
+  }
+  assert.equal(asked(1000, 1.2), 336);
+});
+
+test('SYNC BOOST: the saved switch decides, never the request', async (t) => {
+  for (const value of [undefined, false, 'true', 1, null]) {
+    const p = fresh(t, value);
+    await p.phone({ expAwarded: 336, syncBoostEnabled: true, rewardSystem: { syncBoostEnabled: true } });
+    assert.equal(expOf(p.user()), 280, String(value));
+  }
+  const p = fresh(t, true);
+  await p.phone({ expAwarded: 99_999 });
+  assert.equal(expOf(p.user()), 336, 'the raised limit still holds');
+});
+
+test('SYNC BOOST: the day keeps its four sessions, the limit of one workout rises by the same fifth, the watch is as before', async (t) => {
+  const p = fresh(t, true);
+  for (let n = 0; n < 5; n += 1) await p.phone({ expAwarded: 336 });
+  assert.equal(expOf(p.user()), 4 * 336);
+  for (const [value, limit] of [[true, 14_400], [false, 12_000]]) {
+    const far = fresh(t, value); await far.phone({ distanceMeters: 60_000, expAwarded: 99_999 });
+    assert.equal(expOf(far.user()), limit);
+  }
+  const w = fresh(t, true);
+  assert.equal((await w.watch({ expEarned: 336 })).results[0].exp, 280);
 });
