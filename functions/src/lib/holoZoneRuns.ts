@@ -53,6 +53,7 @@ import { rulesAskFlags } from "./rules9Issue";
 import { equippedSignatureFor } from "./signatureMoves";
 import type { FightReplayVerdict } from "../sim/fight/replay";
 import { readLeftBeforeFight } from "./leftBeforeFight";
+import { liveWinWaitMs } from "./liveWinClock";
 import { liveMoveRanksFor } from "./liveMoveRanks";
 import { FIRST_WIN_OF_DAY_MULTIPLIER, FirstWinOfDayWire, LIVE_WIN_BONUS_CAP, LivePerformance, LiveWinBonusWire, firstWinWire, liveWinBonusWire, utcDayOf } from "./liveWinRewards";
 
@@ -532,7 +533,8 @@ export function courtSettleCommand<C extends Extract<HoloZoneCommand, { operatio
     if (live.mismatch) return { command, mismatch: live.mismatch };
     const verdict = live.verdict!;
     const sinceIssue = nowMs - run.issuedAtMs;
-    if (verdict.receipt.winner === "player" && sinceIssue < COURT_LIVE_MIN_WIN_MS) throw new HoloZoneError("too_fast", COURT_LIVE_MIN_WIN_MS - sinceIssue);
+    const winWaitMs = liveWinWaitMs(verdict.receipt.endTick, sinceIssue, COURT_LIVE_MIN_WIN_MS);
+    if (verdict.receipt.winner === "player" && winWaitMs > 0) throw new HoloZoneError("too_fast", winWaitMs);
     return { command: { ...command, ...courtReportFromFightReceipt(verdict.receipt, run.issuedVitals ?? {}) }, verdict };
   }
   if (command.playerIntents === undefined) throw new HoloZoneError("invalid_request");

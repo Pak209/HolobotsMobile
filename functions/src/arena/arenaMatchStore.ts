@@ -37,6 +37,7 @@ import { FIGHT_PLAUSIBILITY_COLLECTION, FIGHT_RULES_CAPABILITY_FIELD } from '../
 import { RIVAL_MIN_WIN_MS } from '../lib/rivalLadder';
 import { LEFT_BEFORE_FIGHT_FIELD, leftBeforeFightInWindow, readLeftBeforeFight } from '../lib/leftBeforeFight';
 import { rivalScalingEnabled } from '../lib/rivalScaling';
+import { liveWinWaitMs } from '../lib/liveWinClock';
 import { FIRST_WIN_COLLECTION, FIRST_WIN_OF_DAY_MULTIPLIER, LIVE_WIN_BONUS_CAP, firstWinAvailable, firstWinRecord, firstWinWire, livePerformanceFromReceipt, utcDayOf } from '../lib/liveWinRewards';
 import { sweepDuelRun } from '../duels/duelRunLease';
 
@@ -680,7 +681,8 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
             // The rival input-log rule: a verified WIN sooner than ARENA_MIN_WIN_MS_LIVE after start changes nothing and may be
             // resent after retryAfterMs; a loss is never too fast.
             const sinceStart = nowMs - m.startedAtMs;
-            if (fightVerdict.receipt.winner === 'player' && sinceStart < ARENA_MIN_WIN_MS_LIVE) throw new ArenaError('too_fast', ARENA_MIN_WIN_MS_LIVE - sinceStart);
+            const winWaitMs = liveWinWaitMs(fightVerdict.receipt.endTick, sinceStart, ARENA_MIN_WIN_MS_LIVE);
+            if (fightVerdict.receipt.winner === 'player' && winWaitMs > 0) throw new ArenaError('too_fast', winWaitMs);
           }
         }
         if (resolver && c.operation === 'settle') {
