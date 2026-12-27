@@ -9,10 +9,13 @@ import {
   type GachaGrantedItem,
   type GachaPackId,
 } from "../lib/economy";
+import { openTap } from "./tapReceipts";
 
 type OpenGachaPackResponse = {
   gachaTickets: number;
   items: GachaGrantedItem[];
+  /** This is the answer an earlier try with the same requestId already got. */
+  alreadyProcessed?: true;
 };
 
 /**
@@ -39,6 +42,10 @@ export const openGachaPack = onCall(async (request): Promise<OpenGachaPackRespon
     if (!snapshot.exists) {
       throw new HttpsError("not-found", "User profile not found.");
     }
+
+    // Before the ticket count: the first try may have spent the last ticket.
+    const tap = await openTap<OpenGachaPackResponse>(transaction, uid, request.data, `pack:${pack.id}`);
+    if (tap.earlier) return tap.earlier;
 
     const userData = snapshot.data() ?? {};
     const tickets = Number(userData.gachaTickets || 0);
@@ -74,6 +81,6 @@ export const openGachaPack = onCall(async (request): Promise<OpenGachaPackRespon
       { merge: true },
     );
 
-    return { gachaTickets: nextTickets, items };
+    return tap.keep({ gachaTickets: nextTickets, items });
   });
 });

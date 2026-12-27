@@ -4,6 +4,8 @@ import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { db } from "../admin";
 import { HOLOBOT_NAMES } from "../lib/economy";
 import { buildRankSkipRaw } from "../lib/mintingEconomy";
+import { requireShownValue } from "../lib/shownValue";
+import { openTap } from "../economy/tapReceipts";
 
 const REFUSAL_MESSAGES = {
   no_item: "No Rank Skips available.",
@@ -35,13 +37,16 @@ export const useRankSkip = onCall(
         throw new HttpsError("not-found", "User profile not found.");
       }
 
+      const tap = await openTap<{ holobotName: string; nextTierLabel: string }>(transaction, uid, request.data, `rank_skip:${holobotName}`);
+      if (tap.earlier) return tap.earlier;
+      requireShownValue((request.data as { expectedLeft?: unknown }).expectedLeft, snapshot.data()?.rankSkips);
       const result = buildRankSkipRaw(snapshot.data() ?? {}, holobotName);
       if (result.refusal !== null) {
         throw new HttpsError("failed-precondition", REFUSAL_MESSAGES[result.refusal]);
       }
 
       transaction.set(userRef, withRankHealingReward(snapshot.data() ?? {},result.updates), { merge: true });
-      return { holobotName, nextTierLabel: result.nextTierLabel };
+      return tap.keep({ holobotName, nextTierLabel: result.nextTierLabel });
     });
   },
 );
