@@ -61,19 +61,29 @@ export const EventKind = {
   // S4 jumps (jump block only): Jump (value 0 started = the squat, 1 took off, 2 landed, 3 knocked out of the air), AirDash, Dive
   // (value = the height it dived from, mm)
   Jump: 37, AirDash: 38, Dive: 39,
+  // duel-rules-10 (ko block only): Rocked (side = the rocked one, value = its rock count), RockEnd (value = RockEndHow), Slip (side = the
+  // one who slipped the strike), KoBlow (side = the striker, value = KoBlowKind)
+  Rocked: 40, RockEnd: 41, Slip: 42, KoBlow: 43,
 } as const;
 /** S3: the fight phases (core.phase). */
 export const PHASE_FIELD = 0, PHASE_DUEL = 1;
 /** EventKind.Signature values. */
 export const SigEvent = { Start: 0, Armor: 1, Second: 2, Slip: 3 } as const;
+/** duel-rules-10: EventKind.RockEnd values, EventKind.KoBlow values, and core.koBy (what knocked the first Holobot out; 0 = nobody yet,
+ * or a knockout that is none of the three, such as the last health taken through a block). */
+export const RockEndHow = { Time: 1, Parry: 2, Slip: 3 } as const;
+export const KoBlowKind = { Finish: 1, Flash: 2 } as const;
+export const KoBy = { None: 0, Damage: 1, Finish: 2, Flash: 3 } as const;
 export type FightEventKind = (typeof EventKind)[keyof typeof EventKind];
 export const EVENT_NAMES = ['Telegraph', 'Feint', 'FeintBait', 'Step', 'Shove', 'Contact', 'HardHit', 'BreakStart', 'BreakEnd', 'ExchangeStart',
   'ExchangeEnd', 'Rail', 'Ko', 'Denied', 'Buffered', 'GuardRaise', 'GuardLower', 'Timeout', 'Swap', 'ForcedSwap', 'TargetLock', 'ProbeEnd', 'Escape',
-  'Retreat', 'Caught', 'RingStop', 'ChaseEnd', 'Stuffed', 'Dash', 'Homing', 'Launch', 'Knockdown', 'GetUp', 'WallStun', 'DashCancel', 'Signature', 'PhaseShift', 'Jump', 'AirDash', 'Dive'] as const;
+  'Retreat', 'Caught', 'RingStop', 'ChaseEnd', 'Stuffed', 'Dash', 'Homing', 'Launch', 'Knockdown', 'GetUp', 'WallStun', 'DashCancel', 'Signature', 'PhaseShift', 'Jump', 'AirDash', 'Dive', 'Rocked', 'RockEnd', 'Slip', 'KoBlow'] as const;
 
 /** Denied reason codes (FightEvent.value). */
 export const Deny = { Guarding: 1, Sync: 2, NotClose: 3, Busy: 4, FeintWindow: 5, Ko: 6, Lockout: 7, SameSlot: 8, KnockedOut: 9, NoSuchSlot: 10, TargetNotFielded: 11,
-  NotEdgeOrBreak: 12, RetreatCooldown: 13, /** duel-rules-9 test bed: no homing dash while winded. */ Winded: 14 } as const;
+  NotEdgeOrBreak: 12, RetreatCooldown: 13, /** duel-rules-9 test bed: no homing dash while winded. */ Winded: 14,
+  /** duel-rules-10: a strike pressed while rocked / a swap asked while the fielded Holobot is rocked / while it is still open after a
+   * strike of its own that was missed, evaded, blocked or parried. */ Rocked: 15, RockedSwap: 16, OpenSwap: 17 } as const;
 /** fight-chase-1: why a runner's tag ended (the ChaseEnd event's value; C# FightChaseEnd). */
 export const ChaseEnd = { Turned: 1, Caught: 2, Closed: 3, Lapsed: 4, Ko: 5, Benched: 6 } as const;
 
@@ -172,4 +182,7 @@ export type FightFighterView = {
   sig?: boolean;
   /** S4 jumps (jump block only): the jump stage (JumpStage), the body's height above the floor (mm), the air dash already used. */
   jumpStage?: number; heightMm?: number; airDashUsed?: boolean;
+  /** duel-rules-10 (ko block only): rocked until this tick (0 = not rocked), the tick the rock began, the shock taken and the chin it is
+   * measured against now, the stamina tank, winded. */
+  rockedUntil?: number; rockStart?: number; shock?: number; chin?: number; staMax?: number; winded?: boolean;
 };

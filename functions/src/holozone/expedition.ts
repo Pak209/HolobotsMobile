@@ -12,6 +12,7 @@ import { liveMoveRanksFor } from '../lib/liveMoveRanks';
 import { manualReadinessStart, cpuStartSync } from '../lib/readinessFight';
 import { fightLearningAfterSettle } from '../lib/readinessFight';
 import { isLiveFightRulesAsk, rulesAskFlags } from '../lib/rules9Issue';
+import { rules10Granted, rules10Input } from '../lib/rules10Issue';
 import { equippedSignatureFor } from '../lib/signatureMoves';
 import { rivalScalingEnabled } from '../lib/rivalScaling';
 import { ledgerHealthAfterFight } from '../lib/partStats';
@@ -432,7 +433,7 @@ export function advanceRealtimeExpedition(profile:Record<string,unknown>,origina
       opponent:[{...cpu,currentHealth:beast.currentHealth??beast.maxHealth}],
       chase,attrs,
       playerStartStaminaPm:Object.fromEntries(run.squad.map(b=>[b.holobotId,b.staminaPm??1000])),
-      ...(rules6?{tempo:chase&&attrs,live:true,guardHold:rules7,staminaWind:rules8,paceRules:rules9}:{hpScaleLights:19}),
+      ...(rules6?{tempo:chase&&attrs,live:true,guardHold:rules7,staminaWind:rules8,paceRules:rules9,...(rules10Granted(c.fightRules)?rules10Input(profile):{})}:{hpScaleLights:19}),
       ...(starts?{playerStartSync:Object.fromEntries(starts.map(s=>[s.holobotId,s.startSync])),cpuStartSync:cpuStartSync('champion'),readinessStart:starts}:{}),
       // rival-scaling-1 (owner 2026-11-13: expeditions too): the beast's WOLF body as a same-level Holobot trained like the squad lead,
       // shaped by the band's rank. The settle maps the squad's end HP by fraction (ledgerHealthAfterFight below), so a different pair

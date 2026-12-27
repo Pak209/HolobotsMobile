@@ -62,11 +62,12 @@ export function playerTraining(player: { holobotId: string; level: number } & Fi
   return out;
 }
 
-/** One CPU fighter's scaled numbers (rule steps 1-3). `beastBase`: the host-built stats of a fighter with no fight row. */
-export function scaledRivalStats(rivalId: string, playerLevel: number, training: FightStatLine, rank: string, beastBase?: FightStatLine): FightStatLine | null {
+/** One CPU fighter's scaled numbers (rule steps 1-3). `beastBase`: the host-built stats of a fighter with no fight row.
+ * `p`: step 3's preset (duel-rules-10 passes a neutral one: there the rank lives in the ko rows and in the CPU). */
+export function scaledRivalStats(rivalId: string, playerLevel: number, training: FightStatLine, rank: string, beastBase?: FightStatLine,
+  p: Pick<RivalScalePreset, 'hpPm' | 'atkPm'> = rivalScalePreset(rank)): FightStatLine | null {
   const base = fightRowStats(rivalId, playerLevel) ?? beastBase ?? null;
   if (!base) return null;
-  const p = rivalScalePreset(rank);
   const s = { ...base };
   for (const k of KEYS) s[k] = base[k] + training[k];
   s.maxHealth = Math.max(1, Math.round(s.maxHealth * p.hpPm / 1000));

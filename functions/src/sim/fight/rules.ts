@@ -39,6 +39,11 @@ export const SIM_VERSION_7 = 'duel-sim-7';
  * the tempo object (`tempo.pace`, needs `tempo.stamina`) like the guard / stamina blocks. */
 export const RULES_SCHEMA_9_TESTBED = 'duel-rules-9';
 export const SIM_VERSION_8 = 'duel-sim-8';
+/** duel-rules-10 ("read, breathe, knock out"): duel-rules-9 + the `ko` block (shock and ROCKED, the finish and the flash knockout, the
+ * stamina tank, the fresh parry, the slip) with one row of six numbers per fighter. simVersion duel-sim-9 (the state hash prefix).
+ * The block rides on the tempo object (`tempo.ko`, needs `tempo.pace`) like the others; ko null = duel-rules-9 exactly. */
+export const RULES_SCHEMA_10 = 'duel-rules-10';
+export const SIM_VERSION_9 = 'duel-sim-9';
 export const TICK_HZ = 30;
 export const MAX_ROSTER_PER_SIDE = 3;
 
@@ -252,9 +257,70 @@ export type SigMoveKey = typeof SIG_MOVE_KEYS[number];
 export type FightSigMove = { [K in SigMoveKey]: number };
 /** One entry per rules.fighters index (null = that fighter has no Signature Special). */
 export type FightSigRules = { moves: (FightSigMove | null)[] };
+/**
+ * FightKoRules (duel-rules-10 `ko`), in hash order. All integers; the numbers a server may tune without a new core:
+ *  Timed defence: a PARRY (the PERFECT guard) needs the guard fully down for parryFreshTicks before the press; a dodge begun fewer than
+ *  slipTicks before contact, after the wind-up began and slipGapTicks after the last dodge, SLIPS the strike.
+ *  Clean hits: x exposeGassedPm on a target under the break line, x exposeWindedPm on a winded or empty one, x rockedDamagePm for a
+ *  light-class hit on a rocked one (each softened by the target's row takePm).
+ *  Shock: a clean hit adds its share of the target's health (per mille) x shockLightPm / shockHeavyPm. The chin is chinPm at full health
+ *  and chinHpFloorPm of that at none, less chinRockLossPm for every earlier rock. Shock at the chin = ROCKED: rockStunTicks of stun and
+ *  rockedTicks more, rockedLightExtendTicks longer per light-class hit (rockedMaxExtendTicks in all), walking at rockedMovePm. Shock
+ *  drains shockDecayPerSec after shockDecayDelayTicks without a hit. flashWinded (0/1): a counter HEAVY on a winded fighter knocks out.
+ *  Tank: every stamina spend takes tankPm of itself off the most stamina a fighter can hold, a miss surcharge missTankPm, never under
+ *  tankFloorPm. ROCKED run out gives rebootPm of the tank back, a parry or slip out of it rebootEscapePm. A retreat stops the runner's
+ *  regen for at most chaseNoRegenTicks. From overheatStartTicks every chin melts by overheatPmPerSec.
+ */
+export const KO_DEFAULTS = {
+  parryFreshTicks: 15, slipTicks: 6, slipGapTicks: 30,
+  exposeGassedPm: 1250, exposeWindedPm: 1500, rockedDamagePm: 1250,
+  shockLightPm: 500, shockHeavyPm: 1000, chinPm: 180, chinHpFloorPm: 500, chinRockLossPm: 200, shockDecayPerSec: 80, shockDecayDelayTicks: 30,
+  rockStunTicks: 6, rockedTicks: 60, rockedLightExtendTicks: 8, rockedMaxExtendTicks: 24, rockedMovePm: 700, flashWinded: 1,
+  tankPm: 40, missTankPm: 150, tankFloorPm: 600, rebootPm: 700, rebootEscapePm: 1000, chaseNoRegenTicks: 90,
+  overheatStartTicks: 2700, overheatPmPerSec: 34,
+};
+export type KoKey = keyof typeof KO_DEFAULTS;
+export const KO_KEYS = Object.keys(KO_DEFAULTS) as KoKey[];
+/** One row per rules.fighters index: the shock it can take / deals, how much of the tired and rocked extra damage it takes, how fast its
+ * tank shrinks (per mille), 1 = never flash-knocked-out, its health (scaled once at the start). The core knows no style, rank or level. */
+export const KO_ROW_DEFAULTS = { chinPm: 1000, powerPm: 1000, takePm: 1000, tankLossPm: 1000, flashProof: 0, hpPm: 1000 };
+export type KoRowKey = keyof typeof KO_ROW_DEFAULTS;
+export const KO_ROW_KEYS = Object.keys(KO_ROW_DEFAULTS) as KoRowKey[];
+export type FightKoRow = { [K in KoRowKey]: number };
+export type FightKoRules = { [K in KoKey]: number } & { rows: FightKoRow[] };
+export function neutralKoRow(): FightKoRow { return { ...KO_ROW_DEFAULTS }; }
+export function defaultKoRules(rows: readonly FightKoRow[]): FightKoRules { return { ...KO_DEFAULTS, rows: rows.map(r => ({ ...r })) }; }
+export function cloneKoRules(k: FightKoRules): FightKoRules { return { ...k, rows: k.rows.map(r => ({ ...r })) }; }
+export function validateKoRules(k: FightKoRules, fighters: number): void {
+  for (const key of KO_KEYS) if (!Number.isSafeInteger(k[key]) || k[key] < 0) fail('invalid_ko_' + key);
+  if (k.parryFreshTicks > 300 || k.slipTicks > 60 || k.slipGapTicks > 300 || k.exposeGassedPm < 1000 || k.exposeGassedPm > 5000 || k.exposeWindedPm < 1000
+    || k.exposeWindedPm > 5000 || k.rockedDamagePm < 1000 || k.rockedDamagePm > 5000 || k.shockLightPm > 5000 || k.shockHeavyPm > 5000 || k.chinPm < 1 || k.chinPm > 10000
+    || k.chinHpFloorPm > 1000 || k.chinRockLossPm > 1000 || k.shockDecayPerSec > 10000 || k.shockDecayDelayTicks > 300 || k.rockStunTicks < 1 || k.rockStunTicks > 60
+    || k.rockedTicks < 1 || k.rockedTicks > 300 || k.rockedLightExtendTicks > 60 || k.rockedMaxExtendTicks > 300 || k.rockedMovePm > 1000 || k.flashWinded > 1
+    || k.tankPm > 1000 || k.missTankPm > 1000 || k.tankFloorPm < 1 || k.tankFloorPm > 1000 || k.rebootPm > 1000 || k.rebootEscapePm > 1000 || k.chaseNoRegenTicks > 100000
+    || k.overheatStartTicks > 100000 || k.overheatPmPerSec > 1000) fail('invalid_ko_rules');
+  if (!Array.isArray(k.rows) || k.rows.length !== fighters) fail('invalid_ko_rows');
+  for (const r of k.rows) {
+    for (const key of KO_ROW_KEYS) if (!Number.isSafeInteger(r[key]) || r[key] < 0) fail('invalid_ko_row_' + key);
+    if (r.chinPm < 1 || r.chinPm > 10000 || r.powerPm > 10000 || r.takePm > 1000 || r.tankLossPm > 10000 || r.flashProof > 1 || r.hpPm < 1 || r.hpPm > 10000) fail('invalid_ko_rows');
+  }
+}
+export function koFromJson(o: unknown, fighters: number): FightKoRules {
+  if (!isObj(o)) return fail('invalid_ko');
+  exact(o, [...KO_KEYS, 'rows']);
+  if (!Array.isArray(o.rows)) return fail('invalid_ko_rows');
+  const rows = (o.rows as unknown[]).map(m => {
+    if (!isObj(m)) return fail('invalid_ko_rows');
+    exact(m, KO_ROW_KEYS);
+    const r = {} as FightKoRow; for (const k of KO_ROW_KEYS) r[k] = int32(m[k], k); return r;
+  });
+  const ko = { rows } as FightKoRules; for (const k of KO_KEYS) ko[k] = int32(o[k], k);
+  validateKoRules(ko, fighters); return ko;
+}
 /** The issued tempo block; `guard` set = duel-rules-7, `stamina` (needs guard) set = duel-rules-8, `pace` (needs stamina) set =
- * duel-rules-9 (none is a TEMPO_KEYS field: each is hashed and serialized as its own block); `sig` (needs pace) = Signature Specials. */
-export type FightTempoRules = FightTempoKeys & { guard?: FightGuardRules; stamina?: FightStaminaRules; pace?: FightPaceRules; sig?: FightSigRules; phase?: FightPhaseRules; jump?: FightJumpRules };
+ * duel-rules-9 (none is a TEMPO_KEYS field: each is hashed and serialized as its own block); `sig` (needs pace) = Signature Specials;
+ * `ko` (needs pace) set = duel-rules-10. */
+export type FightTempoRules = FightTempoKeys & { guard?: FightGuardRules; stamina?: FightStaminaRules; pace?: FightPaceRules; sig?: FightSigRules; phase?: FightPhaseRules; jump?: FightJumpRules; ko?: FightKoRules };
 
 export function validateSigRules(g: FightSigRules, fighters: number): void {
   if (!g || !Array.isArray(g.moves) || g.moves.length !== fighters) fail('invalid_sig');
@@ -307,6 +373,8 @@ export type DuelRules7Doc = Omit<DuelRules6Doc, 'schemaVersion' | 'simVersion'> 
 export type DuelRules8Doc = Omit<DuelRules7Doc, 'schemaVersion' | 'simVersion'> & { schemaVersion: typeof RULES_SCHEMA_8; simVersion: typeof SIM_VERSION_7; stamina: FightStaminaRules };
 /** The duel-rules-9 (test bed) JSON document: duel-rules-8 with simVersion duel-sim-8 + `pace` after `stamina`. */
 export type DuelRules9Doc = Omit<DuelRules8Doc, 'schemaVersion' | 'simVersion'> & { schemaVersion: typeof RULES_SCHEMA_9_TESTBED; simVersion: typeof SIM_VERSION_8; pace: FightPaceRules };
+/** The duel-rules-10 JSON document: duel-rules-9 with simVersion duel-sim-9 + `ko` after `jump`. */
+export type DuelRules10Doc = Omit<DuelRules9Doc, 'schemaVersion' | 'simVersion'> & { schemaVersion: typeof RULES_SCHEMA_10; simVersion: typeof SIM_VERSION_9; ko: FightKoRules };
 
 export class FightRulesError extends RangeError {}
 const fail = (code: string): never => { throw new FightRulesError(code); };
@@ -488,6 +556,15 @@ function rulesDoc34FromJson(o: unknown): { rules: FightRules; chase: FightChaseR
 /** FightRules.FromJsonAny(o, out chase, out attrs): duel-rules-3 (chase + attrs null), duel-rules-4 (attrs null) or duel-rules-5
  * (duel-rules-4 with simVersion duel-sim-4 + a strict attrs block + per-fighter speed / special). Same checks, order and codes as C#. */
 export function rulesDocFromJson(o: unknown): { rules: FightRules; chase: FightChaseRules | null; attrs: FightAttrRules | null; tempo: FightTempoRules | null } {
+  // duel-rules-10: the duel-rules-9 document (simVersion duel-sim-9) + a strict ko block, carried as tempo.ko
+  if (isObj(o) && o.schemaVersion === RULES_SCHEMA_10) {
+    if (!Object.prototype.hasOwnProperty.call(o, 'ko')) fail('missing_ko');
+    if (o.simVersion !== SIM_VERSION_9) fail('invalid_version');
+    const { ko, ...rest } = o;
+    const nine = rulesDocFromJson({ ...rest, schemaVersion: RULES_SCHEMA_9_TESTBED, simVersion: SIM_VERSION_8 });
+    if (!nine.tempo || !nine.tempo.pace) return fail('invalid_pace');
+    return { ...nine, tempo: { ...nine.tempo, ko: koFromJson(ko, nine.rules.fighters.length) } };
+  }
   // duel-rules-9 (test bed): the duel-rules-8 document (simVersion duel-sim-8) + a strict pace block, carried as tempo.pace
   if (isObj(o) && o.schemaVersion === RULES_SCHEMA_9_TESTBED) {
     // the Signature Specials block is optional on the test bed: absent = the rules-9 document exactly as before
@@ -754,7 +831,8 @@ export function rulesCanonicalBytes6(r: FightRules, chase: FightChaseRules | nul
   if (tempo.stamina && !tempo.guard) return fail('invalid_stamina_without_guard');
   // duel-rules-9 test bed (tempo.pace set, needs stamina): "duel-rules-9" and the PACE_KEYS after the stamina keys
   if (tempo.pace && !tempo.stamina) return fail('invalid_pace_without_stamina');
-  const w = new Int32Writer(720).ascii(tempo.pace ? RULES_SCHEMA_9_TESTBED : tempo.stamina ? RULES_SCHEMA_8 : tempo.guard ? RULES_SCHEMA_7 : RULES_SCHEMA_6);
+  if (tempo.ko && !tempo.pace) return fail('invalid_ko_without_pace');
+  const w = new Int32Writer(720).ascii(tempo.ko ? RULES_SCHEMA_10 : tempo.pace ? RULES_SCHEMA_9_TESTBED : tempo.stamina ? RULES_SCHEMA_8 : tempo.guard ? RULES_SCHEMA_7 : RULES_SCHEMA_6);
   for (const k of GLOBAL_KEYS) w.int(r[k]);
   for (const k of CHASE_KEYS) w.int(chase[k]);
   for (const k of ATTR_KEYS) w.int(attrs[k]);
@@ -768,6 +846,8 @@ export function rulesCanonicalBytes6(r: FightRules, chase: FightChaseRules | nul
   if (tempo.phase) { if (!tempo.pace) return fail('invalid_phase_without_pace'); w.ascii('phase'); for (const k of PHASE_KEYS) w.int(tempo.phase[k]); }
   // S4 jumps (needs pace): "jump" + JUMP_KEYS after the phase block (absent = the bytes as before)
   if (tempo.jump) { if (!tempo.pace) return fail('invalid_jump_without_pace'); w.ascii('jump'); for (const k of JUMP_KEYS) w.int(tempo.jump[k]); }
+  // duel-rules-10 (needs pace): "ko" + KO_KEYS + one row of KO_ROW_KEYS per fighter after the jump block (absent = the bytes as before)
+  if (tempo.ko) { w.ascii('ko'); for (const k of KO_KEYS) w.int(tempo.ko[k]); for (const row of tempo.ko.rows) for (const k of KO_ROW_KEYS) w.int(row[k]); }
   w.int(r.fighters.length);
   for (const f of r.fighters) {
     const id = asciiBytes(f.id);
@@ -780,7 +860,7 @@ export function rulesCanonicalBytes6(r: FightRules, chase: FightChaseRules | nul
 
 /** FightRules.ToJson(chase, attrs, tempo): duel-rules-6 when tempo is set (needs chase + attrs): the duel-rules-5 document with
  * simVersion duel-sim-5 and `tempo` after `attrs`; tempo null = rulesDocToJson5. */
-export function rulesDocToJson6(r: FightRules, chase: FightChaseRules | null, attrs: FightAttrRules | null, tempo: FightTempoRules | null): DuelRules3Doc | DuelRules4Doc | DuelRules5Doc | DuelRules6Doc | DuelRules7Doc | DuelRules8Doc | DuelRules9Doc {
+export function rulesDocToJson6(r: FightRules, chase: FightChaseRules | null, attrs: FightAttrRules | null, tempo: FightTempoRules | null): DuelRules3Doc | DuelRules4Doc | DuelRules5Doc | DuelRules6Doc | DuelRules7Doc | DuelRules8Doc | DuelRules9Doc | DuelRules10Doc {
   if (!tempo) return rulesDocToJson5(r, chase, attrs);
   if (!chase || !attrs) return fail('invalid_tempo_without_attrs');
   const five = rulesDocToJson5(r, chase, attrs) as DuelRules5Doc;
@@ -788,6 +868,7 @@ export function rulesDocToJson6(r: FightRules, chase: FightChaseRules | null, at
   for (const k of TEMPO_KEYS) t[k] = tempo[k];
   if (tempo.stamina && !tempo.guard) return fail('invalid_stamina_without_guard');
   if (tempo.pace && !tempo.stamina) return fail('invalid_pace_without_stamina');
+  if (tempo.ko && !tempo.pace) return fail('invalid_ko_without_pace');
   if (tempo.guard) {
     // duel-rules-7: `guard` after `tempo`, simVersion duel-sim-6
     const g = {} as FightGuardRules;
@@ -803,7 +884,13 @@ export function rulesDocToJson6(r: FightRules, chase: FightChaseRules | null, at
         const sg = tempo.sig ? { moves: tempo.sig.moves.map(m => (m ? Object.fromEntries(SIG_MOVE_KEYS.map(k => [k, m[k]])) as FightSigMove : null)) } : null;
         const ph = tempo.phase ? Object.fromEntries(PHASE_KEYS.map(k => [k, tempo.phase![k]])) : null;
         const jp = tempo.jump ? Object.fromEntries(JUMP_KEYS.map(k => [k, tempo.jump![k]])) : null;
-        return { ...five, schemaVersion: RULES_SCHEMA_9_TESTBED, simVersion: SIM_VERSION_8, tempo: t, guard: g, stamina: st, pace: pc, ...(sg ? { sig: sg } : {}), ...(ph ? { phase: ph } : {}), ...(jp ? { jump: jp } : {}) };
+        const nine = { ...five, schemaVersion: RULES_SCHEMA_9_TESTBED, simVersion: SIM_VERSION_8, tempo: t, guard: g, stamina: st, pace: pc, ...(sg ? { sig: sg } : {}), ...(ph ? { phase: ph } : {}), ...(jp ? { jump: jp } : {}) } as DuelRules9Doc;
+        if (!tempo.ko) return nine;
+        // duel-rules-10: `ko` after `jump`, simVersion duel-sim-9
+        const ko = {} as FightKoRules;
+        for (const k of KO_KEYS) ko[k] = tempo.ko[k];
+        ko.rows = tempo.ko.rows.map(row => { const r = {} as FightKoRow; for (const k of KO_ROW_KEYS) r[k] = row[k]; return r; });
+        return { ...nine, schemaVersion: RULES_SCHEMA_10, simVersion: SIM_VERSION_9, ko };
       }
       return { ...five, schemaVersion: RULES_SCHEMA_8, simVersion: SIM_VERSION_7, tempo: t, guard: g, stamina: st };
     }

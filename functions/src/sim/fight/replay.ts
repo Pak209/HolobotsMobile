@@ -2,8 +2,8 @@ import {
   FIGHT_LOG_MAX_BYTES, FIGHT_RECEIPT_SCHEMA, FIGHT_SIM_VERSION, FightFinalWire, FightReceiptWire, FightReplayIssueWire, FightReplayMismatchDetail,
   FightReplayRejectReason,
 } from '../../shared/fightReplayContract';
-import { cpuBrainFor } from './paceBrain';
-import { rules9IssueShape } from './rules9';
+import { cpuBrainForIssue } from './koBrain';
+import { LessonWatch, liveIssueShape } from './rules10';
 import { EventKind, FIGHT_PROFILE_KEYS, FIGHT_SKILL_KEYS, FightInput, FightProfile, FightSkill } from './contracts';
 import { FightCore, townHp } from './core';
 import { FightInputLog, FightInputLogError, firstDivergentSample, inputLogToWire, logInputs, parseInputLog, recordEquals, sampleTick, toRecord } from './inputLog';
@@ -31,13 +31,16 @@ export type FightReplayVerdict = {
   receipt: FightReceiptWire;
   /** 0 player side won, 1 CPU won, 2 draw. */
   winner: number;
-  /** Player holobot ids that were fielded at any tick (the XP rule's "actual participants"). */
+  /** Player holobot ids that were fielded at any tick (the XP rule's "actual participants"). duel-rules-10: those who stood in the
+   * ring at the end of any tick; older rules versions count as they always did. */
   fieldedHolobotIds: string[];
   /** Replay CPU time (ms, wall clock of this process; measurement only, never in the receipt). */
   replayMs: number;
   ticks: number;
   /** server-rulings-1 ruling 4: the plausibility read of this fight (host-side only; never in the receipt). */
   plausibility: FightPlausibility;
+  /** duel-rules-10: the lessons the player showed in this fight (rules10.DuelLesson bits); 0 on every older rules version. */
+  lessonBits: number;
 };
 
 /** Bounded structural validation of a stored issue block (the record is server-written; this fails closed if corrupted). */
@@ -50,7 +53,8 @@ export function readIssue(issue: unknown): { issue: FightReplayIssueWire; rules:
     const { rules, chase, attrs, tempo } = rulesDocFromJson(i.rules);   // + duel-rules-6 (the issued tempo block)
     if (rulesHash(rules, chase, attrs, tempo) !== i.rulesHash) throw 0;
     // duel-rules-9 (rules9.ts): the rulesId names rules-9 exactly when the document runs the pace block, which carries phase + jump
-    if (!rules9IssueShape(i.rulesId, tempo)) throw 0;
+    // duel-rules-10 (rules10.ts): the same for the ko block, and the issue then carries the CPU's rates and the lesson bits
+    if (!liveIssueShape(i.rulesId, tempo, i)) throw 0;
     if (!/^[0-9a-f]{64}$/.test(i.seed) || !i.cpu || i.cpu.side !== 1) throw 0;
     for (const k of FIGHT_PROFILE_KEYS) if (!(k in i.cpu.profile)) throw 0;
     for (const k of FIGHT_SKILL_KEYS) if (!(k in i.cpu.rank)) throw 0;
@@ -115,13 +119,18 @@ export function verifyFightReplay(storedIssue: unknown, rawLog: unknown, opts: V
   const last = log.tickCount - 1;
   const samples = new Set<number>(); for (let k = 0; k < log.hashes.length; k++) samples.add(sampleTick(log, k));
   let cpuDivergence = -1;
+  const lessons = new LessonWatch();
+  /** duel-rules-10: who stood in the ring at the end of any tick, per side (one replaced on the first tick never did). */
+  const stood = [new Set<number>(), new Set<number>()];
   const cpuTicks = log.sides[1].ticks;
   const profile = issue.cpu.profile as FightProfile, skill = issue.cpu.rank as FightSkill;
   let result: ReturnType<typeof runFight>;
   try {
-    result = runFight(rules, issue.seed, { inputs: logInputs(log, 0) }, { brain: cpuBrainFor(!!tempo?.pace), profile, skill }, {
+    result = runFight(rules, issue.seed, { inputs: logInputs(log, 0) }, { brain: cpuBrainForIssue(tempo, issue.cpu), profile, skill }, {
       hashAt: t => samples.has(t) || t === last, maxTicks: log.tickCount, recordEvents: true, chase, attrs, tempo,
-      onTick: (t: number, inputs: [FightInput, FightInput]) => {
+      onTick: (t: number, inputs: [FightInput, FightInput], core: FightCore) => {
+        lessons.tick(core);
+        if (core.ko) for (let s = 0; s < 2; s++) stood[s].add(core.active[s]);
         if (cpuDivergence < 0 && (t >= cpuTicks.length || !recordEquals(cpuTicks[t], toRecord(inputs[1])))) cpuDivergence = t;
       },
     });
@@ -140,8 +149,8 @@ export function verifyFightReplay(storedIssue: unknown, rawLog: unknown, opts: V
   if (cpuDivergence >= 0) mismatch('cpu_stream', { tick: cpuDivergence });
 
   const core = result.core;
-  const fielded = [new Set<number>([firstFielded(core, 0)]), new Set<number>([firstFielded(core, 1)])];
-  for (const e of result.events) if (e.kind === EventKind.Swap || e.kind === EventKind.ForcedSwap) fielded[e.side].add(e.value);
+  const fielded = tempo?.ko ? stood : [new Set<number>([firstFielded(core, 0)]), new Set<number>([firstFielded(core, 1)])];
+  if (!tempo?.ko) for (const e of result.events) if (e.kind === EventKind.Swap || e.kind === EventKind.ForcedSwap) fielded[e.side].add(e.value);
   const finals = (side: number, slots: { fighterId: string; holobotId: string }[]): FightFinalWire[] =>
     core.roster[side].map((m, i) => ({
       // duel-sim-3 r3 (fight-tune-2): the core fights in FIGHT HP (issued HP x the pair HP scale); the receipt and the settle stay in
@@ -160,6 +169,7 @@ export function verifyFightReplay(storedIssue: unknown, rawLog: unknown, opts: V
   };
   const verdict: FightReplayVerdict = {
     receipt, winner: result.winner, replayMs, ticks: ticksRun, plausibility: judgePlausibility(result.events, result.witness, log.sides[0].ticks),
+    lessonBits: lessons.bits,
     fieldedHolobotIds: receipt.playerFinal.filter(f => f.fielded).map(f => f.holobotId),
   };
   if (recent.size >= RECENT_MAX) recent.delete(recent.keys().next().value as string);

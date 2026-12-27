@@ -50,9 +50,11 @@ import { CourtDuelBlock, CourtDuelWire, courtDuelBlock, courtDuelWire, courtRepo
 import { CourtClosedBy, courtLiveIssue, courtReportFromFightReceipt } from "./holoZoneCourtLive";
 import { FIGHT_INPUTS_CAPABILITY_FIELD, FIGHT_INPUTS_SCHEMA, FIGHT_LOG_FIELD, FIGHT_REPLAY_MODE, FightReceiptWire, FightReplayIssueWire } from "../shared/fightReplayContract";
 import { rulesAskFlags } from "./rules9Issue";
+import { liveWinFloorMs, rules10Input } from "./rules10Issue";
+import { RULES_SCHEMA_10 } from "../sim/fight/rules";
 import { equippedSignatureFor } from "./signatureMoves";
 import type { FightReplayVerdict } from "../sim/fight/replay";
-import { readLeftBeforeFight } from "./leftBeforeFight";
+import { FIGHT_STARTED_OPERATION, readLeftBeforeFight } from "./leftBeforeFight";
 import { liveWinWaitMs } from "./liveWinClock";
 import { liveMoveRanksFor } from "./liveMoveRanks";
 import { FIRST_WIN_OF_DAY_MULTIPLIER, FirstWinOfDayWire, LIVE_WIN_BONUS_CAP, LivePerformance, LiveWinBonusWire, firstWinWire, liveWinBonusWire, utcDayOf } from "./liveWinRewards";
@@ -240,6 +242,8 @@ export type HoloZoneRunRecord = HoloZoneRunView & BossKitFields & {
   /** court-live-1: set (with closedAtMs) when a live run closed without a settlement: no pay, HP as issued; forfeit-is-loss: a loss
    * that starts the zone cooldown. */
   closedBy?: CourtClosedBy;
+  /** duel-rules-10: when the app first said that FIGHT! had appeared (lib/leftBeforeFight; host-only). */
+  fightStartedAtMs?: number;
   /** court-live-1: the verifier's detail when closedBy is replay_mismatch (host-only). */
   replayRejection?: Record<string, unknown>;
   /** early-progression-1: a verified live win's receipt-derived counts and capped multiplier (lib/liveWinRewards.ts). */
@@ -264,9 +268,10 @@ export type HoloZoneRunsDoc = { schemaVersion: typeof HOLOZONE_RECORD_SCHEMA; ru
  */
 export type HoloZoneCommand = (
   | { operation: "status" }
-  | { operation: "issue"; zoneId: string; duelSchema?: typeof DUEL_RECEIPT_SCHEMA; holobotId?: string; live?: { rules6: boolean; liveOnly: boolean; rules7?: boolean; rules8?: boolean; rules9?: boolean } }
+  | { operation: "issue"; zoneId: string; duelSchema?: typeof DUEL_RECEIPT_SCHEMA; holobotId?: string; live?: { rules6: boolean; liveOnly: boolean; rules7?: boolean; rules8?: boolean; rules9?: boolean; rules10?: boolean } }
   | { operation: "settle"; runId: string; kills: number; bossDefeated: boolean; fielded: string[]; health?: HealthRow[]; playerIntents?: DuelIntent[]; inputLog?: unknown }
   | { operation: "forfeit"; runId: string; leftBeforeFight?: true }
+  | { operation: typeof FIGHT_STARTED_OPERATION; runId: string }
 ) & { schemaVersion: HoloZoneWireVersion; healthSchema?: typeof RIVAL_HEALTH_SCHEMA };
 
 /** lib/rivalHealth.ts throws its own error type (its message is the code); the zone host maps it onto the zone codes. */
@@ -296,7 +301,7 @@ export function validateHoloZoneCommand(raw: unknown): HoloZoneCommand {
     const courtFighter = isCityCourtZone(c.zoneId) && typeof c.holobotId === "string" && HOLOZONE_FIELDED_ID.test(c.holobotId);
     const liveOnly = declared && rules6 && c.duelSchema === undefined;
     if (liveOnly && !courtFighter) throw new HoloZoneError("invalid_request");
-    const live: { live?: { rules6: boolean; liveOnly: boolean; rules7?: boolean; rules8?: boolean; rules9?: boolean } } = declared && courtFighter ? { live: { rules6, liveOnly, ...(rules7 ? { rules7 } : {}), ...(rules8 ? { rules8 } : {}), ...(rules9 ? { rules9 } : {}) } } : {};
+    const live: { live?: { rules6: boolean; liveOnly: boolean; rules7?: boolean; rules8?: boolean; rules9?: boolean; rules10?: boolean } } = declared && courtFighter ? { live: { rules6, liveOnly, ...(rules7 ? { rules7 } : {}), ...(rules8 ? { rules8 } : {}), ...(rules9 ? { rules9 } : {}), ...(c.fightRules === RULES_SCHEMA_10 ? { rules10: true } : {}) } } : {};
     // Plan-and-send opt-in: Guild Court only, naming the one Holobot that fights. A request cannot pick anything else.
     if (c.duelSchema !== undefined) {
       if (c.duelSchema !== DUEL_RECEIPT_SCHEMA || !isCityCourtZone(c.zoneId) || typeof c.holobotId !== "string" || !HOLOZONE_FIELDED_ID.test(c.holobotId)) throw new HoloZoneError("invalid_request");
@@ -305,8 +310,9 @@ export function validateHoloZoneCommand(raw: unknown): HoloZoneCommand {
     if (live.live) return { operation: "issue", zoneId: c.zoneId, holobotId: c.holobotId as string, schemaVersion, ...flag, ...live };
     return { operation: "issue", zoneId: c.zoneId, schemaVersion, ...flag };
   }
-  if (c.operation !== "settle" && c.operation !== "forfeit") throw new HoloZoneError("invalid_request");
+  if (c.operation !== "settle" && c.operation !== "forfeit" && c.operation !== FIGHT_STARTED_OPERATION) throw new HoloZoneError("invalid_request");
   if (typeof c.runId !== "string" || !HOLOZONE_RUN_ID.test(c.runId)) throw new HoloZoneError("invalid_request");
+  if (c.operation === FIGHT_STARTED_OPERATION) return { operation: FIGHT_STARTED_OPERATION, runId: c.runId, schemaVersion };
   if (c.operation === "forfeit") {
     // no-loss-before-fight (Pak 2026-11-11): `leftBeforeFight: true` (only that literal) asks for the no-loss cancel; absent = today's forfeit.
     const leftBeforeFight = readLeftBeforeFight(c);
@@ -451,7 +457,7 @@ function zoneSquad(health: { profile: Record<string, unknown>; includeHealth?: b
  * thrown before the store writes anything) and otherwise keeps the next mode down (`courtDuel` resolver, else a plain run).
  */
 export function issueHoloZoneRun(runs: readonly HoloZoneRunRecord[], zoneId: string, travelSquad: readonly string[], runId: string, nowMs: number, health?: { profile: Record<string, unknown>; includeHealth?: boolean; courtDuel?: { holobotId: string; seed: number };
-  courtLive?: { holobotId: string; seed: string; chase: boolean; attrs: boolean; tempo: boolean; liveOnly: boolean; guardHold?: boolean; staminaWind?: boolean; paceRules?: boolean } }): { doc: HoloZoneRunsDoc; reply: HoloZoneIssueReply; userUpdates: Record<string, unknown> } {
+  courtLive?: { holobotId: string; seed: string; chase: boolean; attrs: boolean; tempo: boolean; liveOnly: boolean; guardHold?: boolean; staminaWind?: boolean; paceRules?: boolean; knockout?: boolean } }): { doc: HoloZoneRunsDoc; reply: HoloZoneIssueReply; userUpdates: Record<string, unknown> } {
   if (!HOLOZONE_RUN_ID.test(runId)) throw new HoloZoneError("unavailable");
   const tier = holoZoneTier(zoneId);
   if (tier === null) throw new HoloZoneError("unknown_zone");
@@ -477,7 +483,7 @@ export function issueHoloZoneRun(runs: readonly HoloZoneRunRecord[], zoneId: str
       // ledger carries. The ledger (and run.issuedVitals, its issue-time row) is unchanged; the settle maps the fight's end HP onto
       // the ledger from a full-HP start and writes min(ledger now, that) (courtReportFromFightReceipt + settleVitals), so the
       // ledger never rises. The ledger still needs HP > 0 to enter (the check above).
-      const issue = courtLiveIssue({ fighter: { ...fighter, currentHealth: fighter.maxHealth }, gear: equippedPartBoosts(health.profile, fighter.holobotId), moves: liveMoveRanksFor(health.profile, fighter.holobotId), signature: equippedSignatureFor(health.profile, fighter.holobotId), zoneId, tier, runId, seed: live.seed, chase: live.chase, attrs: live.attrs, tempo: live.tempo, guardHold: live.guardHold === true, staminaWind: live.staminaWind === true, paceRules: live.paceRules === true });
+      const issue = courtLiveIssue({ fighter: { ...fighter, currentHealth: fighter.maxHealth }, gear: equippedPartBoosts(health.profile, fighter.holobotId), moves: liveMoveRanksFor(health.profile, fighter.holobotId), signature: equippedSignatureFor(health.profile, fighter.holobotId), zoneId, tier, runId, seed: live.seed, chase: live.chase, attrs: live.attrs, tempo: live.tempo, guardHold: live.guardHold === true, staminaWind: live.staminaWind === true, paceRules: live.paceRules === true, ...(live.knockout ? rules10Input(health.profile) : {}) });
       if (issue) {
         run.duel = issue;
         players = { ...players, duel: structuredClone(issue) };
@@ -533,7 +539,7 @@ export function courtSettleCommand<C extends Extract<HoloZoneCommand, { operatio
     if (live.mismatch) return { command, mismatch: live.mismatch };
     const verdict = live.verdict!;
     const sinceIssue = nowMs - run.issuedAtMs;
-    const winWaitMs = liveWinWaitMs(verdict.receipt.endTick, sinceIssue, COURT_LIVE_MIN_WIN_MS);
+    const winWaitMs = liveWinWaitMs(verdict.receipt.endTick, sinceIssue, liveWinFloorMs(verdict.receipt.rulesId, COURT_LIVE_MIN_WIN_MS));
     if (verdict.receipt.winner === "player" && winWaitMs > 0) throw new HoloZoneError("too_fast", winWaitMs);
     return { command: { ...command, ...courtReportFromFightReceipt(verdict.receipt, run.issuedVitals ?? {}) }, verdict };
   }
@@ -578,7 +584,8 @@ export function settleHoloZoneRun(
   runs: readonly HoloZoneRunRecord[],
   command: { runId: string; kills: number; bossDefeated: boolean; fielded: readonly string[]; health?: readonly HealthRow[] },
   nowMs: number,
-  live?: { performance: LivePerformance; firstWin: boolean },
+  /** minXpMs: the shortest PAID win this fight's rules allow (lib/rules10Issue.liveWinFloorMs); absent = HOLOZONE_MIN_XP_MS. */
+  live?: { performance: LivePerformance; firstWin: boolean; minXpMs?: number },
   /** P33 A: the plain HoloZone run settle's daily run cap is reached: settle normally, pay nothing. */
   payoutWithheld?: PayoutWithheld,
   /** P33 A: the daily boss-kit cap is reached: the run still pays Holos and EXP, only the Repair Kit is held back. */
@@ -606,7 +613,7 @@ export function settleHoloZoneRun(
   const input = liveWin ? { ...beastInput, combosCompleted: liveWin.performance.combosCompleted, perfectDefenses: liveWin.performance.perfectDefenses } : beastInput;
   const table = computeBattleSettlement(input);
   if (!table) throw new HoloZoneError("unavailable");
-  const expWithheld = nowMs - run.issuedAtMs < HOLOZONE_MIN_XP_MS;
+  const expWithheld = nowMs - run.issuedAtMs < (liveWin?.minXpMs ?? HOLOZONE_MIN_XP_MS);
   // C3.28 (Pak 2026-12-14, P21): a HoloZone visit with no kill (kills 0, no boss) pays nothing: 0 EXP, 0 Holos, no loot. It still
   // settles (record, zone cooldown, HP report). The Guild Court is a city court, not a HoloZone: its loss keeps the loss pay.
   const noKillVisit = !input.didWin && !isCityCourtZone(run.zoneId);

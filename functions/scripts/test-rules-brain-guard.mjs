@@ -18,6 +18,7 @@ import { F } from './lib/fight-replay-helpers.mjs';
 export const BRAIN_FINGERPRINTS = Object.freeze({
   'duel-rules-8': '6869d71508267a56d1a4fa29d67122b9974af358def70969ee80f8a4ea5b7b33',
   'duel-rules-9': '0bdfa35c5c46a3b76187a0ca2507aaa2c6f3fb26ec3f9f8fad284ea4157a1768',
+  'duel-rules-10': 'e6d4b64fda0b6831dc86c5340d3ba9e05b299e9d5434c53869d3c13927969453',
 });
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/brain-fingerprint-rules8-input.json', import.meta.url), 'utf8'));
@@ -25,8 +26,11 @@ const fixture = JSON.parse(readFileSync(new URL('./fixtures/brain-fingerprint-ru
 // Arena-style ACE with its Signature Special vs HARE, and the Guild Court beast), played by the rules-9 CPU brain on BOTH sides
 // (cpuBrainFor(true) = PaceCoreBrain, the brain the host replays a rules-9 fight with). The phone pins the same value.
 const fixture9 = JSON.parse(readFileSync(new URL('./fixtures/brain-fingerprint-rules9-input.json', import.meta.url), 'utf8'));
+// duel-rules-10: the same shape (scripts/write-rules10-fixtures.mjs) with the CPU's rates by rank, which are issued data; the rules-10 CPU
+// (KoCoreBrain) plays both sides, the first rank with the teaching beat on.
+const fixture10 = JSON.parse(readFileSync(new URL('./fixtures/duel-rules-10/brain-input.json', import.meta.url), 'utf8'));
 
-/** `newBrain`: the CPU brain both sides run (default the rules-8 FightCoreBrain, as the rules-8 row was pinned). */
+/** `newBrain`: the CPU brain both sides run (for a rank; default the rules-8 FightCoreBrain, as the rules-8 row was pinned). */
 export function brainFingerprint(fx, sim, newBrain = () => new sim.FightCoreBrain()) {
   const docs = { arena: sim.rulesDocFromJson(fx.rulesDocs.arena), court: sim.rulesDocFromJson(fx.rulesDocs.court) };
   const ids = Object.keys(fx.profiles).filter(id => id !== 'arena_cpu');
@@ -36,8 +40,8 @@ export function brainFingerprint(fx, sim, newBrain = () => new sim.FightCoreBrai
   const rows = cases.map((c, k) => {
     const d = docs[c.doc];
     const res = sim.runFight(d.rules, k.toString(16).padStart(2, '0').repeat(32),
-      { brain: newBrain(), profile: fx.profiles[c.p0], skill: sim.issuedSkill(c.r0) },
-      { brain: newBrain(), profile: fx.profiles[c.p1], skill: sim.issuedSkill(c.r1) },
+      { brain: newBrain(c.r0), profile: fx.profiles[c.p0], skill: sim.issuedSkill(c.r0) },
+      { brain: newBrain(c.r1), profile: fx.profiles[c.p1], skill: sim.issuedSkill(c.r1) },
       { recordEvents: false, chase: d.chase, attrs: d.attrs, tempo: d.tempo });
     return `${c.doc}:${c.p0}/${c.r0}-${c.p1}/${c.r1}:${res.finalHash}:${res.endTick}:${res.winner}:${res.reason}`;
   });
@@ -67,6 +71,17 @@ test('the duel-rules-9 brain fingerprint is pinned (pace + jump + phase + Signat
     `The fight core / rules-9 CPU brain behaviour changed under the unchanged rules id 'duel-rules-9' (fingerprint ${fingerprint}, pinned ` +
     `${BRAIN_FINGERPRINTS['duel-rules-9']}). Ship it under a NEW rules version (duel-rules-10) with its own row here and in the phone's ` +
     `rulesBrainGuard.test.ts. Do NOT re-pin duel-rules-9.`);
+});
+
+test('the duel-rules-10 brain fingerprint is pinned (ko core, the rules-10 CPU layer, the teaching beat)', () => {
+  assert.equal(F.RULES_SCHEMA_10, 'duel-rules-10');
+  assert.equal(fixture10.rulesSchema, 'duel-rules-10');
+  for (const doc of Object.values(fixture10.rulesDocs)) assert.equal(doc.schemaVersion, 'duel-rules-10', 'the frozen fixture must stay a duel-rules-10 document');
+  const { fingerprint, rows } = brainFingerprint(fixture10, F, (rank) => new F.KoCoreBrain(F.koCpuFromIssue(fixture10.cpu[rank])));
+  console.log(`# duel-rules-10 brain fingerprint ${fingerprint} (${rows.length} CPU-vs-CPU fights)`);
+  assert.equal(fingerprint, BRAIN_FINGERPRINTS['duel-rules-10'],
+    `The fight core / rules-10 CPU behaviour changed under the unchanged rules id 'duel-rules-10' (fingerprint ${fingerprint}, pinned ` +
+    `${BRAIN_FINGERPRINTS['duel-rules-10']}). Once an app that plays it is out, ship the change under a NEW rules version with its own row.`);
 });
 
 test('every rules version the hosts issue has a pinned brain fingerprint', () => {

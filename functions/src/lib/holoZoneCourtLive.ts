@@ -56,6 +56,8 @@ export function courtLiveIssue(input: {
   signature?: SignatureMoveRow | null;
   /** duel-rules-9 ask (lib/rules9Issue); with staminaWind. */
   paceRules?: boolean;
+  /** duel-rules-10 (lib/rules10Issue.rules10Granted) and the account's lessons so far; with paceRules. */
+  knockout?: boolean; lessonBits?: number;
 }): FightReplayIssueWire | null {
   const beast = scaledBeastStats(input.zoneId, input.tier, COURT_BEAST_ID, input.fighter.level, input.gear);
   if (!beast) return null;
@@ -66,6 +68,7 @@ export function courtLiveIssue(input: {
     // is a CPU: never a Signature move.
     opponent: [{ holobotId: COURT_BEAST_ID, level: beast.level, maxHealth: beast.maxHealth, currentHealth: beast.maxHealth, attack: beast.attack, defense: beast.defense, speed: beast.speed }],
     chase: input.chase, attrs: input.attrs, tempo: input.tempo, live: true, guardHold: input.guardHold === true, staminaWind: input.staminaWind === true, paceRules: input.paceRules === true,
+    ...(input.knockout === true ? { knockout: true, lessonBits: input.lessonBits ?? 0 } : {}),
     // rival-scaling-1: the beast keeps its host-built base (already at the fighter's level, with its parts); the player's other training is added
     ...(rivalScalingEnabled() ? { rivalScale: { exclude: { maxHealth: input.gear.hp, attack: input.gear.attack, defense: input.gear.defense, speed: input.gear.speed, special: input.gear.special } } } : {}),
   });

@@ -57,6 +57,10 @@ export type DuelRules4Wire = Omit<DuelRules3Wire, 'schemaVersion'> & { schemaVer
  * fighter also carries `speed` / `special`. */
 export type DuelRules5Wire = Omit<DuelRules4Wire, 'schemaVersion' | 'simVersion'> & { schemaVersion: 'duel-rules-5'; simVersion: 'duel-sim-4'; attrs: Record<string, number> };
 
+/** duel-rules-10 issues only: how often the CPU goes for the finish on a rocked rival, guards / slips a wind-up while rocked, and steps in on
+ * a winded rival (basis points). Issued data: the client's CPU must read them from here. */
+export type FightKoCpuWire = { finishBps: number; guardBps: number; slipBps: number; pressBps: number };
+
 export type FightRosterSlotWire = { fighterId: string; holobotId: string };
 export type FightCpuRosterSlotWire = FightRosterSlotWire & { profile: string };
 
@@ -80,8 +84,13 @@ export type FightReplayIssueWire = {
    * The CPU side: the brain is bound to ONE issued profile for the whole fight (C# FightCoreBrain binds at its first
    * Decide; the bench members' own profile ids are recorded but do not switch the brain on a forced swap).
    */
-  cpu: { side: 1; rank: FightSkillWire; profile: FightProfileWire; roster: FightCpuRosterSlotWire[] };
+  cpu: { side: 1; rank: FightSkillWire; profile: FightProfileWire; roster: FightCpuRosterSlotWire[];
+    /** duel-rules-10 only (both always present there): the CPU's rates; lesson 1 = the CPU runs the teaching beat. */
+    ko?: FightKoCpuWire; lesson?: 0 | 1 };
   profilesVersion: number;
+  /** duel-rules-10 only: the lessons this account has shown (1 guarded late, 2 countered, 4 got its breath back), set by the host from
+   * replayed fights. A client shows a lesson's word while its bit is clear. */
+  lessonBits?: number;
   /** Presentation only; the rules fighters' startSync is authoritative. Absent with flag off. */
   readinessStart?: { holobotId: string; readiness: number; cap: number; startSync: number }[];
   /** Present only on a host-issued expedition encounter; rival issues remain unchanged. */

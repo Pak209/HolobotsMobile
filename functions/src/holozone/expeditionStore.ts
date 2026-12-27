@@ -7,6 +7,7 @@ import { healingStock } from '../lib/repairItems';
 import { zoneSignaturesEnabled } from '../config/zoneExpedition';
 import { sweepDuelRun } from '../duels/duelRunLease';
 import { firstRead } from '../lib/txFirstRead';
+import { duelLessonUpdates } from '../lib/rules10Issue';
 import { FIGHT_REPLAY_FLAG } from '../shared/fightReplayContract';
 import { FightReplayError, verifyFightReplay } from '../sim/fight/replay';
 import { ExpeditionConfig, ExpeditionError, ZONE_EXTRACT_SCHEMA, ZONE_RUN_SCHEMA, ZONE_RUN_SCHEMA_V4, ZONE_RUN_SCHEMA_V5, ZONE_RUN_SCHEMA_V6, ZONE_REALTIME_FLAG, ZoneRunWire, advanceExpedition, advanceRealtimeExpedition, advanceReply, buyExpedition,
@@ -96,6 +97,7 @@ export async function transactExpedition(db:Firestore,uid:string,raw:unknown,now
       if(!open||parentData!.expedition.runId!==id)throw new ExpeditionError('activity_conflict');
       const result=previous.realtime?advanceRealtimeExpedition(profile,previous,c,now,preverified?.receipt):advanceExpedition(profile,previous,c,now);updates=result.updates;
       if(c.operation==='fight_settle'&&preverified&&previous.pendingFight&&(previous.pendingFight.issue.rulesHash!==preverified.receipt.rulesHash||previous.pendingFight.issue.seed!==preverified.receipt.seed))throw new ExpeditionError('unavailable');
+      if(c.operation==='fight_settle')updates={...updates,...duelLessonUpdates(profile,preverified?.lessonBits)};
       tx.set(runRef,result.run);
       if(result.run.state==='closed')tx.set(parent,{...parentData,expedition:{runId:id!,open:false}});
       reply=advanceReply(wire,c.operation,result.run,result,now);

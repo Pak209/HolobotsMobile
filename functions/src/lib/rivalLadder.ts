@@ -507,6 +507,8 @@ export type RivalBattleRecord = {
   /** Replay groundwork (item 8): an input-log pvp_async battle issued under HOLOCITY_PVP_REPLAY=dry_run. Its settle replays
    * the log and only LOGS a non-match (settling from the client's claim within the rival caps); absent = the strict path. */
   replayGate?: "dry_run";
+  /** duel-rules-10: when the app first said that FIGHT! had appeared (lib/leftBeforeFight). */
+  fightStartedAtMs?: number;
   /** The dry run's bounded verdict, written once with the settlement (analysis handle; never read by a rule). */
   replayDryRun?: { verdict: string; reason: string | null; bytes: number; claimedWin: boolean | null; atMs: number };
 };
@@ -720,7 +722,9 @@ export function closeRivalBattleNoPay(profile: Profile, battle: RivalBattleRecor
  * then pays the table EXP with that multiplier capped at LIVE_WIN_BONUS_CAP. `live.firstWin` (the store read firstWinOfDay/{uid}
  * and found today's unspent) doubles that EXP and the win Holos; the settlement records the day so the store writes the ledger.
  */
-export type RivalLiveSettle = { performance: LivePerformance; firstWin: boolean };
+export type RivalLiveSettle = { performance: LivePerformance; firstWin: boolean;
+  /** The shortest win this fight's rules allow (lib/rules10Issue.liveWinFloorMs); absent = RIVAL_MIN_WIN_MS. */
+  minWinMs?: number };
 export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | undefined, battleId: string, didWin: boolean, nowMs: number, fielded?: readonly string[], currentSquadIds: readonly string[] = [], live?: RivalLiveSettle, payoutWithheld?: PayoutWithheld): { userUpdates: Profile; battleUpdates: Partial<RivalBattleRecord> | null; reply: SettleReply } {
   const l = readLedger(profile);
   if (!battle || battle.battleId !== battleId || battle.schemaVersion !== RIVAL_RECORD_SCHEMA) throw new RivalError("unknown_battle");
@@ -735,7 +739,7 @@ export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | 
   }
   if (!Number.isFinite(battle.expiresAtMs) || nowMs > battle.expiresAtMs) throw new RivalError("battle_expired");
   // A claimed win needs a real fight; a loss may end at any time.
-  if (didWin && (!Number.isFinite(battle.issuedAtMs) || nowMs - battle.issuedAtMs < RIVAL_MIN_WIN_MS)) throw new RivalError("too_fast");
+  if (didWin && (!Number.isFinite(battle.issuedAtMs) || nowMs - battle.issuedAtMs < (live?.minWinMs ?? RIVAL_MIN_WIN_MS))) throw new RivalError("too_fast");
   const tierBefore = tierForWins(l.wins);
   const userUpdates: Profile = starterUpdates(l);
   let granted = 0;

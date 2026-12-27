@@ -21,9 +21,11 @@
  *   +5 blueprints if already owned), resets the counter, ends the spot's encounter and writes a capture receipt into
  *   wildEncounterSessions/{uid}/receipts (so the spot's 30 min rest, Mission Board capture postings and the intro quest read it
  *   as they read any capture). A loss / draw spends the Unit and leaves the counter. A log that fails replay closes the duel as a
- *   forfeit (no roll). A verified win sooner than 20 s after issue is too_fast (nothing written, resend later). Idempotent.
+ *   forfeit (no roll). A verified win sooner than 20 s after issue is too_fast (nothing written, resend later; duel-rules-10 has no such floor). Idempotent.
  * - `forfeit {battleId, leftBeforeFight?}`: `leftBeforeFight: true` within lib/leftBeforeFight's window of the issue cancels the
  *   duel and gives the Unit back; otherwise the duel closes as a forfeit (the Unit stays spent). HP stays as issued.
+ *
+ * - `fight_started {battleId}`: FIGHT! has appeared; from then on leaving a duel-rules-10 duel is a loss (lib/leftBeforeFight).
  *
  * Host env flag HOLOCITY_WILD_DUEL, default off, ON only for exactly "1" and only together with HOLOCITY_FIGHT_REPLAY=1. Off: every
  * operation answers live_unavailable before any read or write (the phone then offers the old Link).
@@ -36,7 +38,8 @@ import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import { db } from '../admin';
 import { FIGHT_ATTRS_FLAG, FIGHT_CHASE_FLAG, FIGHT_INPUTS_CAPABILITY_FIELD, FIGHT_INPUTS_SCHEMA, FIGHT_LOG_FIELD, FIGHT_RECEIPT_FIELD, FIGHT_REPLAY_FLAG, FIGHT_REPLAY_MODE, FightReceiptWire, FightReplayIssueWire } from '../shared/fightReplayContract';
 import { FightReplayError, FightReplayVerdict, verifyFightReplay } from '../sim/fight/replay';
-import { isLiveFightRulesAsk, rulesAskForLevel, rulesAskLevel } from '../lib/rules9Issue';
+import { isLiveFightRulesAsk, rulesAskForLevel, rulesAskLevel, type RulesAskLevel } from '../lib/rules9Issue';
+import { duelLessonUpdates, liveWinFloorMs, rules10Enabled, rules10Input } from '../lib/rules10Issue';
 import { equippedSignatureFor } from '../lib/signatureMoves';
 import { buildFightReplayIssue, inputLogCombatant } from '../rival/fightReplayIssue';
 import { FIGHT_PLAUSIBILITY_COLLECTION, FIGHT_RULES_CAPABILITY_FIELD } from '../rival/rivalBattleStore';
@@ -50,7 +53,7 @@ import { commitVitals } from '../lib/autoHeal';
 import { arenaOpen, ActivityError } from '../lib/arenaActivity';
 import { BUDDY_UNITS_FIELD, BuddyInventory, BuddyTierKey, readBuddyInventory, ROLL_SEED, tierByKey, withTierDelta } from '../lib/buddyUnits';
 import { guaranteedCaptureHolobot } from '../lib/introQuests';
-import { LEFT_BEFORE_FIGHT_CLOSED_BY, LEFT_BEFORE_FIGHT_FIELD, leftBeforeFightInWindow, readLeftBeforeFight } from '../lib/leftBeforeFight';
+import { FIGHT_STARTED_OPERATION, fightMarkReply, LEFT_BEFORE_FIGHT_CLOSED_BY, LEFT_BEFORE_FIGHT_FIELD, readLeftBeforeFight, ruleLeave, takesFightMark, type LeaveRuling } from '../lib/leftBeforeFight';
 import { readFailedWins, WILD_DUEL_RANK_TIER, WILD_DUEL_SCHEMA, WILD_DUEL_TTL_MS, wildDuelChance01, wildDuelChances, wildDuelLevel, wildDuelRoll01, wildDuelWinOutcome } from '../lib/wildDuel';
 import { projectCapture, readTravelSquad } from '../acquisition/captureOwnership';
 import { ACQUISITION_SCHEMA, HostError, newRollSeed, Session } from '../acquisition/wildEncounterDomain';
@@ -84,9 +87,10 @@ const REQUEST_ID = /^[A-Za-z0-9_-]{8,80}$/;
 
 export type WildDuelCommand =
   | { operation: 'quote'; spotId: string }
-  | { operation: 'issue'; requestId: string; spotId: string; tier: BuddyTierKey; holobotId: string; rules: 6 | 7 | 8 | 9 | null }
+  | { operation: 'issue'; requestId: string; spotId: string; tier: BuddyTierKey; holobotId: string; rules: RulesAskLevel | null }
   | { operation: 'settle'; battleId: string; inputLog: unknown }
-  | { operation: 'forfeit'; battleId: string; leftBeforeFight: boolean };
+  | { operation: 'forfeit'; battleId: string; leftBeforeFight: boolean }
+  | { operation: typeof FIGHT_STARTED_OPERATION; battleId: string };
 
 export function validateWildDuelCommand(raw: unknown): WildDuelCommand {
   if (!object(raw) || raw.schemaVersion !== WILD_DUEL_SCHEMA) return fail('invalid_request');
@@ -95,6 +99,7 @@ export function validateWildDuelCommand(raw: unknown): WildDuelCommand {
     issue: ['requestId', 'spotId', 'tier', 'holobotId', FIGHT_INPUTS_CAPABILITY_FIELD, FIGHT_RULES_CAPABILITY_FIELD],
     settle: ['battleId', FIGHT_LOG_FIELD],
     forfeit: ['battleId', LEFT_BEFORE_FIGHT_FIELD],
+    [FIGHT_STARTED_OPERATION]: ['battleId'],
   };
   const op = raw.operation;
   if (typeof op !== 'string' || !Object.hasOwn(fields, op) || Object.keys(raw).some(k => !['schemaVersion', 'operation', ...fields[op]].includes(k))) return fail('invalid_request');
@@ -117,6 +122,7 @@ export function validateWildDuelCommand(raw: unknown): WildDuelCommand {
     if (typeof raw[FIGHT_LOG_FIELD] !== 'string' && !object(raw[FIGHT_LOG_FIELD])) return fail('invalid_request');
     return { operation: 'settle', battleId: raw.battleId, inputLog: raw[FIGHT_LOG_FIELD] };
   }
+  if (op === FIGHT_STARTED_OPERATION) return { operation: FIGHT_STARTED_OPERATION, battleId: raw.battleId };
   const left = readLeftBeforeFight(raw);
   if (left === null) return fail('invalid_request');
   return { operation: 'forfeit', battleId: raw.battleId, leftBeforeFight: left };
@@ -125,7 +131,7 @@ export function validateWildDuelCommand(raw: unknown): WildDuelCommand {
 type DuelDoc = Data & {
   schemaVersion: typeof WILD_DUEL_SCHEMA; battleId: string; requestId: string; spotId: string; holobotId: string; encounterId: string;
   tier: BuddyTierKey; fighterId: string; issuedAtMs: number; expiresAtMs: number; issuedVitals: { currentHealth: number; maxHealth: number };
-  duel: FightReplayIssueWire; state: 'open' | 'settled' | 'closed'; closedAtMs: number | null; closedBy?: string; unitReturned?: boolean; result?: Data;
+  duel: FightReplayIssueWire; state: 'open' | 'settled' | 'closed'; closedAtMs: number | null; closedBy?: string; unitReturned?: boolean; result?: Data; fightStartedAtMs?: number;
 };
 const readUnits = (profile: Data): { units: BuddyInventory; updates: Record<string, unknown> } => {
   const read = readBuddyInventory(profile);
@@ -204,6 +210,7 @@ export async function transactWildDuel(store: Firestore, uid: string, raw: unkno
   if (!(options.enabled ?? wildDuelEnabled())) return fail('live_unavailable', undefined, { reason: 'wild_duel_off' });
   try {
     if (c.operation === 'quote') return await quote(store, uid, c.spotId, nowMs);
+    if (c.operation === FIGHT_STARTED_OPERATION) return await fightStarted(store, uid, c.battleId, nowMs);
     await sweepExpired(store, uid, nowMs);
     if (c.operation === 'issue') return await issue(store, uid, c, nowMs, options);
     if (c.operation === 'forfeit') return await forfeit(store, uid, c, nowMs);
@@ -294,14 +301,18 @@ async function issue(store: Firestore, uid: string, c: Extract<WildDuelCommand, 
     const duel = buildFightReplayIssue({ battleId, seed: fightSeed, tier: WILD_DUEL_RANK_TIER, mentor: false,
       player: [inputLogCombatant({ ...player, currentHealth: player.maxHealth }, equippedPartBoosts(profile, c.holobotId), tempo, liveMoveRanksFor(profile, c.holobotId), equippedSignatureFor(profile, c.holobotId))],
       // the wild Holobot is a CPU: never a Signature move
-      opponent: [{ ...wild, statSource: 'progression' as const }], chase: fightChase, attrs: fightAttrs, tempo, live: true, guardHold: rules7, staminaWind: rules8, paceRules: rules9, ...(rivalScalingEnabled() ? { rivalScale: {} } : {}) });
+      opponent: [{ ...wild, statSource: 'progression' as const }], chase: fightChase, attrs: fightAttrs, tempo, live: true, guardHold: rules7, staminaWind: rules8, paceRules: rules9,
+      ...(c.rules === 10 && rules10Enabled() ? rules10Input(profile) : {}), ...(rivalScalingEnabled() ? { rivalScale: {} } : {}) });
     if (!duel) return fail('live_unavailable', undefined, { reason: 'lineup_unsupported' });
+    const prev = openRef && object(openRaw) && openRaw.state === 'open' ? duelOf(openRaw, st.open!) : undefined;
+    const replaced = prev ? await ruleWildLeave(store, tx, uid, prev, nowMs) : undefined;
     // Every read is above; writes follow. An open duel is superseded. Ruling 6 (producer 2026-11-12): one replaced within the
     // leave-before-FIGHT window of its issue never started (the phone lost the issue reply and challenged again), so its Unit comes
     // back; one replaced later counts as a fight that started and keeps its Unit spent (the same bound as leftBeforeFight).
     let unitsAfter = withTierDelta(units, c.tier, -1);
-    if (openRef && object(openRaw) && openRaw.state === 'open') {
-      const prev = duelOf(openRaw, st.open!), unstarted = leftBeforeFightInWindow(prev.issuedAtMs, nowMs);
+    if (openRef && prev && replaced) {
+      const unstarted = replaced.free;
+      if (replaced.record) tx.set(store.doc(replaced.record.path), replaced.record.data);
       tx.set(openRef, closeDuel(prev, 'superseded', nowMs, unstarted ? { unitReturned: true } : {}));
       if (unstarted) unitsAfter = withTierDelta(unitsAfter, prev.tier, 1);
     }
@@ -322,6 +333,24 @@ function issueReply(d: DuelDoc, failedWins: number, units: BuddyInventory | null
     ...(units ? { buddyUnits: units } : {}), duel: structuredClone(d.duel) };
 }
 
+/** FIGHT! has appeared (lib/leftBeforeFight): the first mark of an open duel-rules-10 duel stores the host's time. */
+async function fightStarted(store: Firestore, uid: string, battleId: string, nowMs: number) {
+  const ref = store.doc(`wildDuels/${uid}/duels/${battleId}`);
+  return store.runTransaction(async tx => {
+    const raw = (await tx.get(ref)).data();
+    if (!raw) return fail('unknown_duel');
+    const d = duelOf(raw, battleId), answer = (isNew: boolean) => ({ schemaVersion: WILD_DUEL_SCHEMA, battleId, ...fightMarkReply(d, isNew, d.closedBy) });
+    if (d.state !== 'open') return answer(false);
+    if (nowMs > d.expiresAtMs) return fail('duel_expired');
+    if (!takesFightMark({ rulesId: d.duel.rulesId, fightStartedAtMs: d.fightStartedAtMs })) return answer(false);
+    tx.update(ref, { fightStartedAtMs: nowMs });
+    return answer(true);
+  });
+}
+/** duel-rules-10: until FIGHT! has appeared (ruleLeave). Older rules by their window. */
+const ruleWildLeave = async (store: Firestore, tx: Transaction, uid: string, d: DuelDoc, nowMs: number): Promise<LeaveRuling> => nowMs > d.expiresAtMs ? { free: false }
+  : ruleLeave(async path => (await tx.get(store.doc(path))).data(), uid, 'wild', { rulesId: d.duel.rulesId, sinceMs: d.issuedAtMs, fightStartedAtMs: d.fightStartedAtMs }, nowMs);
+
 async function forfeit(store: Firestore, uid: string, c: Extract<WildDuelCommand, { operation: 'forfeit' }>, nowMs: number) {
   const stateRef = store.doc(`wildDuels/${uid}`), duelRef = store.doc(`wildDuels/${uid}/duels/${c.battleId}`), userRef = store.doc(`users/${uid}`);
   return store.runTransaction(async tx => {
@@ -333,13 +362,14 @@ async function forfeit(store: Firestore, uid: string, c: Extract<WildDuelCommand
     const stateRaw = (await tx.get(stateRef)).data(), user = await tx.get(userRef);
     if (!user.exists) return fail('unavailable');
     const st = stateOf(stateRaw);
-    const left = c.leftBeforeFight && nowMs <= d.expiresAtMs && leftBeforeFightInWindow(d.issuedAtMs, nowMs);
+    const leave: LeaveRuling = c.leftBeforeFight ? await ruleWildLeave(store, tx, uid, d, nowMs) : { free: false }, left = leave.free;
     const closed = closeDuel(d, left ? LEFT_BEFORE_FIGHT_CLOSED_BY : 'forfeit', nowMs);
     if (left) {
       // No loss before FIGHT: the Unit comes back. Nothing else changes.
       const { units, updates } = readUnits(user.data()!);
       tx.update(userRef, { ...updates, [BUDDY_UNITS_FIELD]: { ...withTierDelta(units, d.tier, 1) } });
     }
+    if (leave.record) tx.set(store.doc(leave.record.path), leave.record.data);
     tx.set(duelRef, closed);
     if (st.open === d.battleId) tx.set(stateRef, { ...stateRaw, open: null });
     return closedReply(closed, false);
@@ -367,7 +397,7 @@ async function settle(store: Firestore, uid: string, c: Extract<WildDuelCommand,
       return { [THROW_AFTER_COMMIT]: new WildDuelError('replay_mismatch', undefined, pre.mismatch) };
     }
     const verdict = pre.verdict!, receipt: FightReceiptWire = verdict.receipt, won = receipt.winner === 'player';
-    const winWaitMs = liveWinWaitMs(receipt.endTick, nowMs - d.issuedAtMs, RIVAL_MIN_WIN_MS);
+    const winWaitMs = liveWinWaitMs(receipt.endTick, nowMs - d.issuedAtMs, liveWinFloorMs(receipt.rulesId, RIVAL_MIN_WIN_MS));
     if (won && winWaitMs > 0) return fail('too_fast', winWaitMs);
     const user = await tx.get(userRef);
     if (!user.exists) return fail('unavailable');
@@ -382,7 +412,7 @@ async function settle(store: Firestore, uid: string, c: Extract<WildDuelCommand,
     const issued: Vitals = { [d.fighterId]: { ...d.issuedVitals } };
     const reportHp = final ? Math.min(d.issuedVitals.currentHealth, ledgerHealthAfterFight(final.currentHealth, final.maxHealth, { currentHealth: d.issuedVitals.maxHealth, maxHealth: d.issuedVitals.maxHealth })) : d.issuedVitals.currentHealth;
     const vitals = settleVitals(profile, issued, [{ holobotId: d.fighterId, currentHealth: reportHp }], nowMs);
-    const userUpdates: Data = { holobotVitals: commitVitals(profile.holobotVitals, vitals, nowMs) };
+    const userUpdates: Data = { holobotVitals: commitVitals(profile.holobotVitals, vitals, nowMs), ...duelLessonUpdates(profile, verdict.lessonBits) };
     const progress: Data = { ...st.progress };
     let result: Data = { winner: receipt.winner, joined: false, rolled: false, failedWinsAfter: readFailedWins(st.progress, d.holobotId), playerHealth: { currentHealth: vitals[d.fighterId].currentHealth, maxHealth: vitals[d.fighterId].maxHealth } };
     let sessionWrite: Session | null = null, receiptWrite: Data | null = null;

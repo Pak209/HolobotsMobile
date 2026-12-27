@@ -20,7 +20,7 @@
  *
  * Pure module: no firebase imports.
  */
-import { RULES_SCHEMA_6, RULES_SCHEMA_7, RULES_SCHEMA_8 } from "../sim/fight/rules";
+import { RULES_SCHEMA_10, RULES_SCHEMA_6, RULES_SCHEMA_7, RULES_SCHEMA_8 } from "../sim/fight/rules";
 import { RANKS } from "../sim/fight/profiles";
 import { SignatureMoveBlock, signatureMoveBlock, signatureMoveById, SignatureMoveRow } from "./signatureMoves";
 
@@ -31,25 +31,28 @@ export const RULES_SCHEMA_9_ID = "duel-rules-9";
 export const RULES_9_SIM_READY = true;
 
 /** Every live-duel rules ask a host accepts (`fightRules`), oldest first. */
-export const LIVE_FIGHT_RULES_ASKS: readonly string[] = Object.freeze([RULES_SCHEMA_6, RULES_SCHEMA_7, RULES_SCHEMA_8, RULES_SCHEMA_9_ID]);
+export const LIVE_FIGHT_RULES_ASKS: readonly string[] = Object.freeze([RULES_SCHEMA_6, RULES_SCHEMA_7, RULES_SCHEMA_8, RULES_SCHEMA_9_ID, RULES_SCHEMA_10]);
 
 export function isLiveFightRulesAsk(v: unknown): v is string {
   return typeof v === "string" && LIVE_FIGHT_RULES_ASKS.includes(v);
 }
 
-/** What an ask opts into. Each newer ask implies the older ones (a rules-9 client also runs the rules-8 / -7 / -6 cores). */
+/** What an ask opts into. Each newer ask implies the older ones (a rules-9 client also runs the rules-8 / -7 / -6 cores).
+ * A duel-rules-10 ask is a duel-rules-9 ask here; whether it is answered with duel-rules-10 is lib/rules10Issue.rules10Granted. */
 export type RulesAskFlags = { rules9: boolean; rules8: boolean; rules7: boolean; rules6: boolean };
 export function rulesAskFlags(v: unknown): RulesAskFlags {
-  const rules9 = v === RULES_SCHEMA_9_ID, rules8 = rules9 || v === RULES_SCHEMA_8, rules7 = rules8 || v === RULES_SCHEMA_7;
+  const rules9 = v === RULES_SCHEMA_9_ID || v === RULES_SCHEMA_10, rules8 = rules9 || v === RULES_SCHEMA_8, rules7 = rules8 || v === RULES_SCHEMA_7;
   return { rules9, rules8, rules7, rules6: rules7 || v === RULES_SCHEMA_6 };
 }
-/** The ask as a number (wild duel host shape): 9 / 8 / 7 / 6, or null for no ask. */
-export function rulesAskLevel(v: unknown): 9 | 8 | 7 | 6 | null {
+/** The ask as a number (wild duel host shape): 10 / 9 / 8 / 7 / 6, or null for no ask. */
+export type RulesAskLevel = 10 | 9 | 8 | 7 | 6;
+export function rulesAskLevel(v: unknown): RulesAskLevel | null {
+  if (v === RULES_SCHEMA_10) return 10;
   const f = rulesAskFlags(v);
   return f.rules9 ? 9 : f.rules8 ? 8 : f.rules7 ? 7 : f.rules6 ? 6 : null;
 }
-export function rulesAskForLevel(level: 9 | 8 | 7 | 6 | null | undefined): RulesAskFlags {
-  return rulesAskFlags(level === 9 ? RULES_SCHEMA_9_ID : level === 8 ? RULES_SCHEMA_8 : level === 7 ? RULES_SCHEMA_7 : level === 6 ? RULES_SCHEMA_6 : undefined);
+export function rulesAskForLevel(level: RulesAskLevel | null | undefined): RulesAskFlags {
+  return rulesAskFlags(level === 10 ? RULES_SCHEMA_10 : level === 9 ? RULES_SCHEMA_9_ID : level === 8 ? RULES_SCHEMA_8 : level === 7 ? RULES_SCHEMA_7 : level === 6 ? RULES_SCHEMA_6 : undefined);
 }
 
 /**

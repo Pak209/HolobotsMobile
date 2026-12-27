@@ -30,12 +30,13 @@ import { recordAccountRepair, RepairChange } from '../lib/accountRepairAudit';
 import { FIGHT_ATTRS_FLAG, FIGHT_CHASE_FLAG, FIGHT_INPUTS_CAPABILITY_FIELD, FIGHT_INPUTS_SCHEMA, FIGHT_LOG_FIELD, FIGHT_RECEIPT_FIELD, FIGHT_RECEIPT_SCHEMA, FIGHT_REPLAY_FLAG, FIGHT_REPLAY_MODE, FightReplayIssueWire } from '../shared/fightReplayContract';
 import { FightReplayError, FightReplayVerdict, readIssue, verifyFightReplay } from '../sim/fight/replay';
 import { isLiveFightRulesAsk, rulesAskFlags } from '../lib/rules9Issue';
+import { duelLessonUpdates, liveWinFloorMs, rules10Granted, rules10Input } from '../lib/rules10Issue';
 import { equippedSignatureFor } from '../lib/signatureMoves';
 import { buildFightReplayIssue, inputLogCombatant } from '../rival/fightReplayIssue';
 import { liveMoveRanksFor } from '../lib/liveMoveRanks';
 import { FIGHT_PLAUSIBILITY_COLLECTION, FIGHT_RULES_CAPABILITY_FIELD } from '../rival/rivalBattleStore';
 import { RIVAL_MIN_WIN_MS } from '../lib/rivalLadder';
-import { LEFT_BEFORE_FIGHT_FIELD, leftBeforeFightInWindow, readLeftBeforeFight } from '../lib/leftBeforeFight';
+import { FIGHT_STARTED_OPERATION, fightMarkReply, LEFT_BEFORE_FIGHT_CLOSED_BY, LEFT_BEFORE_FIGHT_FIELD, readLeftBeforeFight, ruleLeave, takesFightMark, type LeaveRuling } from '../lib/leftBeforeFight';
 import { rivalScalingEnabled } from '../lib/rivalScaling';
 import { liveWinWaitMs } from '../lib/liveWinClock';
 import { FIRST_WIN_COLLECTION, FIRST_WIN_OF_DAY_MULTIPLIER, LIVE_WIN_BONUS_CAP, firstWinAvailable, firstWinRecord, firstWinWire, livePerformanceFromReceipt, utcDayOf } from '../lib/liveWinRewards';
@@ -133,7 +134,7 @@ export class ArenaError extends Error { constructor(public code: string, public 
  * retrying cannot help; details.reason is a lib/holobotRecordRepair HolobotRepairRefusal. */
 export const ARENA_HOLOBOT_RECORD_INVALID = 'holobot_record_invalid';
 type Data = Record<string, any>;
-type Command = Data & { operation: 'issue'|'start'|'resume'|'settle'|'cancel' };
+type Command = Data & { operation: 'issue'|'start'|'resume'|'settle'|'cancel'|typeof FIGHT_STARTED_OPERATION };
 type Match = Data & { matchId: string; state: 'issued'|'active'|'settled'|'cancelled'|'expired' };
 const object = (x: unknown): x is Data => !!x && typeof x === 'object' && !Array.isArray(x);
 const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
@@ -144,7 +145,7 @@ function command(raw: unknown): Command {
   if (!object(raw) || raw.schemaVersion !== ARENA_MATCH_SCHEMA) return fail('invalid_request');
   const fields: Record<string, string[]> = {
     issue: ['requestId','tierId','paymentMethod','holobotId','opponentName','tournamentId','duelSchema',FIGHT_INPUTS_CAPABILITY_FIELD,FIGHT_RULES_CAPABILITY_FIELD],
-    start: ['matchId'], resume: ['matchId'], cancel: ['matchId','playerFinalHealth',LEFT_BEFORE_FIGHT_FIELD],
+    start: ['matchId'], [FIGHT_STARTED_OPERATION]: ['matchId'], resume: ['matchId'], cancel: ['matchId','playerFinalHealth',LEFT_BEFORE_FIGHT_FIELD],
     settle: ['matchId','playerFinalHealth','opponentFinalHealth','combosCompleted','perfectDefenses','playerIntents',FIGHT_LOG_FIELD],
   };
   if (typeof raw.operation !== 'string' || !Object.hasOwn(fields, raw.operation) || Object.keys(raw).some(k => !['schemaVersion','operation',...fields[raw.operation]].includes(k))) return fail('invalid_request');
@@ -349,7 +350,7 @@ function reply(stored: Match, alreadyProcessed = false) {
   // arena-live-1: an input-log match serves its whole pinned issue block (seed included, by design: the phone predicts the CPU
   // locally), exactly the rival-battle-3 `duel` block; the settle's duel-receipt-2 travels at the top level as `fightReceipt`.
   // The plausibility read is host-only (as on the rival host).
-  const { duel, duelReceipt, fightReceipt, fightPlausibility: _plausibility, progression, partBoosts: _partBoosts, ...m } = stored; // Part boosts are host-only: they reach clients as the bracket's fighter.
+  const { duel, duelReceipt, fightReceipt, fightPlausibility: _plausibility, fightStartedAtMs: _mark, progression, partBoosts: _partBoosts, ...m } = stored; // Part boosts are host-only: they reach clients as the bracket's fighter.
   const resolver = !duel ? {} : duel.mode === FIGHT_REPLAY_MODE ? { duel: { ...duel } }
     : { duel: { mode: 'resolver', schemaVersion: duel.schemaVersion, maxRounds: DUEL_MAX_ROUNDS, player: duel.input.player, opponent: duel.input.opponent } };
   // early-progression-1: the settle that spent the day's first live win (and its replays) says so at the top level.
@@ -575,7 +576,8 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
           const live = buildFightReplayIssue({battleId:generatedId,seed:fightSeed,tier:ARENA_FIGHT_RANK_TIER[tierIndex] ?? 0,mentor:false,
             player:[inputLogCombatant({...player,currentHealth:player.maxHealth},equippedPartBoosts(profile,c.holobotId),tempo,liveMoveRanksFor(profile,c.holobotId),equippedSignatureFor(profile,c.holobotId))],
             // the Arena CPU never carries a Signature move
-            opponent:[{...liveOpponent,statSource:'progression' as const}],chase:fightChase,attrs:fightAttrs,tempo,live:true,guardHold:rules7Asked,staminaWind:rules8Asked,paceRules:rules9Asked,...(rivalScalingEnabled()?{rivalScale:{}}:{})});
+            opponent:[{...liveOpponent,statSource:'progression' as const}],chase:fightChase,attrs:fightAttrs,tempo,live:true,guardHold:rules7Asked,staminaWind:rules8Asked,paceRules:rules9Asked,
+            ...(rules10Granted(c[FIGHT_RULES_CAPABILITY_FIELD])?rules10Input(profile):{}),...(rivalScalingEnabled()?{rivalScale:{}}:{})});
           if (live) { resolverDuel = live as unknown as Data; matchOpponent = liveOpponent; entrantHp = player.maxHealth; }
         }
         // rival-live-only (Pak 2026-11-11), the rival host's rule: a live-only client (duel-inputs-2 + the duel-rules-6 ask, no
@@ -626,6 +628,18 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
       const m = match(snap.data(),requestedId);
       if (discoveredOpen !== undefined && discoveredOpen === terminal(m)) return fail('unavailable');
       if (c.operation === 'resume') return reply(m,true);
+      if (c.operation === FIGHT_STARTED_OPERATION) {
+        // FIGHT! has appeared (lib/leftBeforeFight): the first mark of a started duel-rules-10 match stores the host's time.
+        if (m.duel?.mode !== FIGHT_REPLAY_MODE) return fail('invalid_request');
+        const closedBy = !terminal(m) ? undefined : m.settlementReceipt?.leftBeforeFight === true ? LEFT_BEFORE_FIGHT_CLOSED_BY : m.settlementReceipt?.closedBy ?? (m.state === 'settled' ? undefined : m.state === 'expired' ? 'expired' : 'forfeit');
+        const answer = (isNew: boolean) => ({ schemaVersion: ARENA_MATCH_SCHEMA, matchId: m.matchId, ...fightMarkReply({ fightStartedAtMs: m.fightStartedAtMs }, isNew, closedBy) });
+        if (terminal(m)) return answer(false);
+        if (m.state !== 'active') return fail('invalid_state');
+        if (nowMs > m.expiresAtMs) return fail('match_expired');
+        if (!takesFightMark({ rulesId: m.duel.rulesId, fightStartedAtMs: m.fightStartedAtMs })) return answer(false);
+        tx.set(matchRef, { ...m, fightStartedAtMs: nowMs });
+        return answer(true);
+      }
       // forfeit-is-loss: a live match closed by its expiry answers a late settle exactly as before (match_expired); the loss is recorded.
       if (c.operation === 'settle' && m.state === 'expired' && m.duel?.mode === FIGHT_REPLAY_MODE && m.settlementReceipt?.countedAsLoss === true) return fail('match_expired');
       if (terminal(m)) return reply(m,true); // Durable replay does not inspect/release a newer match's lease.
@@ -642,6 +656,9 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         tx.set(matchRef,next); return reply(next);
       }
       let updates: Data = {}, receipt: Data;
+      // duel-rules-10 (ruleLeave): only until FIGHT! appeared.
+      const leave: LeaveRuling = c.operation === 'cancel' && m.state === 'active' && m.duel?.mode === FIGHT_REPLAY_MODE && c[LEFT_BEFORE_FIGHT_FIELD] === true && nowMs <= m.expiresAtMs
+        ? await ruleLeave(async path => (await read(firestore.doc(path))).data(), uid, 'arena', { rulesId: m.duel.rulesId, sinceMs: m.startedAtMs, fightStartedAtMs: m.fightStartedAtMs }, nowMs) : { free: false };
       let nextState: Match['state'];
       let duelOutcome: DuelReceipt | undefined, progression: HolobotProgressionEntry[] | undefined;
       let fightVerdict: FightReplayVerdict | undefined, mismatch: Record<string, unknown> | undefined;
@@ -652,8 +669,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         updates[field] = before + m.entryReceipt.amount;
         receipt = {matchId:m.matchId,outcome:'cancelled_before_start',refunded:true,refund:{method:m.entryReceipt.method,amount:m.entryReceipt.amount,balanceBefore:before,balanceAfter:updates[field]},settlement:null,closedAtMs:nowMs};
         nextState = nowMs > m.expiresAtMs ? 'expired' : 'cancelled';
-      } else if (c.operation === 'cancel' && m.state === 'active' && m.duel?.mode === FIGHT_REPLAY_MODE && c[LEFT_BEFORE_FIGHT_FIELD] === true
-        && nowMs <= m.expiresAtMs && leftBeforeFightInWindow(m.startedAtMs, nowMs)) {
+      } else if (leave.free) {
         // no-loss-before-fight (Pak 2026-11-11): a LIVE match left during its countdown, claimed within the window of its start (when
         // the fight is handed to the stage): cancelled with NO loss and the entry refunded in full, as a cancel before start. No
         // losses, no cap count, no daily-mission count, HP ledger untouched. Later than the window: the after-start forfeit loss below.
@@ -680,9 +696,9 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
           else {
             fightVerdict = fightPre.verdict!;
             // The rival input-log rule: a verified WIN sooner than ARENA_MIN_WIN_MS_LIVE after start changes nothing and may be
-            // resent after retryAfterMs; a loss is never too fast.
+            // resent after retryAfterMs; a loss is never too fast. duel-rules-10 has no shortest win (liveWinFloorMs).
             const sinceStart = nowMs - m.startedAtMs;
-            const winWaitMs = liveWinWaitMs(fightVerdict.receipt.endTick, sinceStart, ARENA_MIN_WIN_MS_LIVE);
+            const winWaitMs = liveWinWaitMs(fightVerdict.receipt.endTick, sinceStart, liveWinFloorMs(fightVerdict.receipt.rulesId, ARENA_MIN_WIN_MS_LIVE));
             if (fightVerdict.receipt.winner === 'player' && winWaitMs > 0) throw new ArenaError('too_fast', winWaitMs);
           }
         }
@@ -719,7 +735,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
           const firstWinRef = firestore.doc(`${FIRST_WIN_COLLECTION}/${uid}`);
           const firstWin = !!fightVerdict && won && withheld === undefined && firstWinAvailable((await read(firstWinRef)).data(), nowMs);
           const result = rewards(profile,m,{...c,combosCompleted:perf.combosCompleted,perfectDefenses:perf.perfectDefenses},nowMs,won,withheld,firstWin);
-          updates = withRankHealingReward(profile, result.updates);
+          updates = {...withRankHealingReward(profile, result.updates),...duelLessonUpdates(profile, fightVerdict?.lessonBits)};
           progression = result.progression;
           receipt = {matchId:m.matchId,outcome:result.outcome,refunded:false,settlement:result.settlement,report:{playerFinalHealth:finalHealth,opponentFinalHealth,combosCompleted:perf.combosCompleted,perfectDefenses:perf.perfectDefenses,
             ...(duelOutcome ? {resolverWinner:duelOutcome.winner} : {fightWinner:fightVerdict!.receipt.winner})},closedAtMs:nowMs};
@@ -775,6 +791,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
       match(next,m.matchId);
       tx.update(userRef,updates);
       tx.set(matchRef,next);
+      if (leave.record) tx.set(firestore.doc(leave.record.path),leave.record.data);
       tx.set(parentRef,{...parent,open:false,closedAtMs:nowMs});
       // early-progression-1: refunding the free starter entry gives the account its free entry back.
       if (receipt.outcome === 'cancelled_before_start' && m.entryReceipt.starterFree === true)

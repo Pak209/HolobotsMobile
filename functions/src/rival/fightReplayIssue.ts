@@ -8,7 +8,7 @@ import { boostStat, isIdentityModifiers, LiveMoveMinGain, liveMoveMinGain, LiveM
 import {
   beastArchetype, defaultAttrRules, defaultChaseRules, defaultRulesValues, defaultTempoRules, FIGHT_KIT_IDS, FightFighterDef, FightRules, FightRulesValues, isBeastId, KIT_IDS,
   kitFighter, RULES_SCHEMA, RULES_SCHEMA_4,
-  RULES_SCHEMA_5, RULES_SCHEMA_6, RULES_SCHEMA_7, RULES_SCHEMA_8, defaultPaceRules, defaultPhaseRules, defaultJumpRules, validateSigRules, type FightTempoRules, defaultGuardRules, defaultStaminaRules, FightGuardRules, rulesDocToJson6, rulesHash, validateRules,
+  RULES_SCHEMA_5, RULES_SCHEMA_6, RULES_SCHEMA_7, RULES_SCHEMA_8, defaultPaceRules, defaultPhaseRules, defaultJumpRules, defaultKoRules, RULES_SCHEMA_10, validateSigRules, type FightTempoRules, defaultGuardRules, defaultStaminaRules, FightGuardRules, rulesDocToJson6, rulesHash, validateRules,
 } from '../sim/fight/rules';
 import { RULES_SCHEMA_9 } from '../sim/fight/rules9';
 import { brainProfile, issuedProfile, issuedSkill, PROFILE_ROSTER_IDS, PROFILES_VERSION, RANKS } from '../sim/fight/profiles';
@@ -16,6 +16,7 @@ import type { FightProfile } from '../sim/fight/contracts';
 import { playerTraining, rivalScalePreset, scaledRivalStats, type FightStatLine } from '../lib/rivalScaling';
 import type { SignatureMoveRow } from '../lib/signatureMoves';
 import { issuedSignatureBlocks, RULES_9_SIM_READY, rules9HpScaleLights } from '../lib/rules9Issue';
+import { rules10Cpu, rules10Rows, RULES10_ATTRS, RULES10_GLOBALS, RULES10_PACE, RULES10_TEMPO } from '../lib/rules10Issue';
 
 /**
  * fight-host-1 issue side of rival-battle mode `input-log` (fight-flow brief C0, lane H1): turn the battle the ladder just
@@ -149,6 +150,14 @@ export function buildFightReplayIssue(input: {
   /** Signature Specials: side 1 is a PvP ghost of a real player (pvp-daily `kind: 'player'`), so its fighters carry their owner's
    * equipped Signature (opponent combatants' signatureMove). Absent = every CPU fighter's move entry is null. */
   ghostSignatures?: boolean;
+  /** duel-rules-10 (lib/rules10Issue): the client asked for it and the host switch is on (rules10Granted; the host also passes the older
+   * asks): an issue that carries the pace blocks adds the ko block and its rows, one health unit for every rank, the CPU's rates and
+   * the lesson bits. Without the pace blocks it changes nothing (the 10 -> 9 -> 8 -> 7 -> 6 fallback). */
+  knockout?: boolean;
+  /** duel-rules-10: the account's lessons so far (users/{uid}.duelLessons). */
+  lessonBits?: number;
+  /** duel-rules-10: the opponent is another player's Holobot: no lesson columns and no teaching beat, style only. */
+  playerOpponent?: boolean;
   encounter?: {kind:'expedition';runId:string;sectorId:string;ambush:'none'};
   readinessStart?: readonly {holobotId: string; readiness: number; cap: number; startSync: number}[];
 }): FightReplayIssueWire | null {
@@ -204,9 +213,15 @@ export function buildFightReplayIssue(input: {
     fighters: [...player.map(c => fighter(c, 0, c.holobotId)), ...opponent.map(c => fighter(c, 1, 'cpu-' + c.holobotId))],
   };
   if (input.hpScaleLights !== undefined) rules.hpScaleLights = input.hpScaleLights;
+  const rank = input.mentor ? 'Rookie' : fightRankForTier(input.tier);
+  const issueGuard = issueTempo && input.live === true && input.guardHold === true;
+  const issueStamina = issueGuard && input.staminaWind === true;
+  // duel-rules-9 (lib/rules9Issue): only on the ask, on top of a rules-8 issue (stamina block), and only while the server sim runs
+  // rules-9 (RULES_9_SIM_READY). The rules-9 fight length (Lite practice PRACTICE_PACE_LIGHTS_PM) scales the final hpScaleLights.
+  const issuePace = issueStamina && input.paceRules === true && RULES_9_SIM_READY;
+  const issueKo = issuePace && input.knockout === true;
   // rival-scaling-1: the CPU side as a same-level Holobot trained like the player (pair i with player fighter i, else the lead)
   if (input.rivalScale) {
-    const rank = input.mentor ? 'Rookie' : fightRankForTier(input.tier);
     const mine = rules.fighters.filter(f => f.side === 0);
     let i = 0;
     for (const f of rules.fighters) {
@@ -215,7 +230,7 @@ export function buildFightReplayIssue(input: {
       const level = Math.max(1, Math.floor(pc.level ?? 1));
       const training = playerTraining({ holobotId: pc.holobotId, level, maxHealth: pf.maxHp, attack: pf.attack, defense: pf.defense, speed: pf.speed ?? 0, special: pf.special ?? 0 }, input.rivalScale.exclude);
       const beast: FightStatLine = { maxHealth: f.maxHp, attack: f.attack, defense: f.defense, speed: f.speed ?? 0, special: f.special ?? 0 };
-      const s = scaledRivalStats(oc.holobotId, level, training, rank, beast);
+      const s = scaledRivalStats(oc.holobotId, level, training, rank, beast, issueKo ? { hpPm: 1000, atkPm: 1000 } : undefined);
       if (!s) continue;
       // a CPU that comes in hurt (an expedition beast carried between sectors) keeps its HP fraction on the new scale
       const hp = f.hp >= f.maxHp ? s.maxHealth : f.hp <= 0 ? 0 : Math.max(1, Math.floor(f.hp * s.maxHealth / f.maxHp));
@@ -224,40 +239,39 @@ export function buildFightReplayIssue(input: {
     }
     if (input.hpScaleLights === undefined) rules.hpScaleLights = rivalScalePreset(rank).lights;
   }
-  const issueGuard = issueTempo && input.live === true && input.guardHold === true;
-  const issueStamina = issueGuard && input.staminaWind === true;
-  // duel-rules-9 (lib/rules9Issue): only on the ask, on top of a rules-8 issue (stamina block), and only while the server sim runs
-  // rules-9 (RULES_9_SIM_READY). The rules-9 fight length (Lite practice PRACTICE_PACE_LIGHTS_PM) scales the final hpScaleLights.
-  const issuePace = issueStamina && input.paceRules === true && RULES_9_SIM_READY;
-  if (issuePace) rules.hpScaleLights = rules9HpScaleLights(rules.hpScaleLights, input.mentor ? 'Rookie' : fightRankForTier(input.tier));
+  if (issueKo) Object.assign(rules, RULES10_GLOBALS);
+  else if (issuePace) rules.hpScaleLights = rules9HpScaleLights(rules.hpScaleLights, rank);
   try { validateRules(rules); } catch { return null; }
   if (!rules.fighters.some(f => f.side === 0 && f.hp > 0)) return null;
   const chase = input.chase ? defaultChaseRules() : null;
-  const attrs = issueAttrs ? { ...defaultAttrRules(), ...(input.live === true ? { specialOpenPm: LIVE_SPECIAL_OPEN_PM } : {}) } : null;
+  const attrs = issueAttrs ? { ...defaultAttrRules(), ...(input.live === true ? { specialOpenPm: LIVE_SPECIAL_OPEN_PM } : {}), ...(issueKo ? RULES10_ATTRS : {}) } : null;
   // duel-rules-9 blocks: pace, phase and jump are ALWAYS issued together (server rule: a rules-9 issue never omits one; the copied
   // sim keeps them optional on the document); sig = the per-fighter move block (side 0 = the player's stored equipped Signature;
   // side 1 = null for every CPU, the owner's block for a PvP ghost), only when some fighter has one.
-  let rules9: Pick<FightTempoRules, 'pace' | 'phase' | 'jump' | 'sig'> | null = null;
+  let rules9: Pick<FightTempoRules, 'pace' | 'phase' | 'jump' | 'sig' | 'ko'> | null = null;
   if (issuePace) {
     const moves = issuedSignatureBlocks({ rules, fighters: rules.fighters, player, opponent, ghostOwners: input.ghostSignatures === true });
     const sig = moves ? { moves } : null;
     if (sig) { try { validateSigRules(sig, rules.fighters.length); } catch { return null; } }
-    rules9 = { pace: defaultPaceRules(), phase: defaultPhaseRules(), jump: defaultJumpRules(), ...(sig ? { sig } : {}) };
+    rules9 = { pace: { ...defaultPaceRules(), ...(issueKo ? RULES10_PACE : {}) }, phase: defaultPhaseRules(), jump: defaultJumpRules(), ...(sig ? { sig } : {}),
+      ...(issueKo ? { ko: defaultKoRules(rules10Rows([...player, ...opponent].map((c, i) => ({ side: rules.fighters[i].side, holobotId: c.holobotId })), rank, input.playerOpponent !== true)) } : {}) };
   }
-  const tempo: FightTempoRules | null = issueTempo ? { ...defaultTempoRules(), ...(issueGuard ? { guard: liveGuardRules() } : {}), ...(issueStamina ? { stamina: defaultStaminaRules() } : {}), ...(rules9 ?? {}) } : null;
+  const tempo: FightTempoRules | null = issueTempo ? { ...defaultTempoRules(), ...(issueKo ? RULES10_TEMPO : {}), ...(issueGuard ? { guard: liveGuardRules() } : {}), ...(issueStamina ? { stamina: defaultStaminaRules() } : {}), ...(rules9 ?? {}) } : null;
   const hash = rulesHash(rules, chase, attrs, tempo);
   const lead = opponent[0].holobotId;
   return {
     mode: FIGHT_REPLAY_MODE, schemaVersion: FIGHT_RECEIPT_SCHEMA, inputsSchema: FIGHT_INPUTS_SCHEMA, simVersion: FIGHT_SIM_VERSION,
-    rulesId: `${tempo?.pace ? RULES_SCHEMA_9 : tempo?.stamina ? RULES_SCHEMA_8 : tempo?.guard ? RULES_SCHEMA_7 : tempo ? RULES_SCHEMA_6 : attrs ? RULES_SCHEMA_5 : chase ? RULES_SCHEMA_4 : RULES_SCHEMA}:${input.battleId}`, rulesHash: hash,
+    rulesId: `${tempo?.ko ? RULES_SCHEMA_10 : tempo?.pace ? RULES_SCHEMA_9 : tempo?.stamina ? RULES_SCHEMA_8 : tempo?.guard ? RULES_SCHEMA_7 : tempo ? RULES_SCHEMA_6 : attrs ? RULES_SCHEMA_5 : chase ? RULES_SCHEMA_4 : RULES_SCHEMA}:${input.battleId}`, rulesHash: hash,
     rules: rulesDocToJson6(rules, chase, attrs, tempo) as unknown as FightReplayIssueWire['rules'],
     seed: input.seed, playerSide: 0,
     player: { roster: player.map(c => ({ fighterId: c.holobotId, holobotId: c.holobotId })) },
     cpu: {
-      side: 1, rank: issuedSkill(input.mentor ? 'Rookie' : fightRankForTier(input.tier)), profile: input.staminaWind === true ? cpuIssueProfile(profileOf(lead)) : issuedProfile(brainProfile(profileOf(lead))),
+      side: 1, rank: issuedSkill(rank), profile: input.staminaWind === true ? cpuIssueProfile(profileOf(lead)) : issuedProfile(brainProfile(profileOf(lead))),
       roster: opponent.map(c => ({ fighterId: 'cpu-' + c.holobotId, holobotId: c.holobotId, profile: profileOf(c.holobotId) })),
+      ...(issueKo ? rules10Cpu(rank, input.lessonBits ?? 0, input.playerOpponent !== true) : {}),
     },
     profilesVersion: PROFILES_VERSION,
+    ...(issueKo ? { lessonBits: input.lessonBits ?? 0 } : {}),
     ...(input.readinessStart ? { readinessStart: [...input.readinessStart] } : {}),
     ...(input.encounter ? { encounter: input.encounter } : {}),
   };
