@@ -6,6 +6,7 @@ import {db} from '../admin';
 import {readTravelSquad} from '../acquisition/captureOwnership';
 import {arenaOpen,duelOpen} from '../lib/healingGuards';
 import {RepairError} from '../lib/repairItems';
+import {typedReason} from '../lib/typedReason';
 import {healthRows,Vitals} from '../lib/rivalHealth';
 import {commitVitals,effectiveVitals} from '../lib/autoHeal';
 import {buildPlayerCombatants,readOpenBattles} from '../lib/rivalLadder';
@@ -85,5 +86,5 @@ export async function transactDuelHealing(firestore:Firestore,uid:string,raw:unk
 export const duelHealingHost=onCall(async request=>{
  if(!request.auth)throw new HttpsError('unauthenticated','Sign in.');
  try{return await transactDuelHealing(db,request.auth.uid,request.data);}
- catch(e){throw new HttpsError('failed-precondition',(e as Error).message,{rejectionCode:(e as RepairError).code??(e as Error).message});}
+ catch(e){const reason=typedReason(e);if(reason===null)throw e;throw new HttpsError('failed-precondition',reason,{rejectionCode:reason});}
 });
