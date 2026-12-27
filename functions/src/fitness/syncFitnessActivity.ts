@@ -52,7 +52,6 @@ function parseRequest(data: unknown): SyncFitnessActivityRequest {
     expAwarded: optionalNumber(raw.expAwarded),
     holobotName: typeof raw.holobotName === "string" ? raw.holobotName : undefined,
     holosAwarded: optionalNumber(raw.holosAwarded),
-    retry: raw.retry === true,
     sessionIncrement: optionalNumber(raw.sessionIncrement),
     stepsTotal: optionalNumber(raw.stepsTotal) ?? 0,
     syncPointsAwarded: optionalNumber(raw.syncPointsAwarded),
@@ -93,7 +92,7 @@ export const syncFitnessActivity = onCall(async (request): Promise<SyncFitnessAc
     const dayRef = (day: string) => db.doc(`users/${uid}/fitness_daily/${day}`);
     const dailyRef = dayRef(date);
     const [dailySnapshot, ...otherDays] = await Promise.all(
-      [date, ...(activityId ? fitnessReplayDays(date, received.date, nowMs, received.retry) : [])].map((day) => transaction.get(dayRef(day))),
+      [date, ...(activityId ? fitnessReplayDays(date, received.date, nowMs) : [])].map((day) => transaction.get(dayRef(day))),
     );
 
     const userData = userSnapshot.data() ?? {};
