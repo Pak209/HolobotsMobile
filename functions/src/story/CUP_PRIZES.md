@@ -69,6 +69,10 @@ Unity never sees the field: its client sends no `prizeSchema`, so the reply stay
 
 `next` is null when every tier is open. `listings` holds only the open tiers.
 
+Each `part` listing's `details` also names the part's boosts (additive, decimal strings): `boostAttack`, `boostDefense`,
+`boostSpeed`, `boostSpecial`, `boostHealth`, from `lib/partStats.ts`. The duel has no SPECIAL stat yet, so that one changes
+nothing in a fight. See `vendors/partBoostDetails.ts`.
+
 `purchaseMarketplacePart` checks the tier before Holos, on the server: a locked part is refused with `failed-precondition`,
 `details.rejectionCode: 'part_locked'`, message `Win the Starter Cup to unlock this part.` Nothing is charged.
 Malformed `storyFlags` refuses with `unavailable`; the Workshop catalog fails closed the same way.
