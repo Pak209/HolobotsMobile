@@ -3,7 +3,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { fakeDb } from './lib/fake-firestore.mjs';
 const require = createRequire(import.meta.url);
+const db = fakeDb(), adminPath = require.resolve('../lib/admin.js');
+require.cache[adminPath] = { id: adminPath, filename: adminPath, loaded: true, exports: { auth: {}, db } };
+const { useEnergyRefill } = require('../lib/economy/useEnergyRefill.js');
 const R = require('../lib/lib/energyRegen.js');
 
 const MIN = 60 * 1000;
@@ -171,4 +175,12 @@ test('Firestore-shaped stored times are read (Timestamp-like toMillis, Date, ISO
   assert.equal(R.readTimeMs(new Date(ms)), ms);
   assert.equal(R.readTimeMs('2026-10-23T20:00:00Z'), ms);
   assert.equal(R.readTimeMs('garbage'), null);
+});
+
+test('Energy Refill: two taps spend one refill; a full account keeps it', async () => {
+  db.put('users/tap', { dailyEnergy: 20, maxDailyEnergy: 100, energyRefills: 2 });
+  const tap = () => useEnergyRefill.run({ auth: { uid: 'tap', token: {} }, data: {} });
+  assert.deepEqual(await tap(), { dailyEnergy: 100, energyRefills: 1 });
+  await assert.rejects(tap, (error) => error.code === 'failed-precondition');
+  assert.equal(db.read('users/tap').energyRefills, 1);
 });

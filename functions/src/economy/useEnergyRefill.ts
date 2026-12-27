@@ -19,7 +19,13 @@ export const useEnergyRefill = onCall(
         throw new HttpsError("not-found", "User profile not found.");
       }
 
-      const updates = buildEnergyRefillUpdates(snapshot.data() ?? {});
+      // A second tap or a repeated call must not eat a second refill: a full account keeps it (the desktop rule, lib/desktopItems.ts canUse).
+      const profile = snapshot.data() ?? {};
+      if (Number(profile.dailyEnergy || 0) >= (Number(profile.maxDailyEnergy || 100) || 100)) {
+        throw new HttpsError("failed-precondition", "Energy is already full.");
+      }
+
+      const updates = buildEnergyRefillUpdates(profile);
       if (!updates) {
         throw new HttpsError("failed-precondition", "No Energy Refills available.");
       }
