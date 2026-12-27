@@ -41,23 +41,52 @@ export const FITNESS_LATE_SYNC_DAYS = 25;
 const MAX_ZONE_AHEAD_MS = 14 * 60 * 60 * 1000;
 
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+const dayBefore = (day: string): string => utcDay(Date.parse(`${day}T00:00:00.000Z`) - DAY_MS);
+
+function isRealDay(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+  const atMs = Date.parse(`${value}T00:00:00.000Z`);
+  return Number.isFinite(atMs) && utcDay(atMs) === value;
+}
 
 /**
  * The fitness_daily day a request counts for: the device's own day when it is a real one that is current
- * somewhere on Earth or at most FITNESS_LATE_SYNC_DAYS back, otherwise the host's day. It never refuses, so a
- * wrong device clock or calendar still syncs, inside that day's session cap.
+ * somewhere on Earth, at most FITNESS_LATE_SYNC_DAYS back and not before the account existed, otherwise the
+ * host's day. It never refuses, so a wrong device clock or calendar still syncs, inside that day's session cap.
+ *
+ * `accountCreatedMs`: the creation time Firestore keeps with the users/{uid} document. The syncs read that
+ * document anyway, no client can set the time, and no workout syncs without the document. One day of slack covers
+ * a pilot whose local day is behind the host's. Without a time only the window applies.
  */
-export function resolveFitnessDay(value: unknown, nowMs: number): string {
-  const hostDay = utcDay(nowMs);
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    return hostDay;
+export function resolveFitnessDay(value: unknown, nowMs: number, accountCreatedMs?: number): string {
+  if (!isRealDay(value)) {
+    return utcDay(nowMs);
   }
-  const atMs = Date.parse(`${value}T00:00:00.000Z`);
-  const isRealDay = Number.isFinite(atMs) && utcDay(atMs) === value;
   const inWindow =
     value >= utcDay(nowMs - FITNESS_LATE_SYNC_DAYS * DAY_MS) &&
     value <= utcDay(nowMs + MAX_ZONE_AHEAD_MS);
-  return isRealDay && inWindow ? value : hostDay;
+  const accountExisted = accountCreatedMs === undefined || value >= utcDay(accountCreatedMs - DAY_MS);
+  return inWindow && accountExisted ? value : utcDay(nowMs);
+}
+
+/**
+ * The other fitness_daily days that can already hold the id of a workout counted for `day`: a retry can carry
+ * the next date (the phone dates each send), or be placed on the next host day. `sent` is the device's own day.
+ */
+export function fitnessReplayDays(day: string, sent: unknown, nowMs: number): string[] {
+  const hostDay = utcDay(nowMs);
+  const days = new Set([dayBefore(day), hostDay, dayBefore(hostDay), ...(isRealDay(sent) ? [sent] : [])]);
+  days.delete(day);
+  return [...days];
+}
+
+/** True when a fitness_daily document already holds this workout id. Workout ids never repeat between days. */
+export function hasProcessedActivity(dailyData: Record<string, unknown> | undefined, activityId: string): boolean {
+  const activities = dailyData?.processedActivityIds as Record<string, unknown> | undefined;
+  const events = dailyData?.processedWorkoutEvents as Record<string, unknown> | undefined;
+  return Boolean(activityId && (activities?.[activityId] || events?.[activityId]));
 }
 
 export type SyncFitnessActivityRequest = {

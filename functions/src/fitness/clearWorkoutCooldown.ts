@@ -28,9 +28,14 @@ export const clearWorkoutCooldown = onCall(async (request): Promise<ClearCooldow
     throw new HttpsError("invalid-argument", "A yyyy-mm-dd date is required.");
   }
 
-  const dailyRef = db.doc(`users/${uid}/fitness_daily/${resolveFitnessDay(date, Date.now())}`);
-
   return db.runTransaction(async (transaction) => {
+    const userSnapshot = await transaction.get(db.doc(`users/${uid}`));
+    if (!userSnapshot.exists) {
+      throw new HttpsError("not-found", "User profile not found.");
+    }
+
+    const day = resolveFitnessDay(date, Date.now(), userSnapshot.createTime?.toMillis());
+    const dailyRef = db.doc(`users/${uid}/fitness_daily/${day}`);
     const snapshot = await transaction.get(dailyRef);
     const dailyData = snapshot.data() ?? {};
     const sessionsCompleted = Math.min(
