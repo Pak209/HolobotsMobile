@@ -104,13 +104,13 @@ async function handleDeleteUserAccount(request: CallableRequest): Promise<{ succ
   try {
     await deleteUserData(db, uid);
   } catch (error) {
-    throw new HttpsError("internal", "Failed to remove Firestore profile data.");
+    throw new HttpsError("internal", "Some of your data could not be deleted yet. Please try again.");
   }
 
   try {
     await auth.deleteUser(uid);
   } catch (error) {
-    throw new HttpsError("internal", "Failed to remove the Firebase Authentication account.");
+    throw new HttpsError("internal", "Your login could not be deleted yet. Please try again.");
   }
 
   return { success: true };

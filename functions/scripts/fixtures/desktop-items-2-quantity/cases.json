@@ -73,10 +73,10 @@
           "affordable": true,
           "useMode": "repair",
           "canUse": true,
-          "description": "Host-owned healing item. Choose a squad Holobot."
+          "description": "Restores 25% of one squad Holobot's health. Not in the Arena."
         }
       },
-      "replySha256": "596b887682de68728822e34b15524a3d80bbd181c485b6ab59f2cfae8ef11b84",
+      "replySha256": "3ea420d991e24c93357ccac5c70ce175029ae68fcd8d99460e3fcfc90e346a5e",
       "updates": {
         "emergencyPatches": 7,
         "holosTokens": 99500
@@ -140,10 +140,10 @@
           "affordable": true,
           "useMode": "repair",
           "canUse": true,
-          "description": "Host-owned healing item. Choose a squad Holobot."
+          "description": "Restores 50% of one squad Holobot's health. Not in the Arena."
         }
       },
-      "replySha256": "7b306546841a78e70f5c37f488176a5f4ea010a8cbad0a9d3360901a387d5d0a",
+      "replySha256": "72ee9c251ac8f13e31a53a51be9332035497b6626e9b98683930ed1c59fe5e04",
       "updates": {
         "itemStocks": {
           "repair_kit": 2,
@@ -210,10 +210,10 @@
           "affordable": true,
           "useMode": "repair",
           "canUse": true,
-          "description": "Host-owned healing item. Choose a squad Holobot."
+          "description": "Fully restores one squad Holobot's health. Not in the Arena."
         }
       },
-      "replySha256": "38ff03b637b3807541ba8a568601ed80f4c211c2223569d198d177c1cc683597",
+      "replySha256": "21fa9c7b7158e4d2c35ed2eda3c0f7a16e5bea0f07e5df42837966c448a67543",
       "updates": {
         "itemStocks": {
           "repair_kit": 1,
@@ -280,10 +280,10 @@
           "affordable": false,
           "useMode": "repair",
           "canUse": true,
-          "description": "Host-owned healing item. Choose a squad Holobot."
+          "description": "Restores 50% of one squad Holobot's health. Not in the Arena."
         }
       },
-      "replySha256": "9f6bd690ebae9b82febc62add08f1cd5e827abca8963a29bbf08c91b11c3eb56",
+      "replySha256": "6495268887a9d4edd8b41d9efbe8bb599f3f4d4279f361bb7669536f514aadaf",
       "updates": {
         "itemStocks": {
           "repair_kit": 5,
@@ -350,10 +350,10 @@
           "affordable": true,
           "useMode": "repair",
           "canUse": true,
-          "description": "Host-owned healing item. Choose a squad Holobot."
+          "description": "Restores 25% of one squad Holobot's health. Not in the Arena."
         }
       },
-      "replySha256": "8a0f754033002996bb4e1464d2dfe94b216ff918ef9449f25a1bf6b051eab87e",
+      "replySha256": "762bfe5b112cb43c8d7e7a61fd895d01b0d52e5ab15fdcb32c1b0c370df8539e",
       "updates": {
         "emergencyPatches": 999,
         "holosTokens": 99500
@@ -413,10 +413,10 @@
           "affordable": true,
           "useMode": "repair",
           "canUse": true,
-          "description": "Host-owned healing item. Choose a squad Holobot."
+          "description": "Restores 50% of one squad Holobot's health. Not in the Arena."
         }
       },
-      "replySha256": "28212db94212dbc0d0ae28044f144414a20761124d38364c4402d735f936e3d5",
+      "replySha256": "7522e8de25066cd84c0cbbfc2b48876106d9cec49e52203c0c93743c21539585",
       "updates": {
         "itemStocks": {
           "repair_kit": 3
@@ -483,7 +483,7 @@
           "affordable": true,
           "useMode": "repair",
           "canUse": true,
-          "description": "Host-owned healing item. Choose a squad Holobot."
+          "description": "Restores 25% of one squad Holobot's health. Not in the Arena."
         },
         "alreadyProcessed": true
       }
@@ -1330,10 +1330,10 @@
           "affordable": true,
           "useMode": "repair",
           "canUse": true,
-          "description": "Host-owned healing item. Choose a squad Holobot."
+          "description": "Restores 25% of one squad Holobot's health. Not in the Arena."
         }
       },
-      "replySha256": "ece563f65e77a6645ed585738ef10f24707514d18e18d198143233bd29f0d794",
+      "replySha256": "6c92c41e797e1f7126161e6225d237cf4eceb762e78e5c8d8c89f562f4a15b78",
       "updates": {
         "emergencyPatches": 3,
         "holosTokens": 99900
@@ -1392,10 +1392,10 @@
           "affordable": true,
           "useMode": "repair",
           "canUse": true,
-          "description": "Host-owned healing item. Choose a squad Holobot."
+          "description": "Restores 50% of one squad Holobot's health. Not in the Arena."
         }
       },
-      "replySha256": "f5dbbd2d767a5b7b14e6505bc0653bf1feec23c4cf1db6112cfe814ed42ab6fc",
+      "replySha256": "fe2ddb91c05ead0b9fe47958a1c9d2f450a4eae22fc10a8f458b6eb8f08a55ab",
       "updates": {
         "itemStocks": {
           "repair_kit": 2,
@@ -1457,10 +1457,10 @@
           "affordable": true,
           "useMode": "repair",
           "canUse": true,
-          "description": "Host-owned healing item. Choose a squad Holobot."
+          "description": "Fully restores one squad Holobot's health. Not in the Arena."
         }
       },
-      "replySha256": "0dcf5e5f1489732a16b71871ce75508a6d21732220e1eab92e7cd32110b33169",
+      "replySha256": "8c7bd6a316f5dd9859f00e70a7b7fc1c28ac605c940ad20f93a5de01111af073",
       "updates": {
         "itemStocks": {
           "repair_kit": 1,
@@ -1516,10 +1516,10 @@
           "affordable": true,
           "useMode": "energy",
           "canUse": true,
-          "description": "Refills account training energy. Does not heal a Holobot."
+          "description": "Fills your training energy to its maximum. It heals nobody."
         }
       },
-      "replySha256": "f1b0aa59a2daaf5c2352234c1b5f480b6977f93dafc143773579181d22ea5d3b",
+      "replySha256": "e042c0e5d2910256a7b9afaa9e718efd955e32ceb6e393662b5deebf0122b09c",
       "updates": {
         "holosTokens": 99800,
         "energyRefills": 2
@@ -1602,10 +1602,10 @@
           "affordable": true,
           "useMode": "repair",
           "canUse": true,
-          "description": "Host-owned healing item. Choose a squad Holobot."
+          "description": "Restores 25% of one squad Holobot's health. Not in the Arena."
         }
       },
-      "replySha256": "e2e146a7ce4e834f66aff15a479e99da351cccac2bb0a74b06005455faa00e01",
+      "replySha256": "491f9da677d3220a0e5e3cd1898a865c0fbd930ab4fff84e6c1d836c981e02e6",
       "updates": {
         "emergencyPatches": 1000,
         "holosTokens": 99900
