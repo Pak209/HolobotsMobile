@@ -268,3 +268,43 @@ test('the replay check reads one more day in the usual case, and none for a sync
   await p.pause();
   assert.deepEqual(reads.map((path) => path.split('/')[3] ?? 'profile').sort(), [TODAY, 'profile']);
 });
+
+// SYNC BOOST: "+20% EXP" on phone workouts, by the switch saved in the profile.
+const fresh = (t, value) => { mock.timers.reset(); const p = pilot(t); if (value !== undefined) setBoost(p, value); return p; };
+const setBoost = (p, value) => { p.user().rewardSystem = { syncBoostEnabled: value }; };
+const expOf = (user) => user.holobots[0].experience;
+/** What useWorkout.ts asks for: Math.round(km * 280 * multiplier). */
+const asked = (metres, multiplier) => Math.round((metres / 1000) * 280 * multiplier);
+
+test('SYNC BOOST on: a phone workout pays exactly what the app shows, 20 % more EXP and nothing else', async (t) => {
+  for (const metres of [1000, 1234, 435.9, 2500.7, 0]) {
+    const on = fresh(t, true), off = fresh(t, false);
+    const a = await on.phone({ distanceMeters: metres, expAwarded: asked(metres, 1.2) }), b = await off.phone({ distanceMeters: metres, expAwarded: asked(metres, 1) });
+    assert.equal(expOf(on.user()), asked(metres, 1.2), `${metres} m`);
+    assert.equal(on.user().holosTokens, off.user().holosTokens); assert.equal(on.user().syncPoints, off.user().syncPoints); assert.equal(a.awardedDelta, b.awardedDelta);
+  }
+  assert.equal(asked(1000, 1.2), 336);
+});
+
+test('SYNC BOOST: the saved switch decides, never the request', async (t) => {
+  for (const value of [undefined, false, 'true', 1, null]) {
+    const p = fresh(t, value);
+    await p.phone({ expAwarded: 336, syncBoostEnabled: true, rewardSystem: { syncBoostEnabled: true } });
+    assert.equal(expOf(p.user()), 280, String(value));
+  }
+  const p = fresh(t, true);
+  await p.phone({ expAwarded: 99_999 });
+  assert.equal(expOf(p.user()), 336, 'the raised limit still holds');
+});
+
+test('SYNC BOOST: the day keeps its four sessions, the limit of one workout rises by the same fifth, the watch is as before', async (t) => {
+  const p = fresh(t, true);
+  for (let n = 0; n < 5; n += 1) await p.phone({ expAwarded: 336 });
+  assert.equal(expOf(p.user()), 4 * 336);
+  for (const [value, limit] of [[true, 14_400], [false, 12_000]]) {
+    const far = fresh(t, value); await far.phone({ distanceMeters: 60_000, expAwarded: 99_999 });
+    assert.equal(expOf(far.user()), limit);
+  }
+  const w = fresh(t, true);
+  assert.equal((await w.watch({ expEarned: 336 })).results[0].exp, 280);
+});

@@ -24,7 +24,7 @@ import {
   getSyncRank,
   normalizeUserHolobot,
 } from "./progression";
-import { clampWorkoutReward } from "../shared/workoutRewardLimits";
+import { clampWorkoutReward, EXP_PER_KM, MAX_SESSION_DISTANCE_METERS, MAX_SESSION_EXP } from "../shared/workoutRewardLimits";
 import type { ReadinessAward } from "./syncReadiness";
 
 export const STEPS_PER_SYNC_POINT = 1000;
@@ -121,6 +121,20 @@ export type FitnessSyncOutcome = {
   userUpdates: Record<string, unknown> | null;
 };
 
+/** SYNC BOOST, the switch on the training panel: "+20% EXP" on phone workouts. */
+export const SYNC_BOOST_EXP_MULTIPLIER = 1.2;
+
+/** The switch as the profile holds it. The request has no say in it. */
+export function syncBoostOn(userData: Record<string, unknown>): boolean {
+  return (userData.rewardSystem as { syncBoostEnabled?: unknown } | null | undefined)?.syncBoostEnabled === true;
+}
+
+/** The most EXP one workout pays with SYNC BOOST: the app's own formula and rounding (useWorkout.ts calculateRewards). */
+function boostedExpCeiling(distanceMeters: number | undefined): number {
+  const km = Math.min(Math.max(0, Number(distanceMeters) || 0), MAX_SESSION_DISTANCE_METERS) / 1000;
+  return Math.round(Math.min(km * EXP_PER_KM, MAX_SESSION_EXP) * SYNC_BOOST_EXP_MULTIPLIER);
+}
+
 function toIsoString(value?: { toDate?: () => Date } | string | null): string | null {
   if (!value) {
     return null;
@@ -149,6 +163,8 @@ function calculateAwardDelta(previousStepsSynced: number, incomingStepsTotal: nu
  *
  * - claimed rewards count only with a counted session (other syncs pay new steps),
  *   clamped to the session-formula ceiling;
+ * - with SYNC BOOST on (`syncBoost`, from the profile) the EXP ceiling is 20 % higher; every other ceiling and the
+ *   daily cap stay;
  * - activity metrics (steps/distance/minutes) are bounded to plausible values;
  * - a session completion past the daily cap awards nothing;
  * - the cooldown is computed server-side (client value is ignored).
@@ -157,6 +173,7 @@ export function sanitizeFitnessSyncRequest(
   dailyData: Record<string, unknown>,
   request: SyncFitnessActivityRequest,
   now: Date,
+  syncBoost = false,
 ): SyncFitnessActivityRequest {
   const sessionIncrement = Math.min(1, Math.max(0, Math.floor(request.sessionIncrement ?? 0)));
   if (sessionIncrement === 0) {
@@ -174,6 +191,10 @@ export function sanitizeFitnessSyncRequest(
     expEarned: request.expAwarded,
   });
 
+  const exp = syncBoost
+    ? Math.min(Math.max(0, Math.floor(request.expAwarded ?? 0)), boostedExpCeiling(request.distanceMeters))
+    : clamped.exp;
+
   const nextSessionsCompleted = Math.min(
     DAILY_WORKOUT_CAP,
     previousSessionsCompleted + sessionIncrement,
@@ -189,7 +210,7 @@ export function sanitizeFitnessSyncRequest(
     date: request.date,
     distanceMeters: clamped.distanceMeters,
     eventId: request.eventId,
-    expAwarded: capReached ? 0 : request.expAwarded === undefined ? undefined : clamped.exp,
+    expAwarded: capReached ? 0 : request.expAwarded === undefined ? undefined : exp,
     holobotName: request.holobotName,
     holosAwarded: capReached ? 0 : request.holosAwarded === undefined ? undefined : clamped.holos,
     // When the cap is reached, force the explicit award to zero so the

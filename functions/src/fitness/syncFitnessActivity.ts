@@ -20,6 +20,7 @@ import {
   hasProcessedActivity,
   resolveFitnessDay,
   sanitizeFitnessSyncRequest,
+  syncBoostOn,
   type SyncFitnessActivityRequest,
   type SyncFitnessActivityResponse,
 } from "../lib/fitnessSyncOutcome";
@@ -98,7 +99,7 @@ export const syncFitnessActivity = onCall(async (request): Promise<SyncFitnessAc
     const dailyData = otherDays.some((day) => hasProcessedActivity(day.data(), activityId))
       ? { ...storedDay, processedActivityIds: { ...storedDay.processedActivityIds, [activityId]: true } }
       : storedDay;
-    const sanitized = sanitizeFitnessSyncRequest(dailyData, parsed, new Date(nowMs));
+    const sanitized = sanitizeFitnessSyncRequest(dailyData, parsed, new Date(nowMs), syncBoostOn(userData));
     const outcome = computeFitnessSyncOutcome(userData, dailyData, sanitized);
 
     if (outcome.alreadyProcessed || !outcome.userUpdates) {
