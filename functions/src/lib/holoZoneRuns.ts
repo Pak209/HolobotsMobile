@@ -209,7 +209,18 @@ export type HoloZoneSettlement = {
   payoutWithheld?: PayoutWithheld;
 };
 
-export type HoloZoneRunRecord = HoloZoneRunView & {
+/**
+ * What a boss run did with its Repair Kit, stored with the settlement and replayed. Absent on a run without a boss defeat and on
+ * runs settled before this shipped. holozone-run-2 only (lib/holoZoneWire.ts).
+ */
+export type BossKitFields = {
+  /** 1 = this settle paid the kit, 0 = it paid none. */
+  bossRepairKitsGranted?: number;
+  /** Set only when the daily kit limit (LEGACY_PAYOUT_CAPS.zoneKits) alone held the kit back. */
+  bossRepairKitWithheld?: "daily_cap";
+};
+
+export type HoloZoneRunRecord = HoloZoneRunView & BossKitFields & {
   /** Set when a later issue superseded the run before it was settled (it can no longer settle). */
   closedAtMs: number | null;
   settlement: HoloZoneSettlement | null;
@@ -376,7 +387,7 @@ export function viewOf(r: HoloZoneRunRecord): HoloZoneRunView {
 export type HoloZoneStatusReply = { schemaVersion: typeof HOLOZONE_SCHEMA; run: HoloZoneRunView | null; duel?: CourtDuelWire | FightReplayIssueWire };
 /** rival-health-1: `playerCombatants` only on an issue that carried `healthSchema` (the rival-battle-3 player shape + currentHealth). */
 export type HoloZoneIssueReply = { schemaVersion: typeof HOLOZONE_SCHEMA } & HoloZoneRunView & { playerCombatants?: (PlayerCombatantSnapshot & { currentHealth: number })[]; duel?: CourtDuelWire | FightReplayIssueWire };
-export type HoloZoneSettleReply = {
+export type HoloZoneSettleReply = BossKitFields & {
   schemaVersion: typeof HOLOZONE_SCHEMA;
   runId: string;
   /** True for a duplicate settle: the stored ruling is replayed and nothing is written. */
@@ -576,7 +587,8 @@ export function settleHoloZoneRun(
   const run = runs[index];
   if (run.settlement) {
     return { userUpdates: {}, doc: null, reply: { schemaVersion: HOLOZONE_SCHEMA, runId: run.runId, alreadyProcessed: true, settlement: structuredClone(run.settlement), progression: (run.progression ?? []).map((row) => ({ ...row })), holosGranted: run.holosGranted ?? 0, blueprintFragmentsGranted: run.blueprintFragmentsGranted ?? 0,
-      ...(run.winBonus ? { winBonus: { ...run.winBonus } } : {}), ...(run.firstWinOfDay ? { firstWinOfDay: firstWinWire(run.firstWinOfDay) } : {}) } };
+      ...(run.winBonus ? { winBonus: { ...run.winBonus } } : {}), ...(run.firstWinOfDay ? { firstWinOfDay: firstWinWire(run.firstWinOfDay) } : {}),
+      ...(run.bossRepairKitsGranted !== undefined ? { bossRepairKitsGranted: run.bossRepairKitsGranted } : {}), ...(run.bossRepairKitWithheld ? { bossRepairKitWithheld: run.bossRepairKitWithheld } : {}) } };
   }
   if (run.closedAtMs !== null) throw new HoloZoneError("run_closed");
   if (nowMs > run.expiresAtMs) throw new HoloZoneError("run_expired");
@@ -625,8 +637,13 @@ export function settleHoloZoneRun(
     if (itemStocks === null) throw new HoloZoneError("unavailable");
     userUpdates.itemStocks = itemStocks;
   }
-  const next = runs.map((r, i) => (i === index ? { ...r, settlement, progression: award.progression, holosGranted, blueprintFragmentsGranted, ...(winBonus ? { winBonus } : {}), ...(day ? { firstWinOfDay: day } : {}) } : r));
-  if (command.bossDefeated && !expWithheld && !payoutWithheld && !kitWithheld) Object.assign(userUpdates, healingDelta(profile,"item.repair_kit",1));
+  // The boss's Repair Kit is said, not only paid: 1, or 0 with the reason when the daily kit limit held it back. Only a boss run
+  // carries the fields (a run without one has no kit at stake). A too-short or capped run says its own reason in the settlement. The rank
+  // Repair Kits a level-up may add to the same write (lib/rankHealingReward.ts) are not counted here.
+  const bossKitPaid = command.bossDefeated && !expWithheld && !payoutWithheld && !kitWithheld;
+  const bossKit: BossKitFields = command.bossDefeated ? { bossRepairKitsGranted: bossKitPaid ? 1 : 0, ...(kitWithheld && !expWithheld && !payoutWithheld ? { bossRepairKitWithheld: "daily_cap" as const } : {}) } : {};
+  const next = runs.map((r, i) => (i === index ? { ...r, settlement, progression: award.progression, holosGranted, blueprintFragmentsGranted, ...(winBonus ? { winBonus } : {}), ...(day ? { firstWinOfDay: day } : {}), ...bossKit } : r));
+  if (bossKitPaid) Object.assign(userUpdates, healingDelta(profile,"item.repair_kit",1));
   // rival-health-1: `health[]` reports settle the ledger with the ruling — only on a run issued with the flag, each
   // report at or below what that run issued (lib/rivalHealth.ts settleVitals; a violation refuses the whole settle).
   if (command.health !== undefined) {
@@ -641,6 +658,6 @@ export function settleHoloZoneRun(
     userUpdates,
     doc: { schemaVersion: HOLOZONE_RECORD_SCHEMA, runs: next },
     reply: { schemaVersion: HOLOZONE_SCHEMA, runId: run.runId, alreadyProcessed: false, settlement: structuredClone(settlement), progression: award.progression.map((row) => ({ ...row })), holosGranted, blueprintFragmentsGranted,
-      ...(winBonus ? { winBonus: { ...winBonus } } : {}), ...(day ? { firstWinOfDay: firstWinWire(day) } : {}) },
+      ...(winBonus ? { winBonus: { ...winBonus } } : {}), ...(day ? { firstWinOfDay: firstWinWire(day) } : {}), ...bossKit },
   };
 }

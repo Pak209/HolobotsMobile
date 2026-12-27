@@ -365,6 +365,9 @@ bodies and plays the returns; the settle still rules on the counted kills (clamp
 run's population, `null` when no run is open. **settle** (v2) → the v1 settle reply under `"holozone-run-2"` (nothing
 added).
 
+A v2 settle of a run with a boss defeat also carries `bossRepairKitsGranted` (1 paid, 0 not) and, only when the daily kit
+limit alone held it back, `bossRepairKitWithheld: "daily_cap"`. Absent without a boss defeat, on v1, and on runs settled before.
+
 - `beasts[].beastId` / `boss.bossId`: lowercase stable ids (`^[a-z][a-z0-9_]{0,63}$`) — the ids Unity's
   `BeastSnapshot.beastId` already carries (`scrapling`, `nullstalker`, `cacheback`, `wyrm`); `root_nexus` names the Root
   Nexus. **Beast stats are not served** (health / attack / break threshold stay on Unity's encounter payload until Pak
