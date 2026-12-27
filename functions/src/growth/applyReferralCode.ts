@@ -1,8 +1,8 @@
-import { getAuth } from "firebase-admin/auth";
 import { FieldValue } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 
-import { db } from "../admin";
+import { auth, db } from "../admin";
+import { publicPilotName } from "../lib/leaderboardProjection";
 import { deriveReferralCode, REFERRAL_APPLY_WINDOW_MS } from "../lib/referrals";
 
 /**
@@ -26,7 +26,7 @@ export const applyReferralCode = onCall(async (request): Promise<{ referrerUsern
     throw new HttpsError("failed-precondition", "You cannot refer yourself.");
   }
 
-  const userRecord = await getAuth().getUser(uid);
+  const userRecord = await auth.getUser(uid);
   const createdAt = Date.parse(userRecord.metadata.creationTime ?? "");
   if (Number.isFinite(createdAt) && Date.now() - createdAt > REFERRAL_APPLY_WINDOW_MS) {
     throw new HttpsError("failed-precondition", "Referral codes can only be entered within the first week.");
@@ -45,9 +45,13 @@ export const applyReferralCode = onCall(async (request): Promise<{ referrerUsern
   const userRef = db.doc(`users/${uid}`);
 
   return db.runTransaction(async (transaction) => {
-    const snapshot = await transaction.get(userRef);
+    const [snapshot, referrer] = await Promise.all([transaction.get(userRef), transaction.get(referrerRef)]);
     if (!snapshot.exists) {
       throw new HttpsError("not-found", "User profile not found.");
+    }
+    // The lookup above ran outside this transaction: a profile deleted since then is not written back.
+    if (!referrer.exists) {
+      throw new HttpsError("not-found", "That code was not found. Ask your friend to open their invite screen once.");
     }
     const userData = snapshot.data() ?? {};
     if (userData.referredBy) {
@@ -61,6 +65,7 @@ export const applyReferralCode = onCall(async (request): Promise<{ referrerUsern
       { merge: true },
     );
 
-    return { referrerUsername: String(referrerDoc.data().username || "a pilot") };
+    const username = referrer.data()?.username;
+    return { referrerUsername: username ? publicPilotName(username, referrerRef.id) : "a pilot" };
   });
 });
