@@ -230,6 +230,22 @@ test('watch: a retry on the next host day is a replay when the host chose the da
   assert.equal(p.user().syncPoints, 3 * 373);
 });
 
+test('phone: a late retry finds the workout on each of the other days', async (t) => {
+  const at = (day, hour) => Date.UTC(2026, 11, day, hour);
+  for (const [found, firstMs, first, retryMs, second] of [
+    ['the day before', at(26, 11), '2026-12-25', at(27, 1), '2026-12-26'],                 // UTC-12, fourteen hours later
+    ['the host day', at(26, 5), '2031-01-01', at(26, 6), '2026-12-25'],                    // a wrong clock, set right to UTC-12
+    ['the day before the host day', at(26, 12), '2031-01-01', at(27, 12), '2026-12-28'],   // a wrong clock, set right to UTC+14
+  ]) {
+    const p = pilot(t, firstMs);
+    assert.equal((await p.phone({ activityId: 'late', date: first })).awardedDelta, 373, found);
+    p.at(retryMs);
+    assert.equal((await p.phone({ activityId: 'late', date: second })).awardedDelta, 0, found);
+    assert.equal(p.dayDocs().length, 1, found);
+    mock.timers.reset();
+  }
+});
+
 test('phone and watch: an id on the day the device sent is a replay after that day has left the window', async (t) => {
   for (const kind of ['phone', 'watch']) {
     const p = pilot(t);
