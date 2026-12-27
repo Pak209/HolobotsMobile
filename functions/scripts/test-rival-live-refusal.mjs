@@ -77,6 +77,16 @@ test('rival: live-only opt-in with the flag on is unchanged (input-log, duel-rul
   await assert.rejects(w.issue(LIVE_ONLY, ON), isCode('too_many_open'));
 });
 
+test('rival: a phone that lost the issue reply learns the open battle and leaves it with no loss', async () => {
+  const w = rivalWorld(), lost = (await w.issue(LIVE_ONLY, ON)).battleId;
+  const refusal = await w.issue(LIVE_ONLY, ON).then(() => null, (e) => e);
+  assert.equal(refusal?.code, 'too_many_open');
+  assert.deepEqual(refusal.detail, { openBattleIds: [lost] });
+  const left = await transactRivalBattle(w.db, w.uid, { schemaVersion: 'rival-battle-3', operation: 'forfeit', battleId: refusal.detail.openBattleIds[0], leftBeforeFight: true }, now + 5_000, random, ON);
+  assert.equal(left.closedBy, 'left_before_fight');
+  assert.equal(w.open(), 0);
+});
+
 // ---------------------------------------------------------------- Arena
 const threshold = l => P.calculateExperience(l + 1);
 function arenaWorld() {

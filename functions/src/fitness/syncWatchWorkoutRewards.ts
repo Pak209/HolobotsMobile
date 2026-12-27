@@ -9,6 +9,7 @@ import {
   computeLeaderboardScore,
   getSyncRank,
 } from "../lib/progression";
+import { requireAppCheck } from "../lib/appCheckGate";
 import { fitnessReplayDays, hasProcessedActivity, resolveFitnessDay } from "../lib/fitnessSyncOutcome";
 import { RawWorkoutRewardInput, clampWorkoutReward } from "../shared/workoutRewardLimits";
 import { accrueWorkoutReadiness, readinessAccrualEnabled, type ReadinessAward } from "../lib/syncReadiness";
@@ -155,6 +156,8 @@ async function persistWatchWorkoutReward(
       Math.max(0, Number(userData.seasonSyncPoints || 0)) + awardedSyncPoints;
     const nextHolosTokens = Math.max(0, Number(userData.holosTokens || 0)) + awardedHolos;
 
+    const daySteps = Math.max(0, Number(dailyData.stepsTotal || 0), clampedReward.steps);
+
     transaction.set(dailyRef, {
       date,
       distanceMeters: clampedReward.distanceMeters,
@@ -166,10 +169,7 @@ async function persistWatchWorkoutReward(
         ? { ...processedWorkoutEvents, [activityId]: true }
         : processedWorkoutEvents,
       source: "watch",
-      stepsTotal: Math.max(
-        Math.max(0, Number(dailyData.stepsTotal || 0)),
-        clampedReward.steps,
-      ),
+      stepsTotal: daySteps,
       syncPointsAwarded: Number(dailyData.syncPointsAwarded || 0) + awardedSyncPoints,
       workoutMinutes: Math.max(0, Math.round(clampedReward.elapsedSeconds / 60)),
       workoutSessionsCompleted: nextSessionsCompleted,
@@ -193,7 +193,7 @@ async function persistWatchWorkoutReward(
       seasonSyncPoints: nextSeasonSyncPoints,
       syncPoints: nextSyncPoints,
       syncRank: getSyncRank(nextLifetimeSyncPoints),
-      todaySteps: clampedReward.steps,
+      todaySteps: daySteps,
     }, { merge: true });
 
     return {
@@ -208,6 +208,7 @@ async function persistWatchWorkoutReward(
 }
 
 export const syncWatchWorkoutRewards = onCall(async (request) => {
+  requireAppCheck(request, "fitness");
   const uid = request.auth?.uid;
   if (!uid) {
     throw new HttpsError("unauthenticated", "You must be signed in to sync watch rewards.");

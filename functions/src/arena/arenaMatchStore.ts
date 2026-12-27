@@ -394,7 +394,8 @@ function rewards(profile: Data, m: Match, c: Command, now: number, bracketWon?:b
       return after;
     }),
     holosTokens: counter(profile,'holosTokens') + holos,
-    wins: counter(profile,'wins') + (won ? 1 : 0), losses: counter(profile,'losses') + (won ? 0 : 1),
+    // `wins` feeds the public score: a reported win counts only while it is paid; a win the host played or checked always counts.
+    wins: counter(profile,'wins') + (won && (pays || m.duel !== undefined) ? 1 : 0), losses: counter(profile,'losses') + (won || (withheld === 'daily_cap' && m.duel === undefined) ? 0 : 1),
     syncPoints: counter(profile,'syncPoints') + syncPoints,
     // S2: the server-only daily-mission ledger + the rewardSystem display mirror.
     ...dailyMissionCounterUpdates(profile, 'arenaBattlesToday', new Date(now)),

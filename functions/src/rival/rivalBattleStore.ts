@@ -256,6 +256,8 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       const mentor = !options.pvp && citizenId === undefined && !story.issueZell && onboardingMentorActive(profile);
       if (options.pvp) await options.pvp.bind(tx, r);
       if (mentor) applyOnboardingMentor(r, rivalLineupScaleFor(command.schemaVersion));
+      // A lost issue reply leaves a battle the client has no id for: name it, so the client can close it (`forfeit`) instead of waiting out the TTL.
+      if (healthEnabled && Object.keys(open).length) throw new RivalError('too_many_open', undefined, { openBattleIds: Object.keys(open) });
       if ((!legacyMode || inputLogIssue) && r.reply.playerCombatants.length === 0) throw new RivalError('squad_required');
       if(healthEnabled){if(Object.keys(open).length)throw new RivalError("too_many_open");try{requireLivingVitals(profile,r.reply.playerCombatants.map(p=>p.holobotId),nowMs);const vitals=issueVitals(profile,r.reply.playerCombatants,nowMs);r.userUpdates.holobotVitals=commitVitals(profile.holobotVitals,vitals,nowMs);(r.battle as typeof r.battle & {healthSchema:string;issuedVitals:Vitals}).healthSchema=RIVAL_HEALTH_SCHEMA;(r.battle as typeof r.battle & {issuedVitals:Vitals}).issuedVitals=Object.fromEntries(r.reply.playerCombatants.map(p=>[p.holobotId,vitals[p.holobotId]]));for(const p of r.reply.playerCombatants)(p as typeof p & {currentHealth:number}).currentHealth=vitals[p.holobotId].currentHealth;}catch(e){if(e instanceof HealthError)throw e.message==='holobot_ko'?new RivalError('holobot_ko',undefined,e.detail):new RivalError(e.message==='invalid_request'?'invalid_request':'unavailable');throw e;}}
       if (story.issueZell) {

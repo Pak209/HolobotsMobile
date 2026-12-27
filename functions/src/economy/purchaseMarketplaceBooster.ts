@@ -9,6 +9,7 @@ import {
 } from "../lib/economy";
 import { refusalError, REFUSALS } from "../lib/marketplaceRefusals";
 import { onboardingAfterEvent } from "../lib/onboarding";
+import { openTap } from "./tapReceipts";
 
 type PurchaseBoosterResponse = {
   granted: {
@@ -41,6 +42,9 @@ export const purchaseMarketplaceBooster = onCall(
         throw refusalError(REFUSALS.profileMissing);
       }
 
+      const tap = await openTap<PurchaseBoosterResponse>(transaction, uid, request.data, `booster:${packId}`);
+      if (tap.earlier) return tap.earlier;
+
       const userData = snapshot.data() ?? {};
       const now = new Date();
       const result = buildBoosterPurchaseUpdatesRaw(userData, packId as MarketplaceBoosterId, { now });
@@ -53,11 +57,11 @@ export const purchaseMarketplaceBooster = onCall(
       // onboarding-host-1 (#72.3–#72.5): the first vendor purchase completes the market beat.
       transaction.set(userRef, { ...result.updates, ...dailyMissionCounterUpdates(userData, "boosterPacksToday", now), ...onboardingAfterEvent(userData, "vendor_purchase", now.getTime()) }, { merge: true });
 
-      return {
+      return tap.keep({
         granted: result.granted,
         holosTokens: Number(result.updates.holosTokens),
         price: result.price,
-      };
+      });
     });
   },
 );

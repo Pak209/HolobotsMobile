@@ -97,10 +97,18 @@ function checkIdentity(issue: FightReplayIssueWire, log: FightInputLog): void {
 
 export type VerifyOptions = { battleId: string; now?: () => number };
 
+/** The last accepted fights of this instance. A win that came too soon is sent again with the same log until its wait is over; the same
+ * issue and log always give the same verdict, so it is replayed once. Memory only: a new instance simply replays again. */
+const RECENT_MAX = 50;
+const recent = new Map<string, FightReplayVerdict>();
+
 export function verifyFightReplay(storedIssue: unknown, rawLog: unknown, opts: VerifyOptions): FightReplayVerdict {
   const { issue, rules, chase, attrs, tempo } = readIssue(storedIssue);
   const { log, canonical } = decodeLog(rawLog);
   checkIdentity(issue, log);
+  const key = hex(sha256(Buffer.from(JSON.stringify([opts.battleId, issue, canonical]))));
+  const known = recent.get(key);
+  if (known) return structuredClone(known);
   const now = opts.now ?? (() => performance.now());
   const t0 = now();
   // Hash only the sample ticks + the last tick (the full per-tick trail is the parity tool's job, not settlement's).
@@ -150,10 +158,13 @@ export function verifyFightReplay(storedIssue: unknown, rawLog: unknown, opts: V
     checkpoints: { hashEvery: log.hashEvery, hashes: log.hashes.join(''), finalHash: result.finalHash },
     witness: result.witness,
   };
-  return {
+  const verdict: FightReplayVerdict = {
     receipt, winner: result.winner, replayMs, ticks: ticksRun, plausibility: judgePlausibility(result.events, result.witness, log.sides[0].ticks),
     fieldedHolobotIds: receipt.playerFinal.filter(f => f.fielded).map(f => f.holobotId),
   };
+  if (recent.size >= RECENT_MAX) recent.delete(recent.keys().next().value as string);
+  recent.set(key, structuredClone(verdict));
+  return verdict;
 }
 
 function firstFielded(core: FightCore, side: number): number {

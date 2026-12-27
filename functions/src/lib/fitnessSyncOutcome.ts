@@ -74,10 +74,13 @@ export function resolveFitnessDay(value: unknown, nowMs: number, accountCreatedM
 /**
  * The other fitness_daily days that can already hold the id of a workout counted for `day`: a retry can carry
  * the next date (the phone dates each send), or be placed on the next host day. `sent` is the device's own day.
+ *
+ * A workout can be sent again days later, on another date, by an app or a watch that cannot say so. So every day that
+ * resolveFitnessDay can choose now is read, tomorrow (a zone ahead of the host) included.
  */
 export function fitnessReplayDays(day: string, sent: unknown, nowMs: number): string[] {
-  const hostDay = utcDay(nowMs);
-  const days = new Set([dayBefore(day), hostDay, dayBefore(hostDay), ...(isRealDay(sent) ? [sent] : [])]);
+  const days = new Set([dayBefore(day), utcDay(nowMs + MAX_ZONE_AHEAD_MS), ...(isRealDay(sent) ? [sent] : [])]);
+  for (let back = 0; back <= FITNESS_LATE_SYNC_DAYS; back += 1) days.add(utcDay(nowMs - back * DAY_MS));
   days.delete(day);
   return [...days];
 }

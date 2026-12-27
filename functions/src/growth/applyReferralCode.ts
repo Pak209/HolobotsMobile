@@ -2,6 +2,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 
 import { auth, db } from "../admin";
+import { requireAppCheck } from "../lib/appCheckGate";
 import { publicPilotName } from "../lib/leaderboardProjection";
 import { deriveReferralCode, REFERRAL_APPLY_WINDOW_MS } from "../lib/referrals";
 
@@ -11,6 +12,7 @@ import { deriveReferralCode, REFERRAL_APPLY_WINDOW_MS } from "../lib/referrals";
  * completes their first real sync workout — see syncFitnessActivity.
  */
 export const applyReferralCode = onCall(async (request): Promise<{ referrerUsername: string }> => {
+  requireAppCheck(request, "referral");
   const uid = request.auth?.uid;
   if (!uid) {
     throw new HttpsError("unauthenticated", "You must be signed in to enter a referral code.");

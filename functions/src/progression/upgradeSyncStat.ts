@@ -4,9 +4,12 @@ import { db } from "../admin";
 import {
   buildSyncStatUpgrade,
   isSyncUpgradeRefusal,
+  normalizeSyncStats,
   SYNC_STAT_KEYS,
   type SyncStatKey,
 } from "../lib/progressionEconomy";
+import { requireShownValue } from "../lib/shownValue";
+import { openTap } from "../economy/tapReceipts";
 
 const REFUSAL_MESSAGES: Record<string, string> = {
   "insufficient-points": "Not enough Sync Points.",
@@ -22,7 +25,7 @@ export const upgradeSyncStat = onCall(async (request): Promise<{ cost: number }>
     throw new HttpsError("unauthenticated", "You must be signed in to upgrade Sync Stats.");
   }
 
-  const data = (request.data ?? {}) as { holobotName?: unknown; stat?: unknown };
+  const data = (request.data ?? {}) as { holobotName?: unknown; stat?: unknown; expectedValue?: unknown };
   const holobotName = typeof data.holobotName === "string" ? data.holobotName : "";
   const stat = data.stat;
 
@@ -38,7 +41,13 @@ export const upgradeSyncStat = onCall(async (request): Promise<{ cost: number }>
       throw new HttpsError("not-found", "User profile not found.");
     }
 
-    const result = buildSyncStatUpgrade(snapshot.data() ?? {}, holobotName, stat as SyncStatKey);
+    const tap = await openTap<{ cost: number }>(transaction, uid, request.data, `sync_stat:${holobotName.trim().toUpperCase()}:${String(stat)}`);
+    if (tap.earlier) return tap.earlier;
+    const profile = snapshot.data() ?? {};
+    const owned: Array<{ name?: unknown; syncStats?: unknown }> = Array.isArray(profile.holobots) ? profile.holobots : [];
+    const target = owned.find((bot) => String(bot?.name ?? "").trim().toUpperCase() === holobotName.trim().toUpperCase());
+    if (target) requireShownValue(data.expectedValue, normalizeSyncStats(target.syncStats)[stat as SyncStatKey]);
+    const result = buildSyncStatUpgrade(profile, holobotName, stat as SyncStatKey);
 
     if (isSyncUpgradeRefusal(result)) {
       throw new HttpsError("failed-precondition", REFUSAL_MESSAGES[result.reason]);
@@ -46,6 +55,6 @@ export const upgradeSyncStat = onCall(async (request): Promise<{ cost: number }>
 
     transaction.set(userRef, result.updates, { merge: true });
 
-    return { cost: result.cost };
+    return tap.keep({ cost: result.cost });
   });
 });
