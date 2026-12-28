@@ -131,8 +131,8 @@ test('the rows: style x the lesson column of the CPU rank; the CPU rates and the
   for (const [tier, chin, take, tank, proof, hp, cpuChin, cpuPower, cpuHp] of ranks)
     assert.deepEqual(rows(tier), [[chin, 1000, take, tank, proof, hp], [cpuChin, cpuPower, 1000, 1000, 0, cpuHp]], `tier ${tier}`);
   assert.deepEqual(rows(9, { mentor: true }), rows(0), 'the mentor fight is a first-rank fight');
-  const cpu = (tier, extra) => { const { ko, lesson } = built({ tier, knockout: true, ...extra }).cpu; return [ko.finishBps, ko.guardBps, ko.slipBps, ko.pressBps, lesson]; };
-  assert.deepEqual([0, 2, 4, 5, 7, 9].map((t) => cpu(t)), [[1000, 4500, 300, 0, 1], [2000, 5500, 800, 3000, 0], [2500, 6500, 1500, 4500, 0], [3000, 7500, 2200, 6000, 0], [8500, 8500, 3000, 7500, 0], [9500, 9000, 3800, 8500, 0]]);
+  const cpu = (tier, extra) => { const { ko, lesson } = built({ tier, knockout: true, ...extra }).cpu; return [ko.finishBps, ko.guardBps, ko.slipBps, ko.pressBps, lesson, ko.breathTicks]; };
+  assert.deepEqual([0, 2, 4, 5, 7, 9].map((t) => cpu(t)), [[1000, 4500, 300, 0, 1, 36], [2000, 5500, 800, 3000, 0, 36], [2500, 6500, 1500, 4500, 0, 30], [3000, 7500, 2200, 6000, 0, 15], [8500, 8500, 3000, 7500, 0, 15], [9500, 9000, 3800, 8500, 0, 0]]);
   assert.equal(cpu(0, { lessonBits: 1 })[4], 0); assert.equal(cpu(0, { lessonBits: 6 })[4], 1);
   // squads: one row per Holobot, the lesson column the same for all of a side; an unknown style is neutral
   assert.deepEqual(R10.rules10Rows([{ side: 0, holobotId: 'kuma' }, { side: 0, holobotId: 'hare' }, { side: 1, holobotId: 'cacheback' }], 'Champion').map((r) => [r.chinPm, r.powerPm, r.hpPm]), [[1560, 1100, 1200], [1105, 950, 1200], [1050, 1000, 1100]]);

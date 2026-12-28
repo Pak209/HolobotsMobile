@@ -118,7 +118,7 @@ test('DOUBLE: the second hit is blocked by a guard still rising, like every stri
 test('the teaching beat waits while the pilot is rocked: the lesson is no knockout', () => {
   const v = edgeVector({ name: 'x', about: '', set: { gap: 3000 }, sides: [[], []] }), { rules, chase, attrs, tempo } = vectorRules(v);
   const thrown = (rocked) => {
-    const core = new F.FightCore(rules, v.seed, chase, attrs, tempo), brain = new F.KoCoreBrain({ ko: { finishBps: 0, guardBps: 0, slipBps: 0, pressBps: 0 }, lesson: 1 }), view = new F.FightView(core, 1);
+    const core = new F.FightCore(rules, v.seed, chase, attrs, tempo), brain = new F.KoCoreBrain({ ko: { finishBps: 0, guardBps: 0, slipBps: 0, pressBps: 0, breathTicks: 0 }, lesson: 1 }), view = new F.FightView(core, 1);
     brain.begin(1, F.issuedProfile(F.brainProfile('wolf')), F.issuedSkill('Rookie'));
     core.tick = 200;
     if (rocked) { core.F[0].rockedUntil = 260; core.F[0].rockStart = 200; }
@@ -126,6 +126,41 @@ test('the teaching beat waits while the pilot is rocked: the lesson is no knocko
     return brain.decide(view, core.rng[1]).press === F.Press.Heavy;
   };
   assert.deepEqual([thrown(false), thrown(true)], [true, false]);
+});
+
+test('the breath: at a rocked pilot the CPU starts no HEAVY and no SPECIAL before breathTicks; then it goes, and without a breath at once', () => {
+  const v = edgeVector({ name: 'x', about: '', set: { gap: 1600 }, sides: [[], []] }), { rules, chase, attrs, tempo } = vectorRules(v);
+  const first = (breathTicks, sync) => {
+    const core = new F.FightCore(rules, v.seed, chase, attrs, tempo), brain = new F.KoCoreBrain({ ko: { finishBps: 10000, guardBps: 0, slipBps: 0, pressBps: 0, breathTicks }, lesson: 0 }), view = new F.FightView(core, 1);
+    brain.begin(1, F.issuedProfile(F.brainProfile('wolf')), F.issuedSkill('Champion'));
+    core.F[1].sync = sync; core.F[0].rockStart = 0; core.F[0].rockedUntil = 67;
+    for (let t = 1; t < 67; t++) { core.step(F.idleInput(), brain.decide(view, core.rng[1])); if (core.F[1].action === F.Action.Telegraph) return [core.F[1].atkStart, F.MOVE_NAMES?.[core.F[1].atkMove] ?? core.F[1].atkMove]; }
+    return null;
+  };
+  for (const sync of [0, rules.specialFullSync]) {
+    assert.equal(first(36, sync)[0], 36); assert.equal(first(30, sync)[0], 30); const at = first(0, sync); assert.ok(at[0] < 25, String(at)); assert.equal(at[1], first(36, sync)[1]);
+  }
+});
+
+test('the breath in whole fights: no slow strike starts inside it, whatever part of the CPU wants it; the finish still comes', () => {
+  let rocks = 0, finishes = 0, early = 0;
+  const watch = (breathTicks) => {
+    let bad = 0, rocked = 0, out = 0;
+    for (let k = 0; k < 40; k++) {
+      const issue = buildFightReplayIssue({ battleId: 'x', seed: k.toString(16).padStart(2, '0').repeat(32), tier: 5, mentor: false, chase: true, attrs: true, tempo: true, live: true, guardHold: true, staminaWind: true, paceRules: true, knockout: true, player: [combatant('ace')], opponent: [combatant('shadow')] });
+      const d = F.rulesDocFromJson(issue.rules); let seen = -1;
+      const res = F.runFight(d.rules, issue.seed, { inputs: { read: () => F.idleInput() } }, { brain: new F.KoCoreBrain({ ko: { ...issue.cpu.ko, breathTicks }, lesson: 0 }), profile: issue.cpu.profile, skill: issue.cpu.rank },
+        { recordEvents: false, chase: d.chase, attrs: d.attrs, tempo: d.tempo, onTick: (t, _i, c) => {
+          const me = c.F[0], cpu = c.F[1];
+          if (me.rockStart >= 0 && me.rockStart !== seen) { seen = me.rockStart; rocked++; }
+          if (cpu.action === F.Action.Telegraph && cpu.atkStart === t && [F.Move.Heavy, F.Move.Special].includes(cpu.atkMove) && me.rockedUntil > t && t < me.rockStart + 30) bad++;
+        } });
+      if (res.core.koBy === 2) out++;
+    }
+    return [bad, rocked, out];
+  };
+  const [bad, seen, out] = watch(30); early = watch(0)[0]; rocks = seen; finishes = out;
+  assert.equal(bad, 0); assert.ok(rocks > 20 && finishes > 5 && early > 5, JSON.stringify({ rocks, finishes, early }));
 });
 
 // ---- getting up, the broken guard, the dive, the homing dash in reach

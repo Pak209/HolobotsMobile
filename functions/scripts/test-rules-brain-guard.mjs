@@ -18,7 +18,7 @@ import { F } from './lib/fight-replay-helpers.mjs';
 export const BRAIN_FINGERPRINTS = Object.freeze({
   'duel-rules-8': '6869d71508267a56d1a4fa29d67122b9974af358def70969ee80f8a4ea5b7b33',
   'duel-rules-9': '0bdfa35c5c46a3b76187a0ca2507aaa2c6f3fb26ec3f9f8fad284ea4157a1768',
-  'duel-rules-10': 'e6d4b64fda0b6831dc86c5340d3ba9e05b299e9d5434c53869d3c13927969453',
+  'duel-rules-10': 'bec79247d604eaede7ca2c5b8694d876ae3481025665dedbafc7bf8431a4ea0f',
 });
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/brain-fingerprint-rules8-input.json', import.meta.url), 'utf8'));
