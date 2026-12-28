@@ -170,10 +170,14 @@ test('two Rank Skips at once are refused', () => on(async () => { pilot({ holosT
 for (const [road, tap] of roads) test(`wildcard packs, ${road}: 8 for 300 once a week, and 8 for 2,500 on every other day`, () => on(async () => {
   const units = { light: 0, medium: 0, heavy: 0 }; pilot({ holosTokens: 10_000, buddyUnits: units }); assert.deepEqual([shop()['Wildcard Blueprints'].quantity, shop()['Wildcard Blueprints'].price, shop()[DAILY].quantity, shop()[DAILY].price, shop()[DAILY].available], [8, 300, 8, 2500, true]);
   await tap('Wildcard Blueprints'); assert.deepEqual([me().wildcardBlueprints, me().holosTokens], [8, 9700]); assert.equal(shop()[DAILY].available, false);
-  await assert.rejects(tap(DAILY), refused('on_cooldown', (e) => e.message === 'One wildcard pack a day. Come back tomorrow.')); await assert.rejects(tap('Wildcard Blueprints'), refused('on_cooldown'));
+  await assert.rejects(tap(DAILY), refused('on_cooldown', (e) => e.message === 'One wildcard pack a day. Come back tomorrow.')); await assert.rejects(tap('Wildcard Blueprints'), refused('on_cooldown', (e) => !/tomorrow/.test(e.message) && e.details.availableAtMs === undefined), 'the weekly one is not sold again tomorrow'); assert.equal(shop()['Wildcard Blueprints'].availableAtMs, me().lastWildcardPackAt + 7 * DAY);
   db.put('users/me', { ...me(), lastWildcardPackAt: Date.now() - DAY }); await tap(DAILY); assert.deepEqual([me().wildcardBlueprints, me().holosTokens], [16, 7200]); await assert.rejects(tap(DAILY), refused('on_cooldown')); assert.ok(shop()[DAILY].availableAtMs > Date.now());
   assert.ok(Date.now() - me().lastWildcardPackAt >= DAY, 'the daily pack does not move the weekly one');
-  db.put('users/me', { ...me(), holosTokens: 2499, lastDailyWildcardPackAt: Date.now() - DAY }); await assert.rejects(tap(DAILY), refused('not_enough_holos'));
+  // the other way round: the weekly one waits for the next day when the daily one came first
+  db.put('users/me', { ...me(), lastWildcardPackAt: Date.now() - 8 * DAY }); assert.deepEqual([shop()['Wildcard Blueprints'].available, shop()['Wildcard Blueprints'].availableAtMs % DAY], [false, 0]); const had = structuredClone(me());
+  await assert.rejects(tap('Wildcard Blueprints'), refused('on_cooldown', (e) => e.message === 'One wildcard pack a day. Come back tomorrow.')); assert.deepEqual(me(), had);
+  db.put('users/me', { ...me(), lastDailyWildcardPackAt: Date.now() - DAY }); assert.equal(shop()['Wildcard Blueprints'].available, true); await tap('Wildcard Blueprints'); assert.equal(me().wildcardBlueprints, 24);
+  db.put('users/me', { ...me(), holosTokens: 2499, lastWildcardPackAt: Date.now() - DAY, lastDailyWildcardPackAt: Date.now() - DAY }); await assert.rejects(tap(DAILY), refused('not_enough_holos'));
 }));
 test('off: Rank Skip 5,000 at any time and in any number, packs of 5, no daily pack', () => off(async () => {
   pilot({ holosTokens: 20_000, buddyUnits: { light: 0, medium: 0, heavy: 0 } }, 1); assert.equal((await call(buy, { itemName: 'Rank Skip', quantity: 2, requestId: 'req_two' })).price, 10_000); await call(buy, { itemName: 'Rank Skip' }); assert.equal(me().holosTokens, 5000);

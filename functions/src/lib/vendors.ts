@@ -1,4 +1,4 @@
-import { DAILY_PACK_ITEM_NAME, dailyPackOpensAt, rankSkipOpensAt, rewards79Enabled, rewardsWire } from "./rewards79";
+import { DAILY_PACK_ITEM_NAME, packDayOpensAt, rankSkipOpensAt, rewards79Enabled, rewardsWire } from "./rewards79";
 import { configuredExpedition, expeditionSupplies } from '../holozone/expedition';
 /**
  * Pak DECISIONS #47 (2026-10-03): vendor catalogs. Every listing and price is built from the
@@ -132,7 +132,8 @@ export function buildCatalog(profile: Record<string, unknown>, vendorId: VendorI
     const rewards79 = rewards79Enabled();
     for (const itemName of rewards79 ? [...MARKETPLACE_ITEM_NAMES, DAILY_PACK_ITEM_NAME] : MARKETPLACE_ITEM_NAMES) {
       const daily = itemName === DAILY_PACK_ITEM_NAME, wildcard = itemName === "Wildcard Blueprints" || daily;
-      const reopensAt = daily ? dailyPackOpensAt(profile, nowMs) : wildcard ? num(profile.lastWildcardPackAt) + WILDCARD_PACK_COOLDOWN_MS
+      const packDay = rewards79 && wildcard ? packDayOpensAt(profile, nowMs) : 0;
+      const reopensAt = daily ? packDay : wildcard ? Math.max(packDay, num(profile.lastWildcardPackAt) + WILDCARD_PACK_COOLDOWN_MS)
         : rewards79 && itemName === "Rank Skip" ? rankSkipOpensAt(profile, nowMs, accountSinceMs).availableAtMs : 0;
       const open = nowMs >= reopensAt;
       listings.push(listing({

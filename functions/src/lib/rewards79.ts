@@ -87,8 +87,8 @@ export function rankSkipOpensAt(profile: Record<string, unknown>, nowMs: number,
   const last = at(profile[RANK_SKIP_BOUGHT_FIELD]), next = last > 0 ? last + REWARDS_79.rankSkip.everyDays * DAY_MS : 0, opens = Math.max(first, next);
   return { availableAtMs: nowMs >= opens ? 0 : opens, young: first >= next };
 }
-/** The daily pack is sold once a UTC day, and not on a day on which the weekly one was bought. */
-export function dailyPackOpensAt(profile: Record<string, unknown>, nowMs: number): number {
+/** One wildcard pack a UTC day, the weekly or the daily one, whichever is bought first: when the next one may be bought (0 = now). */
+export function packDayOpensAt(profile: Record<string, unknown>, nowMs: number): number {
   const today = utcDay(nowMs), bought = [profile.lastWildcardPackAt, profile[DAILY_PACK_BOUGHT_FIELD]].some((v) => at(v) > 0 && utcDay(at(v)) === today);
   return bought ? Date.parse(`${today}T00:00:00.000Z`) + DAY_MS : 0;
 }

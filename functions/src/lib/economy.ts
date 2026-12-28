@@ -1,4 +1,4 @@
-import { DAILY_PACK_BOUGHT_FIELD, DAILY_PACK_ITEM_NAME, dailyPackOpensAt, RANK_SKIP_BOUGHT_FIELD, rankSkipOpensAt, REWARDS_79, rewards79Enabled } from "./rewards79";
+import { DAILY_PACK_BOUGHT_FIELD, DAILY_PACK_ITEM_NAME, packDayOpensAt, RANK_SKIP_BOUGHT_FIELD, rankSkipOpensAt, REWARDS_79, rewards79Enabled } from "./rewards79";
 import {repairGrant} from "./repairItems";
 /**
  * Server-side gacha and marketplace economy.
@@ -689,7 +689,7 @@ export function buildItemPurchaseUpdatesRaw(
       break;
     case "Wildcard Blueprints": {
       const lastAt = Number(userData.lastWildcardPackAt || 0);
-      if (now.getTime() - lastAt < WILDCARD_PACK_COOLDOWN_MS) {
+      if (now.getTime() - lastAt < WILDCARD_PACK_COOLDOWN_MS || (rewards79Enabled() && packDayOpensAt(userData, now.getTime()) > 0)) {
         return null;
       }
       updates.wildcardBlueprints = Number(userData.wildcardBlueprints || 0) + wildcardPackAmount();
@@ -697,7 +697,7 @@ export function buildItemPurchaseUpdatesRaw(
       break;
     }
     case DAILY_PACK_ITEM_NAME:
-      if (!rewards79Enabled() || dailyPackOpensAt(userData, now.getTime()) > 0) return null;
+      if (!rewards79Enabled() || packDayOpensAt(userData, now.getTime()) > 0) return null;
       updates.wildcardBlueprints = Number(userData.wildcardBlueprints || 0) + wildcardPackAmount();
       updates[DAILY_PACK_BOUGHT_FIELD] = now.getTime();
       break;
