@@ -56,6 +56,8 @@ export type PvpOpponent = {
   attemptsUsed: number;
   battleId: string | null;
   issuedAtMs: number | null;
+  /** The seed of a fight that gave its attempt back (pvpGiveBack): the next live fight against this opponent is that one. Server only. */
+  kept?: string;
 };
 
 /** pvpDaily/{uid} (server-only; default-denied by the firestore.rules catch-all). */
@@ -292,10 +294,26 @@ export function pvpDailyView(doc: PvpDailyDoc, nowMs: number, results: Readonly<
 }
 
 /**
+ * A duel-rules-10 fight that never counted (left or lost before FIGHT!, or one this server cannot read any more) gives back the attempt it
+ * took, and its seed stays with the opponent: the same fight comes again. Once per fight: the battle is closed in the same transaction, and
+ * only the fight that holds the attempt now can give it back. The attempt belongs to the day of its list: a later day's list is not touched.
+ * Null = nothing to write.
+ */
+export function pvpGiveBack(raw: unknown, battle: { battleId: string; opponentId: unknown; day: unknown; seed: unknown }): PvpDailyDoc | null {
+  const doc = readPvpDaily(raw);
+  if (!doc || doc.day !== battle.day || !doc.opponents.some((o) => o.opponentId === battle.opponentId && o.battleId === battle.battleId && o.attemptsUsed > 0)) return null;
+  return { ...doc, opponents: doc.opponents.map((o) => (o.battleId !== battle.battleId ? o
+    : { ...o, attemptsUsed: o.attemptsUsed - 1, battleId: null, issuedAtMs: null, ...(keptSeed(battle.seed) ? { kept: battle.seed as string } : {}) })) };
+}
+const keptSeed = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+
+/**
  * The issue ruling for one opponent: the doc after spending the attempt, and the frozen lineup the rival issue fields.
  * list_expired when the stored list is not today's (the board reloads); no_attempts_left after the day's attempt.
  */
 export function pvpIssue(doc: PvpDailyDoc | null, opponentId: string, battleId: string, nowMs: number): {
+  /** The seed of the fight this opponent still has (pvpGiveBack). */
+  kept?: string;
   doc: PvpDailyDoc; opponent: PvpOpponent; lineup: { opponentPilot: NpcPilotSnapshot; opponentSquad: PvpSquadMember[] };
 } {
   if (!RIVAL_BATTLE_ID.test(battleId)) throw new PvpError("unavailable");
@@ -304,9 +322,11 @@ export function pvpIssue(doc: PvpDailyDoc | null, opponentId: string, battleId: 
   if (index < 0) throw new PvpError("unknown_opponent");
   const o = doc.opponents[index];
   if (o.attemptsUsed >= PVP_ATTEMPTS_PER_OPPONENT) throw new PvpError("no_attempts_left");
-  const spent: PvpOpponent = { ...o, attemptsUsed: o.attemptsUsed + 1, battleId, issuedAtMs: nowMs };
+  const { kept, ...row } = o;
+  const spent: PvpOpponent = { ...row, attemptsUsed: o.attemptsUsed + 1, battleId, issuedAtMs: nowMs };
   const opponents = doc.opponents.map((x, i) => (i === index ? spent : x));
   return {
+    ...(keptSeed(kept) ? { kept } : {}),
     doc: { ...doc, opponents },
     opponent: spent,
     lineup: {
