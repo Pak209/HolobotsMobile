@@ -72,14 +72,15 @@ export const RULES10_CPU: readonly Readonly<FightKoRow>[] = Object.freeze([
   { ...neutralKoRow(), chinPm: 1350, powerPm: 1080, hpPm: 1200 },
 ]);
 /** The CPU's rates, by rank (basis points), and the breath it takes before it goes for the finish (ticks): a new pilot has time to see that
- * he is rocked and to answer; the last rank goes at once. closeBps: on its way in it dashes instead of walking. */
+ * he is rocked and to answer; the last rank goes at once. closeBps: on its way in it dashes instead of walking.
+ * habitBps: how surely it answers a string that comes again and again. */
 export const RULES10_CPU_RATES: readonly Readonly<FightKoLayer>[] = Object.freeze([
-  { finishBps: 1000, guardBps: 4500, slipBps: 300, pressBps: 0, breathTicks: 36, closeBps: 10000 },
-  { finishBps: 2000, guardBps: 5500, slipBps: 800, pressBps: 3000, breathTicks: 36, closeBps: 10000 },
-  { finishBps: 2500, guardBps: 6500, slipBps: 1500, pressBps: 4500, breathTicks: 30, closeBps: 10000 },
-  { finishBps: 3000, guardBps: 7500, slipBps: 2200, pressBps: 6000, breathTicks: 15, closeBps: 10000 },
-  { finishBps: 8500, guardBps: 8500, slipBps: 3000, pressBps: 7500, breathTicks: 15, closeBps: 10000 },
-  { finishBps: 9500, guardBps: 9000, slipBps: 3800, pressBps: 8500, breathTicks: 0, closeBps: 10000 },
+  { finishBps: 1000, guardBps: 4500, slipBps: 300, pressBps: 0, breathTicks: 36, closeBps: 10000, habitBps: 0 },
+  { finishBps: 2000, guardBps: 5500, slipBps: 800, pressBps: 3000, breathTicks: 36, closeBps: 10000, habitBps: 3000 },
+  { finishBps: 2500, guardBps: 6500, slipBps: 1500, pressBps: 4500, breathTicks: 30, closeBps: 10000, habitBps: 9000 },
+  { finishBps: 3000, guardBps: 7500, slipBps: 2200, pressBps: 6000, breathTicks: 15, closeBps: 10000, habitBps: 9500 },
+  { finishBps: 8500, guardBps: 8500, slipBps: 3000, pressBps: 7500, breathTicks: 15, closeBps: 10000, habitBps: 10000 },
+  { finishBps: 9500, guardBps: 9000, slipBps: 3800, pressBps: 8500, breathTicks: 0, closeBps: 10000, habitBps: 10000 },
 ]);
 
 /** How the CPU's own style (its issued profile) is driven by rank, per mille of the style's number: it goes in more often, strings more, looks for a

@@ -118,7 +118,7 @@ test('DOUBLE: the second hit is blocked by a guard still rising, like every stri
 test('the teaching beat waits while the pilot is rocked: the lesson is no knockout', () => {
   const v = edgeVector({ name: 'x', about: '', set: { gap: 3000 }, sides: [[], []] }), { rules, chase, attrs, tempo } = vectorRules(v);
   const thrown = (rocked) => {
-    const core = new F.FightCore(rules, v.seed, chase, attrs, tempo), brain = new F.KoCoreBrain({ ko: { finishBps: 0, guardBps: 0, slipBps: 0, pressBps: 0, breathTicks: 0, closeBps: 0 }, lesson: 1 }), view = new F.FightView(core, 1);
+    const core = new F.FightCore(rules, v.seed, chase, attrs, tempo), brain = new F.KoCoreBrain({ ko: { finishBps: 0, guardBps: 0, slipBps: 0, pressBps: 0, breathTicks: 0, closeBps: 0, habitBps: 0 }, lesson: 1 }), view = new F.FightView(core, 1);
     brain.begin(1, F.issuedProfile(F.brainProfile('wolf')), F.issuedSkill('Rookie'));
     core.tick = 200;
     if (rocked) { core.F[0].rockedUntil = 260; core.F[0].rockStart = 200; }
@@ -131,7 +131,7 @@ test('the teaching beat waits while the pilot is rocked: the lesson is no knocko
 test('the breath: at a rocked pilot the CPU starts no HEAVY and no SPECIAL before breathTicks; then it goes, and without a breath at once', () => {
   const v = edgeVector({ name: 'x', about: '', set: { gap: 1600 }, sides: [[], []] }), { rules, chase, attrs, tempo } = vectorRules(v);
   const first = (breathTicks, sync) => {
-    const core = new F.FightCore(rules, v.seed, chase, attrs, tempo), brain = new F.KoCoreBrain({ ko: { finishBps: 10000, guardBps: 0, slipBps: 0, pressBps: 0, breathTicks, closeBps: 0 }, lesson: 0 }), view = new F.FightView(core, 1);
+    const core = new F.FightCore(rules, v.seed, chase, attrs, tempo), brain = new F.KoCoreBrain({ ko: { finishBps: 10000, guardBps: 0, slipBps: 0, pressBps: 0, breathTicks, closeBps: 0, habitBps: 0 }, lesson: 0 }), view = new F.FightView(core, 1);
     brain.begin(1, F.issuedProfile(F.brainProfile('wolf')), F.issuedSkill('Champion'));
     core.F[1].sync = sync; core.F[0].rockStart = 0; core.F[0].rockedUntil = 67;
     for (let t = 1; t < 67; t++) { core.step(F.idleInput(), brain.decide(view, core.rng[1])); if (core.F[1].action === F.Action.Telegraph) return [core.F[1].atkStart, F.MOVE_NAMES?.[core.F[1].atkMove] ?? core.F[1].atkMove]; }
@@ -145,12 +145,55 @@ test('the breath: at a rocked pilot the CPU starts no HEAVY and no SPECIAL befor
 test('on its way in the CPU dashes; not when closeBps is 0 and not without breath', () => {
   const dashes = (closeBps, sta1) => {
     const v = edgeVector({ name: 'x', about: '', set: { gap: 6000, sta1 }, sides: [[], []] }), { rules, chase, attrs, tempo } = vectorRules(v);
-    const core = new F.FightCore(rules, v.seed, chase, attrs, tempo), brain = new F.KoCoreBrain({ ko: { finishBps: 0, guardBps: 0, slipBps: 0, pressBps: 0, breathTicks: 0, closeBps }, lesson: 0 }), view = new F.FightView(core, 1);
+    const core = new F.FightCore(rules, v.seed, chase, attrs, tempo), brain = new F.KoCoreBrain({ ko: { finishBps: 0, guardBps: 0, slipBps: 0, pressBps: 0, breathTicks: 0, closeBps, habitBps: 0 }, lesson: 0 }), view = new F.FightView(core, 1);
     brain.begin(1, F.issuedProfile(F.brainProfile('kuma')), F.issuedSkill('Champion')); let toward = 0;
     for (let t = 0; t < 12; t++) { const i = brain.decide(view, core.rng[1]); if (i.press === F.Press.Dash && i.stepX < 0) toward++; core.step(F.idleInput(), i); }
     return toward;
   };
   const n = [dashes(10000, 1000), dashes(0, 1000), dashes(10000, 250)]; assert.ok(n[0] > 0 && n[1] === 0 && n[2] === 0, JSON.stringify(n));
+});
+
+/** What the CPU sees of a rival who plays `moves` = [kind, ticks until the next one]; returns what it expects after each. */
+const reads = (moves) => {
+  const r = new F.HabitReader(), A = F.Action, out = []; let t = 100, x = 0;
+  for (const [kind, wait] of moves) {
+    for (let k = 0; k < wait; k++) {
+      const strike = kind === 'L' || kind === 'H', busy = strike ? 6 : 10, on = k < busy;
+      const view = { tick: t + k, xMm: x + (kind === 'D' ? 100 : kind === 'R' ? -100 : 0) * Math.min(k, busy), zMm: 0, action: !on ? A.Idle : strike ? A.Telegraph : A.Step, loco: F.Loco.Dash, move: kind === 'H' ? F.Move.Heavy : F.Move.Light,
+        telegraphStartTick: strike && on ? t : -1, contactTick: strike && on ? t + (kind === 'H' ? 15 : 6) : -1, actionUntilTick: t + busy, paceStart: t };
+      if (r.see(view, 3000, 0)) { const n = r.next(); out.push(n && [n.times, n.contact - t]); }
+    }
+    t += wait;
+  }
+  return out;
+};
+test('habits: the same string is expected with its own rhythm, the oftener the surer; a change halves it, time takes it away', () => {
+  const DL = [['D', 11], ['L', 30]], n = (...x) => x.flat();
+  assert.deepEqual(reads(n(DL, DL, DL, DL)).filter((_, i) => i % 2 === 0), [null, [1, 17], [2, 17], [3, 17]], 'dash, then the jab lands 17 ticks after its start');
+  assert.deepEqual(reads(n(DL, DL, DL, [['D', 11], ['H', 40]], DL)).at(-2), [1, 17], 'one other strike out of the same dash: no longer sure');
+  assert.equal(reads(n(DL, DL, [['D', 1000]], [['D', 11]])).at(-1), null, 'forgotten');
+  assert.deepEqual(reads(n(DL, DL, DL)).at(-1), [2, 47], 'and one move further: after the jab he dashes in and jabs again');
+  // in, jab, in, back: after two dashes in a row only the way back tells them apart
+  const F4 = [['D', 11], ['L', 12], ['D', 11], ['R', 12]]; assert.deepEqual(reads(n(F4, F4, F4)).at(-5), [1, 17]);
+});
+test('habits: dash and jab without end wins against a CPU that reads nothing and loses against one that does', () => {
+  const run = (habitBps, order) => {
+    let won = 0;
+    for (let k = 0; k < 20; k++) {
+      const issue = buildFightReplayIssue({ battleId: 'x', seed: (k + 9).toString(16).padStart(2, '0').repeat(32), tier: 4, mentor: false, chase: true, attrs: true, tempo: true, live: true, guardHold: true, staminaWind: true, paceRules: true, knockout: true, player: [combatant('ace')], opponent: [combatant(['ken', 'wolf', 'ace', 'tora'][k % 4])] });
+      const d = F.rulesDocFromJson(issue.rules); let core = null, i = 0, from = -1;
+      const read = (t) => { const o = F.idleInput(); if (!core) return o; const a = core.F[0], b = core.F[1], ux = Math.sign(b.x - a.x) || 1, near = Math.abs(b.x - a.x) + Math.abs(b.z - a.z) < 2600;
+        const move = order[i % order.length]; if (!near && move === 'D') { o.moveX = 127 * ux; return o; }
+        if (move === 'D') { o.press = F.Press.Dash; o.stepX = 127 * ux; if (a.action === F.Action.Step) { i++; from = t; } }
+        else if (move === 'L' || move === 'H') { o.press = move === 'L' ? F.Press.Light : F.Press.Heavy; if (a.action === F.Action.Telegraph && a.atkStart > from) { i++; from = t; } }
+        return o; };
+      const { winner } = F.runFight(d.rules, issue.seed, { inputs: { read } }, { brain: new F.KoCoreBrain({ ko: { ...issue.cpu.ko, habitBps }, lesson: 0 }), profile: issue.cpu.profile, skill: issue.cpu.rank }, { recordEvents: false, chase: d.chase, attrs: d.attrs, tempo: d.tempo, onTick: (_t, _i, c) => { core = c; } });
+      if (winner === 0) won++;
+    }
+    return won;
+  };
+  const same = ['D', 'L'], blind = run(0, same), reading = run(10000, same);
+  assert.ok(blind >= 14 && reading <= 8, `${reading} ${blind}`);
 });
 
 test('the breath in whole fights: no slow strike starts inside it, whatever part of the CPU wants it; the finish still comes', () => {
