@@ -9,7 +9,7 @@ export async function readVendorCatalog(db: Firestore, uid: string, raw: unknown
   const command = validateCatalogCommand(raw);
   const user = await db.doc(`users/${uid}`).get();
   if (!user.exists) throw new VendorError('unavailable');
-  if (command.vendorId !== 'boutique') return withPartBoosts(buildCatalog(user.data()!, command.vendorId, nowMs));
+  if (command.vendorId !== 'boutique') return withPartBoosts(buildCatalog(user.data()!, command.vendorId, nowMs, [], user.createTime?.toMillis()));
   // Boutique owned flags come from the server-only wardrobe; a malformed wardrobe fails closed.
   const wardrobe = await db.doc(`wardrobes/${uid}`).get();
   let entitlements: string[];

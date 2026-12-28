@@ -2,7 +2,7 @@ import { HttpsError, onCall } from "firebase-functions/v2/https";
 
 import { db } from "../admin";
 import { buildItemPurchaseUpdatesRaw, getMarketplacePrice } from "../lib/economy";
-import { classifyItemRefusal, refusalError, REFUSALS } from "../lib/marketplaceRefusals";
+import { classifyItemRefusal, limitedItemRefusal, refusalError, REFUSALS } from "../lib/marketplaceRefusals";
 import { isQuantityPurchase, QuantityPurchaseRefusal, QuantityPurchaseReply } from "../lib/marketplaceQuantity";
 import { onboardingAfterEvent } from "../lib/onboarding";
 import { transactMarketplaceQuantityPurchase } from "./marketplaceQuantityStore";
@@ -47,7 +47,9 @@ export const purchaseMarketplaceItem = onCall(async (request): Promise<PurchaseI
     }
 
     const userData = snapshot.data() ?? {};
-    const result = buildItemPurchaseUpdatesRaw(userData, itemName);
+    const accountSinceMs = snapshot.createTime?.toMillis(), closed = limitedItemRefusal(userData, itemName, Date.now(), accountSinceMs);
+    if (closed) throw refusalError(closed.refusal, closed.extra);
+    const result = buildItemPurchaseUpdatesRaw(userData, itemName, new Date(), accountSinceMs);
 
     if (!result) {
       throw refusalError(classifyItemRefusal(Number(userData.holosTokens || 0), getMarketplacePrice(itemName), itemName));

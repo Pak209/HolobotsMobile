@@ -43,6 +43,7 @@ import { MAX_PERFORMANCE_EVENTS, computeBattleSettlement } from "./battleSettlem
 import { awardBattleExperienceRaw, HolobotProgressionEntry } from "./battleProgression";
 import { HealthError, HealthRow, healthRows, issueVitals, RIVAL_HEALTH_SCHEMA, requireLivingVitals, requireStandingSquad, settleVitals, Vitals } from "./rivalHealth";
 import { commitVitals } from "./autoHeal";
+import { winHolos } from "./rewards79";
 import { BATTLE_LOSS_HOLOS, BATTLE_WIN_HOLOS, buildPlayerCombatants, holosAfterGrant, PlayerCombatantSnapshot } from "./rivalLadder";
 import { DUEL_RECEIPT_SCHEMA, DuelIntent, DuelReceipt, resolveDuel, validateDuelIntents } from "./duelResolver";
 import { applyPartBoosts, equippedPartBoosts } from "./partStats";
@@ -590,6 +591,8 @@ export function settleHoloZoneRun(
   payoutWithheld?: PayoutWithheld,
   /** P33 A: the daily boss-kit cap is reached: the run still pays Holos and EXP, only the Repair Kit is held back. */
   kitWithheld = false,
+  /** rewards-79: the paid rival, court and zone wins of this account before it today; undefined = not counted. */
+  winsBefore?: number,
 ): { userUpdates: Record<string, unknown>; doc: HoloZoneRunsDoc | null; reply: HoloZoneSettleReply } {
   const index = runs.findIndex((r) => r.runId === command.runId);
   if (index < 0) throw new HoloZoneError("unknown_run");
@@ -632,7 +635,7 @@ export function settleHoloZoneRun(
   const userUpdates: Record<string, unknown> = award.expPerHolobot > 0 && award.progression.length ? { holobots: award.holobots } : {};
   // DECISIONS #58: every settled run pays Holos (win = kills >= 1 || boss); the < HOLOZONE_MIN_XP_MS rule pays 0; a no-kill
   // HoloZone visit pays 0 (C3.28; the court's loss keeps its 25).
-  const holosGranted = expWithheld || noKillVisit || payoutWithheld ? 0 : input.didWin ? BATTLE_WIN_HOLOS * firstWinMultiplier : BATTLE_LOSS_HOLOS;
+  const holosGranted = expWithheld || noKillVisit || payoutWithheld ? 0 : input.didWin ? winHolos(BATTLE_WIN_HOLOS, winsBefore) * firstWinMultiplier : BATTLE_LOSS_HOLOS;
   if (holosGranted > 0) {
     const nextHolos = holosAfterGrant(profile, holosGranted);
     if (nextHolos === null) throw new HoloZoneError("unavailable");

@@ -1,3 +1,4 @@
+import { dailyWinsDoc, dailyWinsPath, rewards79Enabled, winsToday } from '../lib/rewards79';
 import { ActivityError, cupRefusal, expeditionOpen, leaseHolder } from '../lib/arenaActivity';
 import {withRankHealingReward} from "../lib/rankHealingReward";
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -273,12 +274,14 @@ export async function transactHoloZoneRun(db: Firestore, uid: string, raw: unkno
     const zonePaid = zoneState?.paid;
     const zoneWithheld: PayoutWithheld | undefined = zonePaid && atLegacyCap(zonePaid, 'zoneRuns') ? 'daily_cap' : undefined;
     const kitWithheld = !!zonePaid && atLegacyCap(zonePaid, 'zoneKits');
-    const r = settleHoloZoneRun(profile, runs, resolved.command, nowMs, liveWin, zoneWithheld, kitWithheld);
+    const winsBefore = rewards79Enabled() && target && !target.settlement ? winsToday((await read(db.doc(dailyWinsPath(uid)))).data(), nowMs) : undefined;
+    const r = settleHoloZoneRun(profile, runs, resolved.command, nowMs, liveWin, zoneWithheld, kitWithheld, winsBefore);
     if (r.reply.alreadyProcessed) return holoZoneSettleReplyForVersion(await withStoredReceipt(r.reply), command.schemaVersion);
     // Preserve receipt replay, but refuse all first-time reward/HP writes during an Arena match.
     requireArenaClosed((await tx.get(db.doc(`arenaMatches/${uid}`))).data());
     Object.assign(r.userUpdates, duelLessonUpdates(profile, resolved.verdict?.lessonBits));
     if (Object.keys(r.userUpdates).length) tx.update(userRef, withRankHealingReward(profile, r.userUpdates));
+    if (winsBefore !== undefined && r.reply.settlement.didWin && r.reply.holosGranted > 0) tx.set(db.doc(dailyWinsPath(uid)), dailyWinsDoc(winsBefore, nowMs));
     if (r.reply.firstWinOfDay) tx.set(firstWinRef, firstWinRecord('court', command.runId, nowMs));
     if (r.doc) tx.set(runsRef, { ...r.doc, [HOLOZONE_LAST_SETTLED_FIELD]: holoZoneLastSettledAfterSettle(readHoloZoneLastSettled(ledger, runs), r.reply.settlement.zoneId, nowMs) });
     // P33 A: a PAID plain run spends one of today's run slots (and a kit slot when it paid the boss Repair Kit)

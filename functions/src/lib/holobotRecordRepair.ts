@@ -1,11 +1,12 @@
-import { calculateExperience, getHolobotRank, legacyCalculateExperience, OWED_LEVEL_ATTRIBUTE_POINTS } from "./progression";
+import { calculateExperience, getHolobotRank, legacyCalculateExperience, OWED_LEVEL_ATTRIBUTE_POINTS, withJumpExperience } from "./progression";
 import type { RepairChange } from "./accountRepairAudit";
 
 /**
  * host-crawl-fixes-1 (crawl RC7): deterministic self-heal of a stored holobot's DERIVED progression fields before a
  * host progression loop (applyHolobotExperience) runs on it. Pure; no firebase imports.
  *
- * Authority: `level` and `experience` are the stored facts and are never changed here. Everything repaired is a
+ * Authority: `level` and `experience` are the stored facts and are never changed here, but for rewards-79, which adds the EXP a rank jump
+ * left out (progression.withJumpExperience: never lowers, once by nature). Everything repaired is a
  * function of them under the server's own rules (lib/progression.ts), or a no-value coercion:
  *  - nextLevelExp  -> calculateExperience(level + 1) whenever present and different (web-era rows store 100 at LV1;
  *                     a stale LOWER threshold would otherwise let the XP loop level the bot early, which is why the
@@ -44,6 +45,7 @@ export function repairHolobotProgression(bot: Data, pathPrefix = "holobot"): Hol
   const storedLevel = bot.level ?? 1, exp = bot.experience ?? 0;
   if (!whole(storedLevel) || storedLevel < 1) return { ok: false, reason: "level_malformed" };
   if (!whole(exp)) return { ok: false, reason: "experience_malformed" };
+  const gifted = withJumpExperience({ level: storedLevel, experience: exp }).experience;
   // early-progression-1 (Pak 2026-11-12): the curve's levels 2-5 got cheaper. A record that was canonical under the OLD curve
   // (exp below floor(100 x (level+1)^2)) but is at or past the NEW threshold is the curve change, not a forgery: it catches up
   // to its new-curve level here (OWED_LEVEL_ATTRIBUTE_POINTS per level: its EXP was earned before the 3-points rule, which is
@@ -59,6 +61,7 @@ export function repairHolobotProgression(bot: Data, pathPrefix = "holobot"): Hol
   const changes: RepairChange[] = [];
   const set = (field: string, after: unknown) => { changes.push({ path: `${pathPrefix}.${field}`, before: bot[field], after }); out[field] = after; };
 
+  if (gifted !== exp) set("experience", gifted);
   if (level !== storedLevel) {
     set("level", level);
     if (bot.rank !== undefined) set("rank", getHolobotRank(level));
@@ -100,7 +103,7 @@ export function repairHolobotProgression(bot: Data, pathPrefix = "holobot"): Hol
  * (desktopAccountSnapshot), so a Holobot that already holds its new-curve EXP stops showing "EXP 335 / 200" at its old level
  * before its next award. Only records whose LEVEL the repair raises are replaced (with the repair's whole consistent record:
  * level, nextLevelExp, rank, +1 attribute point per level gained); every other record, including one the repair refuses, is left
- * byte for byte as stored. EXP is never changed. `holobots` is absent when nothing changed. Pure.
+ * byte for byte as stored. EXP changes only by rewards-79's missing EXP of a rank jump. `holobots` is absent when nothing changed. Pure.
  */
 export function catchUpHolobotLevels(stored: unknown): { holobots?: unknown[]; changes: RepairChange[] } {
   if (!Array.isArray(stored)) return { changes: [] };
@@ -111,7 +114,7 @@ export function catchUpHolobotLevels(stored: unknown): { holobots?: unknown[]; c
     const b = bot as Data;
     const key = typeof b.name === "string" ? b.name.trim().toLowerCase().replace(/\s+/g, "-") : String(index);
     const healed = repairHolobotProgression(b, `holobots.${key}`);
-    if (!healed.ok || healed.holobot.level === (b.level ?? 1)) return bot;
+    if (!healed.ok || (healed.holobot.level === (b.level ?? 1) && healed.holobot.experience === b.experience)) return bot;
     changed = true;
     changes.push(...healed.changes);
     return healed.holobot;

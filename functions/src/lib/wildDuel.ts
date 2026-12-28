@@ -12,6 +12,7 @@
  * Pure module: no firebase imports, safe to import from tests.
  */
 import { BuddyTierKey, captureRoll01 } from './buddyUnits';
+import { REWARDS_79, rewards79Enabled } from './rewards79';
 
 export const WILD_DUEL_SCHEMA = 'wild-duel-1';
 /** Chance a verified win captures, by the Buddy Unit tier the fight was started with (no failed wins yet). */
@@ -20,6 +21,10 @@ export const WILD_DUEL_BASE_CHANCE: Readonly<Record<BuddyTierKey, number>> = Obj
 export const WILD_DUEL_PITY_STEP = 0.2;
 /** This win always captures (3 failed wins before it). */
 export const WILD_DUEL_GUARANTEE_WIN = 4;
+/** The win that always captures now (rewards-79: the 2nd). */
+export function wildSureWin(): number { return rewards79Enabled() ? REWARDS_79.wildSureWin : WILD_DUEL_GUARANTEE_WIN; }
+/** One toy used before the duel: this much more on a win. It counts for that duel only. */
+export const WILD_TOY_BONUS = 0.1;
 /** The CPU rank tier fed to buildFightReplayIssue (fightRankForTier(2) = Starter, the plan's pick). */
 export const WILD_DUEL_RANK_TIER = 2;
 /** An open wild duel lives this long; past it, it closes as a loss (the Unit stays spent). */
@@ -29,10 +34,10 @@ const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 const failed = (n: unknown) => (typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : 0);
 
 /** The chance a verified win captures, for this tier after `failedWins` earlier verified wins that did not. */
-export function wildDuelChance01(tier: BuddyTierKey, failedWins: number): number {
+export function wildDuelChance01(tier: BuddyTierKey, failedWins: number, toy = false): number {
   const f = failed(failedWins);
-  if (f >= WILD_DUEL_GUARANTEE_WIN - 1) return 1;
-  return round6(Math.min(1, Math.max(0, WILD_DUEL_BASE_CHANCE[tier] + WILD_DUEL_PITY_STEP * f)));
+  if (f >= wildSureWin() - 1) return 1;
+  return round6(Math.min(1, Math.max(0, WILD_DUEL_BASE_CHANCE[tier] + WILD_DUEL_PITY_STEP * f + (toy ? WILD_TOY_BONUS : 0))));
 }
 
 /** All three tiers' chances for the quote (what the phone shows before the fight). */
@@ -56,13 +61,13 @@ export type WildDuelProgressRow = { failedWins: number; lastBattleId: string; up
 export function readFailedWins(progress: unknown, holobotId: string): number {
   if (!progress || typeof progress !== 'object' || Array.isArray(progress)) return 0;
   const row = (progress as Record<string, unknown>)[holobotId];
-  return row && typeof row === 'object' ? Math.min(WILD_DUEL_GUARANTEE_WIN - 1, failed((row as Record<string, unknown>).failedWins)) : 0;
+  return row && typeof row === 'object' ? Math.min(wildSureWin() - 1, failed((row as Record<string, unknown>).failedWins)) : 0;
 }
 
 /** The outcome of a verified win: joined or not, and the counter after it. */
-export function wildDuelWinOutcome(tier: BuddyTierKey, failedWinsBefore: number, roll: number): { chance01: number; joined: boolean; failedWinsAfter: number; nextChance01: number } {
-  const chance01 = wildDuelChance01(tier, failedWinsBefore);
+export function wildDuelWinOutcome(tier: BuddyTierKey, failedWinsBefore: number, roll: number, toy = false): { chance01: number; joined: boolean; failedWinsAfter: number; nextChance01: number } {
+  const chance01 = wildDuelChance01(tier, failedWinsBefore, toy);
   const joined = roll < chance01;
-  const failedWinsAfter = joined ? 0 : Math.min(WILD_DUEL_GUARANTEE_WIN - 1, failed(failedWinsBefore) + 1);
+  const failedWinsAfter = joined ? 0 : Math.min(wildSureWin() - 1, failed(failedWinsBefore) + 1);
   return { chance01, joined, failedWinsAfter, nextChance01: wildDuelChance01(tier, failedWinsAfter) };
 }

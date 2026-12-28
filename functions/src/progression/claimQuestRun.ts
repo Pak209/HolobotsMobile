@@ -50,7 +50,7 @@ export async function transactClaimQuestRun(firestore: Firestore, uid: string, r
     if (resolved.source === "replay") {
       // Already paid: prune the stale display copy, pay nothing, replay the receipt (rewards are the table's).
       if (Object.keys(resolved.displayUpdates).length) transaction.update(userRef, resolved.displayUpdates);
-      return { rewards: getQuestEconomy(resolved.prior.subject)!.rewards, succeeded: resolved.prior.succeeded === true, alreadyProcessed: true };
+      return { rewards: getQuestEconomy(resolved.prior.subject, resolved.prior.rewards79 === true)!.rewards, succeeded: resolved.prior.succeeded === true, alreadyProcessed: true };
     }
 
     const result = applyQuestClaim(userData, resolved.record, roll);

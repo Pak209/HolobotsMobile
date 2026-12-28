@@ -27,6 +27,7 @@ import { awardBattleExperienceRaw, HolobotProgressionEntry } from "./battleProgr
 import { BattleKind, computeBattleSettlement } from "./battleSettlement";
 import { BLUEPRINT_FRAGMENT_STOCK, itemStocksAfterFragmentGrant } from "./holoZoneRuns";
 import { BUDDY_UNITS_FIELD, BuddyInventory, readBuddyInventory, withTierDelta } from "./buddyUnits";
+import { expTier } from "./rewards79";
 import { BATTLE_WIN_HOLOS, holosAfterGrant } from "./rivalLadder";
 import { REQUEST_ID } from "./introQuests";
 import { CITY_SITES, cityDistrictAt } from "./cityDistricts";
@@ -42,7 +43,7 @@ export const MISSION_BOARD_MAX_CLAIMS = 30;
 export const MISSION_BOARD_BATTLE_HOLOS = BATTLE_WIN_HOLOS;
 /** A battle posting's EXP per Holobot at rival tier `tier` (the one battle table, a win, no performance bonus). */
 export function missionBoardExp(tier: number): number {
-  return computeBattleSettlement({ kind: "beast", tier, didWin: true })!.exp;
+  return computeBattleSettlement({ kind: "beast", tier: expTier(tier), didWin: true })!.exp;
 }
 /** Item id of a posting's Light Buddy Unit (the buddy tier id; granted through the Buddy Unit inventory, not itemStocks). */
 export const BUDDY_LIGHT_ITEM = "buddy_light";

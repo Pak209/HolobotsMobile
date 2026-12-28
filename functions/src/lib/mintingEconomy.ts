@@ -6,6 +6,7 @@
  */
 
 import { calculateExperience, getHolobotRank, normalizeUserHolobot, type ServerHolobot } from "./progression";
+import { rankPriceHolos, rewards79Enabled } from "./rewards79";
 
 export const BLUEPRINT_TIERS = [
   { attributePoints: 10, key: "common", label: "Common", required: 5, startLevel: 1 },
@@ -17,6 +18,11 @@ export const BLUEPRINT_TIERS = [
 
 export function getTierByLabel(label: string) {
   return BLUEPRINT_TIERS.find((tier) => tier.label === label);
+}
+
+/** The EXP a Holobot has when it arrives at a rank: rewards-79 = what that level starts with, before = 0. A Common one starts new. */
+function arrivalExperience(startLevel: number): number {
+  return rewards79Enabled() && startLevel > 1 ? calculateExperience(startLevel) : 0;
 }
 
 export function toHolobotKey(name: string): string {
@@ -36,7 +42,9 @@ export type RankUpgradeRefusalReason =
 
 type BuilderSuccess = {
   tierStartLevel: number;
-  updates: { blueprints: Record<string, number>; holobots: unknown[] };
+  /** rewards-79: Holos this rank costs (0 = none); the callable has asked rankPriceRefusal before it writes. */
+  priceHolos: number;
+  updates: { blueprints: Record<string, number>; holobots: unknown[]; holosTokens?: number };
 };
 
 export function isRefusal<R extends string>(
@@ -73,16 +81,19 @@ export function buildMintUpdates(
   const nextHolobot: ServerHolobot = {
     attributePoints: tier.attributePoints,
     boostedAttributes: {},
-    experience: 0,
+    experience: arrivalExperience(tier.startLevel),
     level: tier.startLevel,
     name: holobotName,
     nextLevelExp: calculateExperience(tier.startLevel + 1),
     rank: getHolobotRank(tier.startLevel),
   };
 
+  const priceHolos = rankPriceHolos(tier.label);
   return {
+    priceHolos,
     tierStartLevel: tier.startLevel,
     updates: {
+      ...(priceHolos > 0 ? { holosTokens: Number(userData.holosTokens || 0) - priceHolos } : {}),
       blueprints: { ...blueprints, [key]: currentBlueprints - tier.required },
       holobots: [...holobots, nextHolobot],
     },
@@ -130,16 +141,19 @@ export function buildRankUpgradeUpdates(
       // Mobile normalizeUserHolobot guarantees this field; mirror it.
       boostedAttributes:
         (normalizedTarget.boostedAttributes as Record<string, unknown> | undefined) || {},
-      experience: 0,
+      experience: arrivalExperience(tier.startLevel),
       level: tier.startLevel,
       nextLevelExp: calculateExperience(tier.startLevel + 1),
       rank: getHolobotRank(tier.startLevel),
     };
   });
 
+  const priceHolos = rankPriceHolos(tier.label);
   return {
+    priceHolos,
     tierStartLevel: tier.startLevel,
     updates: {
+      ...(priceHolos > 0 ? { holosTokens: Number(userData.holosTokens || 0) - priceHolos } : {}),
       blueprints: { ...blueprints, [key]: currentBlueprints - tier.required },
       holobots: updatedHolobots,
     },
@@ -182,7 +196,7 @@ export function buildLegendaryAscensionRaw(
     const nextHolobot: ServerHolobot = {
       attributePoints: tier.attributePoints,
       boostedAttributes: {},
-      experience: 0,
+      experience: arrivalExperience(tier.startLevel),
       level: tier.startLevel,
       name: holobotName,
       nextLevelExp: calculateExperience(tier.startLevel + 1),
@@ -218,7 +232,7 @@ export function buildLegendaryAscensionRaw(
       attributePoints: Number(normalizedTarget.attributePoints || 0) + tier.attributePoints,
       boostedAttributes:
         (normalizedTarget.boostedAttributes as Record<string, unknown> | undefined) || {},
-      experience: 0,
+      experience: arrivalExperience(tier.startLevel),
       level: tier.startLevel,
       nextLevelExp: calculateExperience(tier.startLevel + 1),
       rank: getHolobotRank(tier.startLevel),
@@ -279,7 +293,7 @@ export function buildRankSkipRaw(
       attributePoints: Number(normalizedTarget.attributePoints || 0) + nextTier.attributePoints,
       boostedAttributes:
         (normalizedTarget.boostedAttributes as Record<string, unknown> | undefined) || {},
-      experience: 0,
+      experience: arrivalExperience(nextTier.startLevel),
       level: nextTier.startLevel,
       nextLevelExp: calculateExperience(nextTier.startLevel + 1),
       rank: getHolobotRank(nextTier.startLevel),

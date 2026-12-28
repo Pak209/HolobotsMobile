@@ -1,3 +1,4 @@
+import { dailyWinsDoc, dailyWinsPath, rewards79Enabled, winsToday } from '../lib/rewards79';
 import { battlefieldIssueMovement } from '../lib/battlefieldMovement';
 import { battleIqEnabled, cpuStartSync, fightLearningAfterSettle, manualReadinessStart, momentumAfterForfeit, readinessStartEnabled } from '../lib/readinessFight';
 import { fightRankForTier } from './fightReplayIssue';
@@ -428,8 +429,9 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
         if (atLegacyCap(legacyPaid, legacy.didWin ? 'rivalWins' : 'rivalLosses')) payoutWithheld = 'daily_cap';
       }
     }
+    const winsBefore = rewards79Enabled() && settleCommand.didWin && !record.settlement && record.source !== PVP_ASYNC_SOURCE ? winsToday((await read(db.doc(dailyWinsPath(uid)))).data(), nowMs) : undefined;
     const r = settleRivalBattle(profile,record,command.battleId,settleCommand.didWin,nowMs,settleCommand.fielded,
-      receipt || fightReceipt ? [] : squadIdsOf(profile), liveSettle, payoutWithheld);
+      receipt || fightReceipt ? [] : squadIdsOf(profile), liveSettle, payoutWithheld, winsBefore);
     // Apply to the authoritative ruling, once in the same transaction as its receipt.
     // All rival versions (including gathering/Zell) count; losses and replays never do.
     // pvp-daily-1: an async PvP settle pays Holos only (rivalLadder.PVP_ASYNC_SOURCE): no pilotRank, no fight learning.
@@ -539,6 +541,7 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
         tx.set(legacyPaidRef, legacyPaidDoc(spent ? legacyPaidBump(legacyPaid, paidSettle!.didWin ? 'rivalWins' : 'rivalLosses') : legacyPaid, nowMs));
       if (legacyPaid && paidSettle) payLimitLine = { kind: paidSettle.didWin ? 'rival_win' : 'rival_loss', counted: spent, capped: !!payoutWithheld };
       // early-progression-1: this settle spent today's first live win.
+      if (winsBefore !== undefined && r.battleUpdates?.settlement && (r.battleUpdates.settlement.holosGranted ?? 0) > 0) tx.set(db.doc(dailyWinsPath(uid)), dailyWinsDoc(winsBefore, nowMs));
       if (r.battleUpdates.settlement?.firstWinOfDay) tx.set(db.doc(`${FIRST_WIN_COLLECTION}/${uid}`), firstWinRecord('rival', command.battleId, nowMs));
       // The cooldown clock starts at the first-time settle; a replay (returned above) never moves it.
       const pilotId = (battle.data() as RivalBattleRecord).lineup.opponentPilot.pilotId;

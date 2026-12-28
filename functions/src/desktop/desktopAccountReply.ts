@@ -21,6 +21,7 @@ import { readPilotRank } from '../account/pilotRank';
 import { readTravelSquad } from '../acquisition/captureOwnership';
 import { BuddyInventory, totalBuddyUnits } from '../lib/buddyUnits';
 import { BLUEPRINT_TIERS } from '../lib/mintingEconomy';
+import { rewardsWire } from '../lib/rewards79';
 import { getHolobotDisplayStats, HolobotDisplayStats, normalizeUserHolobot } from '../lib/progression';
 import { getPlayerBattleStats } from '../lib/progressionEconomy';
 import { dailyMissionLedgerSummary } from '../lib/economy';
@@ -116,5 +117,6 @@ export function buildDesktopAccountReply(profile: Record<string, unknown>, uid: 
     travelSquad: readTravelSquad(profile),
     blueprintTiers: BLUEPRINT_TIERS,
     buddyUnits: version === DESKTOP_ACCOUNT_V1 ? totalBuddyUnits(units) : units,
+    ...rewardsWire(),
   };
 }

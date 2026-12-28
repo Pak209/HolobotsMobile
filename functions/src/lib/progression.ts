@@ -10,6 +10,9 @@
  * Pure module: no firebase imports, safe to import from tests.
  */
 
+import { rewards79Enabled } from "./rewards79";
+
+
 export type ServerHolobot = {
   attributePoints?: number;
   career?: ServerHolobotCareer;
@@ -121,8 +124,17 @@ export const LEVEL_UP_ATTRIBUTE_POINTS = 3;
  */
 export const OWED_LEVEL_ATTRIBUTE_POINTS = 1;
 
+/**
+ * rewards-79: a Holobot that jumped to its rank was left with less EXP than its level starts with, and stood still until it had caught up.
+ * It gets the missing EXP, on whatever road it is met first; a second time there is nothing to add. No level and no point comes with it.
+ */
+export function withJumpExperience<T extends { level?: unknown; experience?: unknown }>(holobot: T): T {
+  const level = holobot.level, start = typeof level === "number" && Number.isSafeInteger(level) && level > 1 ? calculateExperience(level) : 0;
+  return rewards79Enabled() && typeof holobot.experience === "number" && holobot.experience >= 0 && holobot.experience < start ? { ...holobot, experience: start } : holobot;
+}
+
 export function applyHolobotExperience(rawHolobot: unknown, expGain: number): ServerHolobot {
-  const normalized = normalizeUserHolobot(rawHolobot);
+  const normalized = withJumpExperience(normalizeUserHolobot(rawHolobot));
   const storedExperience = normalized.experience || 0;
   const nextExperience = storedExperience + Math.max(0, Number(expGain || 0));
   let nextLevel = Math.max(1, normalized.level || 1);

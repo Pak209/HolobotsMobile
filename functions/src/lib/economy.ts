@@ -1,3 +1,4 @@
+import { DAILY_PACK_BOUGHT_FIELD, DAILY_PACK_ITEM_NAME, dailyPackOpensAt, RANK_SKIP_BOUGHT_FIELD, rankSkipOpensAt, REWARDS_79, rewards79Enabled } from "./rewards79";
 import {repairGrant} from "./repairItems";
 /**
  * Server-side gacha and marketplace economy.
@@ -309,10 +310,10 @@ function buildGrant(
     return { type: "part", name: label, slot: partSlot };
   }
 
-  const consumableAmount = CONSUMABLE_AMOUNT_BY_RARITY[rarity];
+  const consumableAmount = CONSUMABLE_AMOUNT_BY_RARITY[rarity], rewards79 = rewards79Enabled();
   if (label === "Energy Refill") return { type: "consumable", key: "energy_refills", amount: consumableAmount };
   if (label === "Arena Pass") return { type: "consumable", key: "arena_passes", amount: consumableAmount };
-  if (label === "EXP Booster") return { type: "consumable", key: "exp_boosters", amount: consumableAmount };
+  if (label === "EXP Booster") return { type: "consumable", key: "exp_boosters", amount: rewards79 ? REWARDS_79.packBoosters[rarity] : consumableAmount };
 
   if (rarity === "legendary") {
     return { type: "wildcard_blueprints", amount: BLUEPRINTS_BY_RARITY[rarity] };
@@ -363,7 +364,9 @@ export function buildPackRewards(
     }
 
     const rarity = rollPackRarity(packId, random());
-    const label = randomFrom(GACHA_ITEM_LABELS, random);
+    // rewards-79: a Booster drop that holds no Booster at this rarity is an Energy Refill.
+    const drawn = randomFrom(GACHA_ITEM_LABELS, random);
+    const label = drawn === "EXP Booster" && rewards79Enabled() && REWARDS_79.packBoosters[rarity] === 0 ? "Energy Refill" : drawn;
     const grant = buildGrant(label, rarity, random);
 
     return {
@@ -466,11 +469,12 @@ export function getMarketplacePrice(itemName: string): number {
 
   if (normalized.includes("energy")) return 200;
   if (normalized.includes("exp")) return 750;
-  if (normalized.includes("rank")) return 5000;
+  if (normalized.includes("rank")) return rewards79Enabled() ? REWARDS_79.rankSkip.priceHolos : 5000;
+  if (itemName === DAILY_PACK_ITEM_NAME) return REWARDS_79.wildcardPack.dailyHolos;
   if (normalized.includes("arena")) return 50;
   if (normalized.includes("gacha")) return 100;
   if (normalized.includes("async")) return 125;
-  if (normalized.includes("blueprint")) return 300;
+  if (normalized.includes("blueprint")) return rewards79Enabled() ? REWARDS_79.wildcardPack.weeklyHolos : 300;
 
   return 100;
 }
@@ -642,12 +646,15 @@ export type ItemPurchaseResultRaw = {
 
 /** Raw-field version of the mobile buildItemPurchaseUpdates. */
 export const WILDCARD_PACK_AMOUNT = 5;
+/** Wildcards in a pack now (rewards-79: 8). */
+export function wildcardPackAmount(): number { return rewards79Enabled() ? REWARDS_79.wildcardPack.amount : WILDCARD_PACK_AMOUNT; }
 export const WILDCARD_PACK_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function buildItemPurchaseUpdatesRaw(
   userData: Record<string, unknown>,
   itemName: string,
   now: Date = new Date(),
+  accountSinceMs?: number,
 ): ItemPurchaseResultRaw | null {
   const price = getMarketplacePrice(itemName);
   const holos = Number(userData.holosTokens || 0);
@@ -674,6 +681,10 @@ export function buildItemPurchaseUpdatesRaw(
       updates.expBoosters = Number(userData.expBoosters || 0) + 1;
       break;
     case "Rank Skip":
+      if (rewards79Enabled()) {
+        if (rankSkipOpensAt(userData, now.getTime(), accountSinceMs).availableAtMs > 0) return null;
+        updates[RANK_SKIP_BOUGHT_FIELD] = now.getTime();
+      }
       updates.rankSkips = Number(userData.rankSkips || 0) + 1;
       break;
     case "Wildcard Blueprints": {
@@ -681,10 +692,15 @@ export function buildItemPurchaseUpdatesRaw(
       if (now.getTime() - lastAt < WILDCARD_PACK_COOLDOWN_MS) {
         return null;
       }
-      updates.wildcardBlueprints = Number(userData.wildcardBlueprints || 0) + WILDCARD_PACK_AMOUNT;
+      updates.wildcardBlueprints = Number(userData.wildcardBlueprints || 0) + wildcardPackAmount();
       updates.lastWildcardPackAt = now.getTime();
       break;
     }
+    case DAILY_PACK_ITEM_NAME:
+      if (!rewards79Enabled() || dailyPackOpensAt(userData, now.getTime()) > 0) return null;
+      updates.wildcardBlueprints = Number(userData.wildcardBlueprints || 0) + wildcardPackAmount();
+      updates[DAILY_PACK_BOUGHT_FIELD] = now.getTime();
+      break;
     default:
       return null;
   }

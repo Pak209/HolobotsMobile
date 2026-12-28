@@ -47,7 +47,7 @@ export async function transactTournamentResult(db: Firestore, uid: string, raw: 
     const ledger = readCupPrizeLedger(ledgerSnap.exists ? ledgerSnap.data() : undefined);
     if (!ledger) throw new StoryError('unavailable');
     const paid = ledger.prizes[cupId];
-    const fresh = paid ? null : applyCupPrize(snap.data()!,cupId,m.entrant.holobotId,matchId,nowMs);
+    const fresh = paid ? null : applyCupPrize(snap.data()!,cupId,m.entrant.holobotId,matchId,nowMs,m.rewards79 === true);
     if (!paid && !fresh) throw new StoryError('unavailable');
     tx.update(userRef,{storyFlags,...(fresh?.userUpdates ?? {})});
     if (fresh) tx.set(ledgerRef,{schemaVersion:ledger.schemaVersion,prizes:{...ledger.prizes,[cupId]:fresh.receipt}});

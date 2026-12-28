@@ -2,6 +2,7 @@ import { arenaFighterSnapshot } from '../lib/arenaFighterSnapshot';
 import { cupRefusal, expeditionOpen } from '../lib/arenaActivity';
 import { cupEntryAdmission, cupOpponentLevel, cupTierAllowed, tournamentIndex, tournamentLevel, ARENA_TOURNAMENT_SCHEMA } from '../story/arenaTournament';
 import { StoryError } from '../story/storyFlags';
+import { REWARDS_79, rewards79Enabled } from '../lib/rewards79';
 import { CUP_LIVE_ENTRY_TTL_MS, CUP_LIVE_RANK_TIER, CUP_LIVE_SCHEMA, cupLiveEnabled } from '../story/cupLive';
 import { cupLiveLineupOk, cupLivePins, cupLivePinsOk } from '../story/cupLiveIssue';
 import { PilotRankError } from '../account/pilotRank';
@@ -132,6 +133,20 @@ function paidToday(raw: unknown, nowMs: number): number {
   if (!object(raw) || raw.schemaVersion !== ARENA_CPU_PAYOUTS_SCHEMA || typeof raw.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw.day) || !whole(raw.paidSettles)) return fail('unavailable');
   return raw.day === utcDay(nowMs) ? raw.paidSettles : 0;
 }
+/** rewards-79: has a win been paid today? `paidWins` stands beside paidSettles and is written only for matches entered under those numbers. */
+function winPaidToday(raw: unknown, nowMs: number): boolean {
+  return object(raw) && raw.day === utcDay(nowMs) && whole(raw.paidWins) && raw.paidWins > 0;
+}
+/** The day's counter after one more paid settle. */
+function payoutsAfter(raw: unknown, paid: number, m: Match, won: boolean, nowMs: number): Data {
+  const wins = (object(raw) && raw.day === utcDay(nowMs) && whole(raw.paidWins) ? raw.paidWins : 0) + (won && m.rewards79 === true ? 1 : 0);
+  return {schemaVersion:ARENA_CPU_PAYOUTS_SCHEMA,day:utcDay(nowMs),paidSettles:paid+1,...(wins > 0 ? {paidWins:wins} : {})};
+}
+/** The match as it is settled: the first paid win of a day under rewards-79 pays 2 blueprints, and the stored quote says what was paid. */
+function withDayQuote(m: Match, won: boolean, pays: boolean, dayRaw: unknown, nowMs: number): Match {
+  return m.rewards79 === true && m.tournament === undefined && won && pays && !winPaidToday(dayRaw, nowMs)
+    ? {...m,rules:{...m.rules,blueprints:REWARDS_79.arena.firstWinBlueprints}} : m;
+}
 export class ArenaError extends Error { constructor(public code: string, public retryAfterMs?: number, public reason?: string, public detail?: Record<string, unknown>) { super(code); } }
 /** host-crawl-fixes-1 (RC7): a stored holobot record the host cannot normalize. NON-transient (never 'unavailable'):
  * retrying cannot help; details.reason is a lib/holobotRecordRepair HolobotRepairRefusal. */
@@ -213,6 +228,7 @@ function match(raw: unknown, id: string): Match {
     catch { return fail('unavailable'); }
   }
   if (raw.partBoosts !== undefined && (raw.tournament === undefined || !object(raw.partBoosts) || ['attack','defense','speed','special','hp'].some(k => !whole((raw.partBoosts as Data)[k])))) return fail('unavailable');
+  if (raw.rewards79 !== undefined && raw.rewards79 !== true) return fail('unavailable');
   if (raw.cupLive !== undefined && (raw.tournament === undefined || raw.duel !== undefined || !cupLivePinsOk(raw.cupLive))) return fail('unavailable');
   if (raw.bracket !== undefined && (!object(raw.bracket) || raw.bracket.schemaVersion !== 'arena-bracket-1'
     || raw.bracket.matchId !== id || !whole(raw.bracket.boundAtMs) || raw.bracket.boundAtMs < raw.issuedAtMs)) return fail('unavailable');
@@ -443,9 +459,9 @@ const THROW_AFTER_COMMIT = '__throwAfterCommit';
  * the fee stays kept and the HP ledger keeps the issue-time value. Its only read precedes every write the caller makes. */
 async function liveForfeitLoss(tx: Transaction, parentRef: DocumentReference, profile: Data, nowMs: number, read: TxRead = ref => tx.get(ref)): Promise<Data> {
   const payoutsRef = parentRef.collection('ledger').doc('cpuPayouts');
-  const paid = paidToday((await read(payoutsRef)).data(), nowMs);
+  const raw = (await read(payoutsRef)).data(), paid = paidToday(raw, nowMs);
   const losses = counter(profile,'losses') + 1;
-  if (paid < ARENA_CPU_DAILY_PAYOUT_CAP) tx.set(payoutsRef,{schemaVersion:ARENA_CPU_PAYOUTS_SCHEMA,day:utcDay(nowMs),paidSettles:paid+1});
+  if (paid < ARENA_CPU_DAILY_PAYOUT_CAP) tx.set(payoutsRef,payoutsAfter(raw,paid,{} as Match,false,nowMs));
   return { losses };
 }
 /** The after-start forfeit receipt of a live match closed without a result, at its issue-time HP (the vitals ledger row as issued). */
@@ -615,7 +631,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
           // early-progression-1: a live match quotes the win-bonus cap (its win multiplier comes from the verified receipt).
           rules:{version:'arena-economy-legacy-1',entryFeeHolos:tier.entryFeeHolos,...getArenaBaseRewards(tier),blueprints:getArenaBlueprintAmount(tier),comboBonus:BATTLE_COMBO_BONUS,perfectDefenseBonus:BATTLE_PERFECT_DEFENSE_BONUS,lossExpFraction:BATTLE_LOSS_EXP_FRACTION,lossSyncFraction:BATTLE_LOSS_SYNC_FRACTION,maxPerformanceEvents:MAX_PERFORMANCE_EVENTS,expBoosterMultiplier:EXP_BOOSTER_MULTIPLIER,
             ...(resolverDuel?.mode === FIGHT_REPLAY_MODE ? {winBonusCap:LIVE_WIN_BONUS_CAP} : {})},
-          ...(cupLive ? {cupLive} : {}),
+          ...(cupLive ? {cupLive} : {}),...(rewards79Enabled() ? {rewards79:true} : {}),
           settlementReceipt:null,...(tournament ? {tournament} : {}),...(cupParts && partBoostsChangeFight(cupParts) ? {partBoosts:cupParts} : {}),...(resolverDuel ? {duel:resolverDuel} : {}),
         };
         match(m,generatedId);
@@ -642,7 +658,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
       }
       const matchRef = parentRef.collection('matches').doc(requestedId), snap = await read(matchRef);
       if (!snap.exists) return fail(discoveredOpen !== undefined ? 'unavailable' : 'unknown_match');
-      const m = match(snap.data(),requestedId);
+      let m = match(snap.data(),requestedId);
       if (discoveredOpen !== undefined && discoveredOpen === terminal(m)) return fail('unavailable');
       if (c.operation === 'resume') return reply(m,true);
       if (c.operation === FIGHT_STARTED_OPERATION) {
@@ -740,7 +756,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         const vitals = settleVitals(profile,issued,[{holobotId:m.entrant.holobotId,currentHealth:finalHealth}],nowMs);
         if (duelOutcome || fightVerdict) {
           const payoutsRef = parentRef.collection('ledger').doc('cpuPayouts');
-          const paid = paidToday((await read(payoutsRef)).data(), nowMs);
+          const dayRaw = (await read(payoutsRef)).data(), paid = paidToday(dayRaw, nowMs);
           const withheld = paid >= ARENA_CPU_DAILY_PAYOUT_CAP ? 'daily_cap' as const : undefined;
           const fightOpponent = fightVerdict?.receipt.opponentFinal[0];
           const won = duelOutcome ? duelOutcome.winner === 'player' : fightVerdict!.receipt.winner === 'player';
@@ -753,12 +769,13 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
           const perf = fightVerdict && won && m.rules.winBonusCap !== undefined ? livePerformanceFromReceipt(fightVerdict.receipt) : {perfectDefenses:0,combosCompleted:0};
           const firstWinRef = firestore.doc(`${FIRST_WIN_COLLECTION}/${uid}`);
           const firstWin = !!fightVerdict && won && withheld === undefined && firstWinAvailable((await read(firstWinRef)).data(), nowMs);
+          m = withDayQuote(m,won,withheld === undefined,dayRaw,nowMs);
           const result = rewards(profile,m,{...c,combosCompleted:perf.combosCompleted,perfectDefenses:perf.perfectDefenses},nowMs,won,withheld,firstWin);
           updates = {...withRankHealingReward(profile, result.updates),...duelLessonUpdates(profile, fightVerdict?.lessonBits)};
           progression = result.progression;
           receipt = {matchId:m.matchId,outcome:result.outcome,refunded:false,settlement:result.settlement,report:{playerFinalHealth:finalHealth,opponentFinalHealth,combosCompleted:perf.combosCompleted,perfectDefenses:perf.perfectDefenses,
             ...(duelOutcome ? {resolverWinner:duelOutcome.winner} : {fightWinner:fightVerdict!.receipt.winner})},closedAtMs:nowMs};
-          if (withheld === undefined) tx.set(payoutsRef,{schemaVersion:ARENA_CPU_PAYOUTS_SCHEMA,day:utcDay(nowMs),paidSettles:paid+1});
+          if (withheld === undefined) tx.set(payoutsRef,payoutsAfter(dayRaw,paid,m,won,nowMs));
           if (firstWin) tx.set(firstWinRef, firstWinRecord('arena', m.matchId, nowMs));
           // server-rulings-1 ruling 4, as on the rival host: a verified WIN carries its plausibility read; a flagged one is also listed
           // for admins. Never refuses, never withholds.
@@ -784,14 +801,15 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
             combosCompleted: Math.min(c.combosCompleted, m.rules.maxPerformanceEvents, Math.floor(elapsedMs / ARENA_MS_PER_COMBO)),
             perfectDefenses: Math.min(c.perfectDefenses, m.rules.maxPerformanceEvents, Math.floor(elapsedMs / ARENA_MS_PER_PERFECT_DEFENSE))};
           const payoutsRef = parentRef.collection('ledger').doc('cpuPayouts');
-          const paid = paidToday((await read(payoutsRef)).data(), nowMs);
+          const dayRaw = (await read(payoutsRef)).data(), paid = paidToday(dayRaw, nowMs);
           const withheld = elapsedMs < ARENA_MIN_SETTLE_MS_CPU ? 'under_floor' : paid >= ARENA_CPU_DAILY_PAYOUT_CAP ? 'daily_cap' : undefined;
+          m = withDayQuote(m,won,withheld === undefined,dayRaw,nowMs);
           const result = rewards(profile,m,reported,nowMs,undefined,withheld);
           updates = withRankHealingReward(profile, result.updates); // #72 rank-tier Kit, moved off the closed legacy settle.
           progression = result.progression;
           recordAccountRepair(firestore,tx,uid,'arenaMatchHost.settle',result.repairs,nowMs);
           receipt = {matchId:m.matchId,outcome:result.outcome,refunded:false,settlement:result.settlement,report:{playerFinalHealth:c.playerFinalHealth,opponentFinalHealth:c.opponentFinalHealth,combosCompleted:reported.combosCompleted,perfectDefenses:reported.perfectDefenses},closedAtMs:nowMs};
-          if (withheld === undefined) tx.set(payoutsRef,{schemaVersion:ARENA_CPU_PAYOUTS_SCHEMA,day:utcDay(nowMs),paidSettles:paid+1});
+          if (withheld === undefined) tx.set(payoutsRef,payoutsAfter(dayRaw,paid,m,won,nowMs));
           nextState = 'settled';
         } else {
           // forfeit-is-loss (Pak 2026-11-11): cancelling a LIVE match after start is a loss (countedAsLoss), inside its TTL and past it

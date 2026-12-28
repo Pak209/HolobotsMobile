@@ -21,6 +21,7 @@
  * Pure module: no firebase imports, safe to import from tests.
  */
 
+import { REWARDS_79 } from "./rewards79";
 import {
   applyAttributeBoost,
   applyHolobotExperience,
@@ -63,8 +64,10 @@ export const QUEST_ECONOMY: QuestEconomy[] = [
   { durationMinutes: 240, energyCost: 30, id: "abandoned_fortress", recommendedPower: 6500, rewards: { exp: 1000, itemAmount: 3, itemKey: "legendary", syncPoints: 200 } },
 ];
 
-export function getQuestEconomy(questId: string): QuestEconomy | null {
-  return QUEST_ECONOMY.find((quest) => quest.id === questId) ?? null;
+/** `rewards79`: the EXP of that set; a run pays the numbers it was started under (progressionTimers QuestTimer.rewards79). */
+export function getQuestEconomy(questId: string, rewards79 = false): QuestEconomy | null {
+  const quest = QUEST_ECONOMY.find((it) => it.id === questId) ?? null;
+  return quest && rewards79 ? { ...quest, rewards: { ...quest.rewards, exp: REWARDS_79.questExp[quest.id] ?? quest.rewards.exp } } : quest;
 }
 
 export type TrainingCourseId = "attack" | "defense" | "health" | "speed" | "special" | "balanced";
@@ -132,6 +135,7 @@ export function getQuestSuccessChance(holobotPower: number, recommendedPower: nu
 }
 
 export type StoredQuestRecord = {
+  rewards79?: unknown;
   endsAt?: unknown;
   holobotName?: unknown;
   holobotPower?: unknown;
@@ -187,7 +191,7 @@ export function applyQuestClaim(
   record: StoredQuestRecord,
   roll: number,
 ): QuestClaimResult | null {
-  const quest = getQuestEconomy(typeof record.questId === "string" ? record.questId : "");
+  const quest = getQuestEconomy(typeof record.questId === "string" ? record.questId : "", record.rewards79 === true);
   if (!quest) {
     return null;
   }

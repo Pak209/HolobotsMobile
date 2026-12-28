@@ -1,3 +1,4 @@
+import { winHolos } from "./rewards79";
 import { PayoutWithheld } from './legacyPayoutCap';
 import type { FightReceiptWire, FightReplayIssueWire } from "../shared/fightReplayContract";
 import type { DuelInput, DuelReceipt } from './duelResolver';
@@ -727,7 +728,9 @@ export function closeRivalBattleNoPay(profile: Profile, battle: RivalBattleRecor
 export type RivalLiveSettle = { performance: LivePerformance; firstWin: boolean;
   /** The shortest win this fight's rules allow (lib/rules10Issue.liveWinFloorMs); absent = RIVAL_MIN_WIN_MS. */
   minWinMs?: number };
-export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | undefined, battleId: string, didWin: boolean, nowMs: number, fielded?: readonly string[], currentSquadIds: readonly string[] = [], live?: RivalLiveSettle, payoutWithheld?: PayoutWithheld): { userUpdates: Profile; battleUpdates: Partial<RivalBattleRecord> | null; reply: SettleReply } {
+export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | undefined, battleId: string, didWin: boolean, nowMs: number, fielded?: readonly string[], currentSquadIds: readonly string[] = [], live?: RivalLiveSettle, payoutWithheld?: PayoutWithheld,
+  /** rewards-79: the paid rival, court and zone wins of this account before it today; undefined = not counted. */
+  winsBefore?: number): { userUpdates: Profile; battleUpdates: Partial<RivalBattleRecord> | null; reply: SettleReply } {
   const l = readLedger(profile);
   if (!battle || battle.battleId !== battleId || battle.schemaVersion !== RIVAL_RECORD_SCHEMA) throw new RivalError("unknown_battle");
   if (battle.settlement) {
@@ -780,7 +783,7 @@ export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | 
   // early-progression-1: the day's first live win (never a Holos-only async PvP settle) doubles the win Holos and EXP.
   const firstWin = !!live?.firstWin && didWin && !holosOnly;
   const firstWinMultiplier = firstWin ? FIRST_WIN_OF_DAY_MULTIPLIER : 1;
-  const holosGranted = payoutWithheld || farmWindow ? 0 : didWin ? BATTLE_WIN_HOLOS * firstWinMultiplier : BATTLE_LOSS_HOLOS;
+  const holosGranted = payoutWithheld || farmWindow ? 0 : didWin ? winHolos(BATTLE_WIN_HOLOS, holosOnly ? undefined : winsBefore) * firstWinMultiplier : BATTLE_LOSS_HOLOS;
   if (holosGranted > 0) {
     const next = holosAfterGrant(profile, holosGranted);
     if (next === null) throw new RivalError("unavailable");

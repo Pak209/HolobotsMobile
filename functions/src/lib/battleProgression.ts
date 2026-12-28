@@ -10,6 +10,7 @@
 import { applyExpBooster, computeBattleSettlement, getBattleBaseRewards, type BattleSettlementInput } from "./battleSettlement";
 import { toHolobotKey } from "./mintingEconomy";
 import { applyHolobotExperience, getHolobotRank, normalizeUserHolobot } from "./progression";
+import { expTier } from "./rewards79";
 
 /** One row per fielded Holobot in a settle reply (`progression[]`). Values are AFTER the award. */
 export type HolobotProgressionEntry = {
@@ -74,7 +75,7 @@ export function awardBattleExperienceRaw(
   nowMs: number,
   options: { withheld?: boolean; bonusCap?: number; expMultiplier?: number; pointsGained?: boolean } = {},
 ): BattleExperienceAward | null {
-  const settlement = computeBattleSettlement(input);
+  const settlement = computeBattleSettlement({ ...input, tier: expTier(input.tier) });
   if (!settlement) return null;
 
   // early-progression-1 (lib/liveWinRewards.ts): a live win's multiplier is capped (bonusCap), then the first win of the day

@@ -9,6 +9,7 @@
  */
 import { BUDDY_UNITS_FIELD, BuddyInventory, readBuddyInventory, withTierDelta } from "./buddyUnits";
 import { MARKETPLACE_PART_PRICES } from "./economy";
+import { REWARDS_79 } from "./rewards79";
 import { holosAfterGrant } from "./rivalLadder";
 
 export const CUP_PRIZE_SCHEMA = "cup-prize-1";
@@ -104,8 +105,9 @@ export function readCupPrizeLedger(raw: unknown): CupPrizeLedger | null {
  * The user-doc writes for `cupId`'s prize. null = malformed balance / blueprints / Buddy Units (fail closed, nothing paid).
  * Uses the existing grant rules: holosAfterGrant, the blueprints map keyed by lowercase Holobot id, and the Buddy tier inventory.
  */
-export function applyCupPrize(profile: Record<string, unknown>, cupId: CupId, holobotId: string, matchId: string, nowMs: number): { receipt: CupPrizeReceipt; userUpdates: Record<string, unknown> } | null {
-  const prize = CUP_PRIZES[cupId];
+export function applyCupPrize(profile: Record<string, unknown>, cupId: CupId, holobotId: string, matchId: string, nowMs: number, rewards79 = false): { receipt: CupPrizeReceipt; userUpdates: Record<string, unknown> } | null {
+  // rewards-79: the numbers of the day the cup was entered (arenaMatchStore marks the match).
+  const prize = { ...CUP_PRIZES[cupId], ...(rewards79 ? { blueprints: REWARDS_79.cupBlueprints[cupId] ?? CUP_PRIZES[cupId].blueprints } : {}) };
   const holosTokens = holosAfterGrant(profile, prize.holos);
   if (holosTokens === null) return null;
   const raw = profile.blueprints ?? {};
