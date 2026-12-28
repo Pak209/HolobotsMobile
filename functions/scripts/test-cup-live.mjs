@@ -117,13 +117,13 @@ test('three wins from a bye win the cup; between two bouts half of the health co
   assert.throws(() => open(s, 4, now), code('cup_over'));
 });
 
-test('the next rival gets the same half back, those who are out get nothing', () => {
-  assert.deepEqual(C.CUP_LIVE_REST, { player: 0.5, rival: 0.5 });
+test('the next rival gets a quarter back, those who are out get nothing', () => {
+  assert.deepEqual(C.CUP_LIVE_REST, { player: 0.5, rival: 0.25 });
   const s = settle(open(start(), 1), 1, won(), T0 + MIN), after = new Map(s.rows.flatMap(r => [[r.leftId, r.leftHealth], [r.rightId, r.rightHealth]]));
   let hurt = 0;
   for (const c of s.citizens) {
     const hp = after.get(c.entrantId), rests = s.remaining.includes(c.entrantId);
-    assert.equal(c.currentHealth, rests ? Math.min(100, hp + 50) : hp); if (rests && hp < 100) hurt++;
+    assert.equal(c.currentHealth, rests ? Math.min(100, hp + 25) : hp); if (rests && hp < 100) hurt++;
   }
   assert.ok(hurt > 0);
 });

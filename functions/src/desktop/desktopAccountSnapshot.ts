@@ -2,6 +2,7 @@ import { acknowledgeTournamentUnlock, readTournamentAcknowledged, tournamentUnlo
 import { readStoryFlagsTolerant, StoryError } from '../story/storyFlags';
 import { sanitizeEconomyFields } from '../lib/economyFieldSanitizer';
 import { recordAccountRepair } from '../lib/accountRepairAudit';
+import { dailyWinsPath, rewards79Enabled, winsToday } from '../lib/rewards79';
 import { catchUpHolobotLevels } from '../lib/holobotRecordRepair';
 import { readPilotRank, PilotRankError } from '../account/pilotRank';
 import { acknowledgeOnboarding, OnboardingError, OnboardingIntent, readOnboarding, validateOnboardingIntent } from '../lib/onboarding';
@@ -61,7 +62,9 @@ export const desktopAccountSnapshot = onCall(async request => {
   const userRef = db.doc(`users/${uid}`);
   // One wardrobe point read, started first and kept outside the transaction; it never rejects (null = the field is omitted).
   const lookRead = wantLook ? readPilotLookFor(db, uid) : Promise.resolve(null);
-  return withPilotLook(await db.runTransaction(async tx => {
+  // rewards-79: the paid wins of today, by the same rule (one point read, outside the transaction, never a reason to refuse).
+  const winsRead = rewards79Enabled() ? db.doc(dailyWinsPath(uid)).get().then((s) => winsToday(s.data(), nowMs), () => undefined) : Promise.resolve(undefined);
+  const answer = withPilotLook(await db.runTransaction(async tx => {
     const snapshot = await tx.get(userRef);
     if (!snapshot.exists) throw new HttpsError('not-found', 'Account profile not found.');
     const profile = snapshot.data()!;
@@ -112,4 +115,6 @@ export const desktopAccountSnapshot = onCall(async request => {
     const reply = buildDesktopAccountReply({ ...profile, ...updates }, uid, version, inv.units, Date.now(), zoneScenes);
     return wantTraining ? withTraining(reply, desktopTrainingView(profile, nowMs)) : reply;
   }), await lookRead);
+  const paidWinsToday = await winsRead;
+  return paidWinsToday === undefined ? answer : { ...answer, rewards: { ...(answer as { rewards?: object }).rewards, paidWinsToday } };
 });

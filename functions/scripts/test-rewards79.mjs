@@ -187,3 +187,10 @@ test('the shop and the account say which numbers hold; off: not a word', async (
   await on(async () => { for (const r of both()) assert.deepEqual(r.rewards, { schemaVersion: 'rewards-79', ...JSON.parse(JSON.stringify(R.REWARDS_79)) }); });
   await off(async () => { for (const r of both()) assert.ok(!('rewards' in r)); });
 });
+test('the account names the paid wins of today, for a word before the 25-Holos ones; a read that fails leaves the field out; off: no field, no read', async () => {
+  const snapshot = load('desktop/desktopAccountSnapshot'), path = 'rivalBattles/me/ledger/dailyWins', doc = (day, wins) => db.put(path, { schemaVersion: 'daily-wins-1', day: new Date(Date.now() - day * DAY).toISOString().slice(0, 10), wins });
+  pilot({ username: 'Pilot', holosTokens: 0, buddyUnits: { light: 0, medium: 0, heavy: 0 }, holobots: [bot(5)] }); const wins = async () => (await call(snapshot, {})).rewards?.paidWinsToday, real = db.doc;
+  await on(async () => { assert.equal(await wins(), 0); doc(0, 11); assert.equal(await wins(), 11); doc(1, 11); assert.equal(await wins(), 0); });
+  db.doc = (p) => (p === path ? { ...real(p), get: async () => { throw new Error('down'); } } : real(p));
+  try { await on(async () => { const r = await call(snapshot, {}); assert.equal(r.rewards.schemaVersion, 'rewards-79'); assert.ok(!('paidWinsToday' in r.rewards)); }); await off(async () => assert.equal((await call(snapshot, {})).rewards, undefined)); } finally { db.doc = real; }
+});

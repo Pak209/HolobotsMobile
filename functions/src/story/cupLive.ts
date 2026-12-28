@@ -38,7 +38,7 @@ export function cupLiveEnabled(env: Record<string, string | undefined> = process
 /** The rival's rank in each cup, as the rival tier that picks it (rival/fightReplayIssue.fightRankForTier): Starter, Champion, Rare, Elite. */
 export const CUP_LIVE_RANK_TIER: Readonly<Record<TournamentId, number>> = Object.freeze({ starter: 2, champion: 4, rare: 6, legends: 8 });
 /** The part of their full health that comes back between two bouts, never above what they entered the cup with: the player, and every citizen still in. */
-export const CUP_LIVE_REST: Readonly<{ player: number; rival: number }> = Object.freeze({ player: 0.5, rival: 0.5 });
+export const CUP_LIVE_REST: Readonly<{ player: number; rival: number }> = Object.freeze({ player: 0.5, rival: 0.25 });
 
 /** One bout, from the host's issue to its last accepted settle: as long as a rival fight waits for its result, so a phone that is offline
  * after a fight can still send it. After FIGHT! it is lost then; before, it comes again (cupLiveStore). */
