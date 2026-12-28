@@ -194,3 +194,14 @@ test('the account names the paid wins of today, for a word before the 25-Holos o
   db.doc = (p) => (p === path ? { ...real(p), get: async () => { throw new Error('down'); } } : real(p));
   try { await on(async () => { const r = await call(snapshot, {}); assert.equal(r.rewards.schemaVersion, 'rewards-79'); assert.ok(!('paidWinsToday' in r.rewards)); }); await off(async () => assert.equal((await call(snapshot, {})).rewards, undefined)); } finally { db.doc = real; }
 });
+test('the bag is a third road to the shop: the same Rank Skip rules and price there, packs as everywhere, and the wildcards stand in it once', async () => {
+  const items = load('vendors/desktopItemsHost'), units = { light: 0, medium: 0, heavy: 0 }, ask = (operation, itemId, n, more) => call(items, { schemaVersion: 'desktop-items-2', operation, ...(itemId ? { itemId, requestId: `req_bag_${n}` } : {}), ...more });
+  const skip = async () => (await ask('read')).items.find((i) => i.listingId === 'item.rank_skip');
+  await on(async () => {
+    pilot({ holosTokens: 10_000, buddyUnits: units, wildcardBlueprints: 3 }, 3); assert.deepEqual([(await skip()).available, (await skip()).price], [false, 4000]); await assert.rejects(ask('buy', 'item.rank_skip', 1), refused('unavailable')); assert.equal(me().holosTokens, 10_000);
+    assert.equal((await ask('read')).items.filter((i) => i.displayName.includes('Wildcard')).length, 1);
+    pilot({ holosTokens: 10_000, buddyUnits: units }, 9); await ask('buy', 'item.rank_skip', 2); assert.deepEqual([me().rankSkips, me().holosTokens, (await skip()).available], [1, 6000, false]); await assert.rejects(ask('buy', 'item.rank_skip', 3), refused('unavailable'));
+    await ask('buy', 'item.wildcard_blueprints', 4); assert.equal(me().wildcardBlueprints, 8);
+  });
+  await off(async () => { pilot({ holosTokens: 10_000, buddyUnits: units }, 1); await ask('buy', 'item.rank_skip', 1); await ask('buy', 'item.rank_skip', 2); assert.deepEqual([me().rankSkips, me().holosTokens], [2, 0]); });
+});

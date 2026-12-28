@@ -1,3 +1,4 @@
+import {DAILY_PACK_ITEM_NAME} from "./rewards79";
 import { buildCatalog, ITEM_INVENTORY_FIELD, buildBuddyUnitPurchase, validateBuddyPurchase } from "./vendors";
 import { buildItemPurchaseUpdatesRaw, buildPackGrantUpdatesRaw, buildPackRewards, GACHA_PACKS, dailyMissionCounterUpdates } from "./economy";
 import { buildEnergyRefillUpdates, buildExpBoosterActivationRaw } from "./mintingEconomy";
@@ -36,9 +37,11 @@ function itemWords(id:string,kind:string):string{
   case "item.wildcard_blueprints":return "Blueprints for any Holobot. Assign them in the Holobots app.";
   default:return "Used on its own screen.";}
 }
-export function itemSnapshot(profile:Record<string,unknown>,favoriteId:string|null,now:number){
- checked(profile);const catalog=buildCatalog(profile,"marketplace",now);
- const viewListings=[...catalog.listings];viewListings.push({listingId:"buddy.light",kind:"buddy_unit",displayName:"Light Buddy Unit",price:0,currency:"holos",quantity:1,owned:catalog.inventory.buddyUnits.light,affordable:false,available:false,availableAtMs:0,details:{tierId:"buddy_light"},purchase:{callable:"",request:{}}});
+/** `accountSinceMs`: when the account began (rewards-79 sells the first Rank Skip on day 8). The daily pack is sold in the shop alone: its
+ * wildcards already stand here once. */
+export function itemSnapshot(profile:Record<string,unknown>,favoriteId:string|null,now:number,accountSinceMs?:number){
+ checked(profile);const catalog=buildCatalog(profile,"marketplace",now,[],accountSinceMs);
+ const viewListings=catalog.listings.filter(l=>l.displayName!==DAILY_PACK_ITEM_NAME);viewListings.push({listingId:"buddy.light",kind:"buddy_unit",displayName:"Light Buddy Unit",price:0,currency:"holos",quantity:1,owned:catalog.inventory.buddyUnits.light,affordable:false,available:false,availableAtMs:0,details:{tierId:"buddy_light"},purchase:{callable:"",request:{}}});
  const items=viewListings.filter(l=>l.kind==="item"||l.kind==="buddy_unit").map(l=>({...l,
  useMode:healingItem(l.listingId)?"repair":l.listingId==="item.energy_refill"?"energy":l.listingId==="item.exp_booster"?"boost":l.listingId==="item.gacha_ticket"?"cache":l.kind==="buddy_unit"?"capture":"context",
  canUse:l.owned>0&&(healingItem(l.listingId)?true:l.listingId==="item.energy_refill"?Number(profile.dailyEnergy||0)<Number(profile.maxDailyEnergy||100):l.listingId==="item.exp_booster"?Number(profile.expBoosterActiveUntil||0)<=now:l.listingId==="item.gacha_ticket"),
@@ -74,8 +77,8 @@ function readVitalsView(raw:unknown,now:number):Record<string,VitalsView>{
  }
  return out;
 }
-export function applyItemCommand(profile:Record<string,unknown>,favoriteId:string|null,c:ItemCommand,now:number,random:()=>number=Math.random){
- const snapshot=itemSnapshot(profile,favoriteId,now);const item=snapshot.items.find(i=>i.listingId===c.itemId);if(!item)throw new ItemError("unknown_item");
+export function applyItemCommand(profile:Record<string,unknown>,favoriteId:string|null,c:ItemCommand,now:number,random:()=>number=Math.random,accountSinceMs?:number){
+ const snapshot=itemSnapshot(profile,favoriteId,now,accountSinceMs);const item=snapshot.items.find(i=>i.listingId===c.itemId);if(!item)throw new ItemError("unknown_item");
  let updates:Record<string,unknown>={};let result:unknown={kind:c.operation,itemId:c.itemId};let favorite=favoriteId;
  if(c.operation==="favorite")favorite=c.itemId!;
  else if(c.operation==="buy"&&c.quantity!==undefined){
@@ -88,7 +91,7 @@ export function applyItemCommand(profile:Record<string,unknown>,favoriteId:strin
   if(!item.available||!item.affordable)throw new ItemError(!item.available?"unavailable":"not_enough_holos");
   if(healingItem(item.listingId))updates=healingPurchase(profile,item.listingId);
   else if(item.kind==="buddy_unit")updates=buildBuddyUnitPurchase(profile,validateBuddyPurchase({...item.purchase.request,requestId:c.requestId})).updates;
-  else {const purchase=buildItemPurchaseUpdatesRaw(profile,item.displayName,new Date(now));if(!purchase)throw new ItemError("unavailable");updates=purchase.updates;}
+  else {const purchase=buildItemPurchaseUpdatesRaw(profile,item.displayName,new Date(now),accountSinceMs);if(!purchase)throw new ItemError("unavailable");updates=purchase.updates;}
  } else if(c.operation==="use"){
   if(!item.canUse)throw new ItemError(item.owned<=0?"no_item":"unavailable");
   if(item.useMode==="repair"){try{const r=repairUse(profile,c.holobotId,c.itemId!,now);updates=r.updates;result=r.result;}catch(e){if(e instanceof RepairError)throw new ItemError(e.code);throw e;}}
@@ -99,5 +102,5 @@ export function applyItemCommand(profile:Record<string,unknown>,favoriteId:strin
    const rewards=buildPackRewards(pack.id,random);updates={...buildPackGrantUpdatesRaw(profile,rewards),gachaTickets:tickets-pack.price,packHistory:[{id:"desktop_cache_"+c.requestId,items:[...rewards.map(item=>({name:item.label,rarity:item.rarity})),{name:"Emergency Patch",rarity:"common"}],openedAt:new Date(now).toISOString(),packId:pack.id},...(Array.isArray(profile.packHistory)?profile.packHistory:[])].slice(0,50),...dailyMissionCounterUpdates(profile,"boosterPacksToday",new Date(now))};result={kind:"cache",items:[...rewards,{id:"repair_"+c.requestId,label:"Emergency Patch",rarity:"common",grant:{type:"repair",amount:1}}]};
   }else throw new ItemError("context_required");
  }
- return {updates,favoriteId:favorite,reply:{...itemSnapshot({...profile,...updates},favorite,now),result}};
+ return {updates,favoriteId:favorite,reply:{...itemSnapshot({...profile,...updates},favorite,now,accountSinceMs),result}};
 }
