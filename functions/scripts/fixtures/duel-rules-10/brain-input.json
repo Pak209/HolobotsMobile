@@ -1020,7 +1020,8 @@
     "finishBps": 1000,
     "guardBps": 4500,
     "slipBps": 300,
-    "pressBps": 0
+    "pressBps": 0,
+    "breathTicks": 36
    },
    "lesson": 1
   },
@@ -1029,7 +1030,8 @@
     "finishBps": 2000,
     "guardBps": 5500,
     "slipBps": 800,
-    "pressBps": 3000
+    "pressBps": 3000,
+    "breathTicks": 36
    },
    "lesson": 0
   },
@@ -1038,7 +1040,8 @@
     "finishBps": 2500,
     "guardBps": 6500,
     "slipBps": 1500,
-    "pressBps": 4500
+    "pressBps": 4500,
+    "breathTicks": 30
    },
    "lesson": 0
   },
@@ -1047,7 +1050,8 @@
     "finishBps": 3000,
     "guardBps": 7500,
     "slipBps": 2200,
-    "pressBps": 6000
+    "pressBps": 6000,
+    "breathTicks": 15
    },
    "lesson": 0
   },
@@ -1056,7 +1060,8 @@
     "finishBps": 8500,
     "guardBps": 8500,
     "slipBps": 3000,
-    "pressBps": 7500
+    "pressBps": 7500,
+    "breathTicks": 0
    },
    "lesson": 0
   },
@@ -1065,7 +1070,8 @@
     "finishBps": 9500,
     "guardBps": 9000,
     "slipBps": 3800,
-    "pressBps": 8500
+    "pressBps": 8500,
+    "breathTicks": 0
    },
    "lesson": 0
   }

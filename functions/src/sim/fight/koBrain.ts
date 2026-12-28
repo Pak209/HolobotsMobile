@@ -3,12 +3,13 @@
  * then edits its input, drawing from that stream after it, as the rules-9 layer does over the rules-8 brain. First match wins:
  *  1. it is rocked: no strikes; it backs away with the guard down, and rolls once per wind-up it perceives: slip it (a side step four
  *     ticks before contact), else hold the guard until two ticks after contact;
- *  2. the rival is rocked (as perceived, and still is): one roll per rock; if it goes, it walks to HEAVY reach, steps out of CLOSE
- *     and throws the SPECIAL if lit and in reach, else the HEAVY;
+ *  2. the rival is rocked: for breathTicks from the rock it starts no HEAVY and no SPECIAL. As perceived (and still so): one roll per
+ *     rock; if it goes, it walks to HEAVY reach, steps out of CLOSE and, after the breath, throws the SPECIAL if lit and in reach, else
+ *     the HEAVY;
  *  3. the teaching beat (a lesson fight): from tick KO_LESSON_FROM one plain HEAVY every KO_LESSON_GAP ticks until the rival opened a
  *     counter window in this fight, never at a rocked one (the lesson would be the knockout);
  *  4. the rival is winded (as perceived): one roll per spell; if it goes, it throws a HEAVY when free and in reach.
- * "Perceives" is the issued reaction lag. The rates are issued data (the issue's cpu.ko, basis points), so a server may change them
+ * "Perceives" is the issued reaction lag. The rates are issued data (the issue's cpu.ko: basis points, the breath in ticks), so a server may change them
  * without a new brain. Integer only (dist / div), like every brain here.
  */
 import { axis, FightBrain, FightBrainDriver, FightCoreBrain, FightView } from './brain';
@@ -16,8 +17,9 @@ import { Action, FightFighterView, FightInput, FightProfile, FightRng, FightSkil
 import { dist, div } from './math';
 import { PaceCoreBrain } from './paceBrain';
 
-/** The issued rates (basis points): finish a rocked rival; when rocked, guard / slip a wind-up; step in on a winded rival. */
-export const KO_LAYER_KEYS = ['finishBps', 'guardBps', 'slipBps', 'pressBps'] as const;
+/** The issued rates (basis points): finish a rocked rival; when rocked, guard / slip a wind-up; step in on a winded rival. Ticks:
+ * the breath before the finish. */
+export const KO_LAYER_KEYS = ['finishBps', 'guardBps', 'slipBps', 'pressBps', 'breathTicks'] as const;
 export type FightKoLayer = { [K in typeof KO_LAYER_KEYS[number]]: number };
 /** What a duel-rules-10 issue says about its CPU besides profile and rank. */
 export type FightKoCpu = { ko: FightKoLayer; lesson: number };
@@ -87,7 +89,9 @@ export class KoCoreBrain implements FightBrainDriver {
     }
     this.slipAt = -1; this.guardUntil = -1;
 
-    // 2. the rival is rocked: go for the finish, or not
+    // 2. the rival is rocked: a breath first (no HEAVY, no SPECIAL), then go for the finish, or not
+    const breath = now.rockedUntil! > t && t < now.rockStart! + L.breathTicks;
+    const wait = () => { if (breath && (inp.press === Press.Heavy || inp.press === Press.Special)) { inp.press = Press.None; inp.specialTier = 0; } return inp; };
     if (seen.rockedUntil! > seen.tick && now.rockedUntil! > t) {
       if (seen.rockStart !== this.seenRock) { this.seenRock = seen.rockStart!; this.finish = rolls(L.finishBps); }
       if (this.finish) {
@@ -98,7 +102,7 @@ export class KoCoreBrain implements FightBrainDriver {
           else if (self.sync >= v.rules.specialHalfSync && d <= v.selfDef.reachSpecialMm) { inp.press = Press.Special; inp.specialTier = self.sync >= v.rules.specialFullSync ? 2 : 1; }
           else inp.press = Press.Heavy;
         }
-        return inp;
+        return wait();
       }
     }
 
@@ -118,7 +122,7 @@ export class KoCoreBrain implements FightBrainDriver {
     if (seen.winded && !this.seenWinded) this.press = rolls(L.pressBps);
     this.seenWinded = seen.winded === true;
     if (seen.winded && this.press && free && !inp.guard && inp.press === Press.None && self.staminaPm >= HEAVY_MIN_STA && d > v.rules.closeRangeMm && d <= reach) inp.press = Press.Heavy;
-    return inp;
+    return wait();
   }
 }
 
