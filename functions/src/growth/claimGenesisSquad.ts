@@ -1,6 +1,7 @@
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 
 import { db } from "../admin";
+import { requireAppCheck } from "../lib/appCheckGate";
 import { buildGenesisSquadGrantRaw, GENESIS_REFERRALS_REQUIRED } from "../lib/referrals";
 
 type ClaimResponse = {
@@ -14,6 +15,7 @@ type ClaimResponse = {
  * buildGenesisSquadGrantRaw with source "purchase" in Phase 2.)
  */
 export const claimGenesisSquad = onCall(async (request): Promise<ClaimResponse> => {
+  requireAppCheck(request, "referral");
   const uid = request.auth?.uid;
   if (!uid) {
     throw new HttpsError("unauthenticated", "You must be signed in to claim the Genesis Squad.");

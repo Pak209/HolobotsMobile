@@ -150,6 +150,21 @@ refused `unavailable` and nothing is written; status / settle that carry `storyS
   `rivalBattleHost` deploy must carry it or the flag reverts to off. To switch off: remove the line, redeploy.
   Turning it on is Pak's call, after the Unity story reader lands; nothing in this repo enables it.
 
+## Live duel rules `duel-rules-10` (`HOLOCITY_RULES_10`) — off by default
+
+A live fight is issued with `duel-rules-10` only when the client asks for it (`fightRules: "duel-rules-10"`) and the function's
+environment has `HOLOCITY_RULES_10=1` — exactly `1`. Off, that ask gets exactly the `duel-rules-9` issue; older asks never see the
+switch. The other live-duel flags are needed as for `duel-rules-9`. A fight that was issued with it settles with it, whatever the
+switch says later. Read by `rivalBattleHost`, the daily PvP host, `arenaMatchHost`, `holoZoneHost` (Guild Court) and
+`wildDuelHost`; an expedition answers the ask with `duel-rules-9`, because its pending fight has no end time. The rules are `src/sim/fight` (`rules.ts` `KO_DEFAULTS`, `core.ts`, `koBrain.ts`), the rows and rates by rank
+`src/lib/rules10Issue.ts`; a core is checked against `scripts/fixtures/duel-rules-10/`.
+
+Such a fight is left without a loss only until FIGHT! appears. The client says so once on the fight's own host:
+`{ operation: "fight_started", battleId | matchId | runId }` (Arena: after `start`); a repeat changes nothing. Older rules versions take no mark and keep their 60 seconds.
+
+Before the switch goes on, `introQuestHost` must run this code too: an older one does not recognise an Arena win under these rules.
+Before going back to code that does not know these rules, turn the switch off and let the open fights run out.
+
 ## Legacy quest / training timers (`HOLOCITY_LEGACY_QUEST_TIMERS`) — off by default
 
 `claimQuestRun` / `claimTrainingSession` (critic review 2026-10-17 S3) pay only from the server-only

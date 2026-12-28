@@ -4,14 +4,14 @@ import {Firestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {db} from '../admin';
 import {readTravelSquad} from '../acquisition/captureOwnership';
-import {arenaOpen,duelOpen} from '../lib/healingGuards';
+import {arenaOpen,cupRefusal,duelOpen,healRefusalDetails} from '../lib/healingGuards';
 import {RepairError} from '../lib/repairItems';
 import {typedReason} from '../lib/typedReason';
 import {healthRows,Vitals} from '../lib/rivalHealth';
 import {commitVitals,effectiveVitals} from '../lib/autoHeal';
 import {buildPlayerCombatants,readOpenBattles} from '../lib/rivalLadder';
 import {readHoloZoneRuns} from '../lib/holoZoneRuns';
-import {DUEL_RUN_LEASE_MS,DUEL_RUN_LEASE_SCHEMA,sweepDuelRun} from './duelRunLease';
+import {besideVerifiedFight,closeRunWrites,DUEL_RUN_LEASE_MS,DUEL_RUN_LEASE_SCHEMA,healDeltas,sweepDuelRun,wellFormedRun} from './duelRunLease';
 export const DUEL_SWITCH_LOCKOUT_MS=3000;
 export {DUEL_RUN_LEASE_MS};
 /** The run's rival-battle binding and its lease fields (duel-run-lease-1) are host-internal: replies keep the duel-healing-1 wire shape (no new field). */
@@ -43,13 +43,14 @@ export async function transactDuelHealing(firestore:Firestore,uid:string,raw:unk
  if(c.leaseSchema!==undefined&&(c.operation!=='issue'||c.leaseSchema!==DUEL_RUN_LEASE_SCHEMA))throw new RepairError('invalid_request');
  // R2 / R3 before the transaction (never before settle: a run's own settle still lands while the record is open).
  if(c.operation!=='settle')await sweepDuelRun(firestore,uid,now,{supersedeUnbound:c.operation==='issue'});
+ const fight=c.operation==='settle'?await besideVerifiedFight(firestore,uid):null;
  const freshId=randomUUID(),userRef=firestore.doc(`users/${uid}`),ref=firestore.doc(`duelHealingRuns/${uid}`);
  return firestore.runTransaction(async tx=>{
   // One first read for all three docs. The rival settle also reads and writes users/{uid} and this run, so a run read
   // made after users/{uid} was held could wait on its commit while that commit waited on this transaction (a lock deadlock).
   const [user,stored,arena]=await tx.getAll(userRef,ref,firestore.doc(`arenaMatches/${uid}`));
   if(!user.exists)throw new RepairError('unavailable');const profile=user.data()!;const r=stored.data();
-  if(arenaOpen(arena.data()))throw new RepairError('arena_no_heal');
+  if(arenaOpen(arena.data()))throw new RepairError('arena_no_heal',cupRefusal(arena.data()));
   const deployment=(squad:string[])=>{if(!Array.isArray(c.fielded)||c.fielded.length<1||c.fielded.length>3||new Set(c.fielded).size!==c.fielded.length||c.fielded.some(id=>typeof id!=='string'||!squad.includes(id)))throw new RepairError('invalid_request');return c.fielded as string[];};
   if(c.operation==='issue'){
    if(c.runId!==undefined||c.health!==undefined)throw new RepairError('invalid_request');
@@ -75,6 +76,11 @@ export async function transactDuelHealing(firestore:Firestore,uid:string,raw:unk
   }
   if(c.fielded!==undefined)throw new RepairError('invalid_request');const rows=healthRows(c.health);if(!rows)throw new RepairError('invalid_request');
   if(c.operation==='settle'&&(rows.length!==r.squad.length||r.squad.some((id:string)=>!rows.some(row=>row.holobotId===id))))throw new RepairError('invalid_request');
+  // A fight the server replays writes its own HP: this run closes with its paid heals only, whatever the client shows.
+  if(c.operation==='settle'&&fight?.beside&&fight.runId===r.runId&&wellFormedRun(r)){
+   const {record,holobotVitals}=closeRunWrites(r,profile,now,'battle_closed',undefined,healDeltas(r),false);
+   if(holobotVitals)tx.update(userRef,{holobotVitals});tx.set(ref,record);return record.settlement;
+  }
   const vitals={...r.vitals} as Vitals;
   for(const row of rows){const v=vitals[row.holobotId];if(!r.squad.includes(row.holobotId)||!Object.hasOwn(vitals,row.holobotId)||!v||row.currentHealth>v.currentHealth)throw new RepairError('invalid_request');vitals[row.holobotId]={...v,currentHealth:row.currentHealth};}
   if(c.operation==='observe'){tx.set(ref,{...r,vitals});return {schemaVersion:'duel-healing-1',runId:r.runId,vitals};}
@@ -86,5 +92,5 @@ export async function transactDuelHealing(firestore:Firestore,uid:string,raw:unk
 export const duelHealingHost=onCall(async request=>{
  if(!request.auth)throw new HttpsError('unauthenticated','Sign in.');
  try{return await transactDuelHealing(db,request.auth.uid,request.data);}
- catch(e){const reason=typedReason(e);if(reason===null)throw e;throw new HttpsError('failed-precondition',reason,{rejectionCode:reason});}
+ catch(e){const reason=typedReason(e);if(reason===null)throw e;throw new HttpsError('failed-precondition',reason,{...healRefusalDetails(e),rejectionCode:reason});}
 });

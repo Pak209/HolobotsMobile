@@ -1,13 +1,14 @@
 import {
   Action, ChaseEnd, checkInput, Deny, EVENT_NAMES, EventKind, FightAction, FightEventKind, FightFighterView, FightGuard, FightInput, FightLoco, FightMove,
   FightOutcome, FightPress, FightRng, FightState, Guard, JumpStage, Loco, Move, MOVE_NAMES, NO_PICK, Outcome, OUTCOME_NAMES, Press, SigEvent, State, PHASE_DUEL, PHASE_FIELD,
+  KoBlowKind, KoBy, RockEndHow,
 } from './contracts';
 import { clamp, dist, div, hex, Int32Writer, isqrt, mulDiv, rngSeedWord, seedBytes, sha256 } from './math';
 import {
   ATTR_KEYS, attrEdge, CHASE_KEYS, cloneRules, evadeChance, evadeWord, FightAttrRules, FightChaseRules, FightFighterDef, FightRules, moveMul, rollPm, rosterOf,
   rulesCanonicalBytes5, rulesCanonicalBytes6, rulesHashBytes, SIM_VERSION_4, SIM_VERSION_5, SIM_VERSION_6, SIM_VERSION_7, SIM_VERSION_8, GUARD_KEYS, FightPaceRules, PACE_KEYS, validatePaceRules, STAMINA_KEYS, validateGuardRules, validateStaminaRules, specialDmgMul, syncMul, tempoTicks, validateAttrRules, validateChaseRules, validateRules,
   FightTempoRules, TEMPO_KEYS, validateTempoRules, FightSigMove, FightSigRules, SigTrait, validateSigRules, FightPhaseRules, PHASE_KEYS, validatePhaseRules,
-  FightJumpRules, JUMP_KEYS, validateJumpRules, jumpHeightMm,
+  FightJumpRules, JUMP_KEYS, validateJumpRules, jumpHeightMm, cloneKoRules, FightKoRow, FightKoRules, KO_KEYS, KO_ROW_KEYS, neutralKoRow, SIM_VERSION_9, validateKoRules,
 } from './rules';
 import { FightWitness } from './witness';
 
@@ -66,6 +67,14 @@ export class FightFighter {
    * during an air dash); jumpH: the body's height above the floor (mm); jumpDirX/Z: the drift (length 1024, or 0,0 straight up);
    * jumpAirDash: this jump's air dash is used; jumpDive: the current strike is a dive; jumpH0: the height the dive started from. */
   jumpStage = 0; jumpClock = 0; jumpH = 0; jumpDirX = 0; jumpDirZ = 0; jumpAirDash = false; jumpDive = false; jumpH0 = 0;
+  /** duel-rules-10 (ko block; hashed only then, KO_FIGHTER_FIELDS order). shock / shockAt / shockAcc: the shock taken, its last tick, the
+   * drain carry; rockedUntil (0 = not rocked) / rockStart / rocks: ROCKED; chinMulPm: the chin left after earlier rocks; staMax /
+   * staMaxAcc: the stamina tank and its carry; guardDownSince (-1 = the guard is not down) / parryFresh: whether the last guard press may
+   * PARRY; stepStart / slipFresh: the last dodge and whether it may SLIP. */
+  shock = 0; shockAt = -1000; shockAcc = 0; rockedUntil = 0; rockStart = -1; rocks = 0; chinMulPm = 1000; staMax = 1000; staMaxAcc = 0;
+  guardDownSince = 0; parryFresh = true; stepStart = -1000; slipFresh = false;
+  /** duel-rules-10: this member's row (tempo.ko.rows[its rules index]); hashed with the block. */
+  row: FightKoRow = neutralKoRow();
   /** Signature Specials: this member's move (rules.tempo.sig.moves[its rules index]); identity, not hashed (a function of the rules). */
   sig: FightSigMove | null = null;
   /** r3: the FIGHT max HP (issued maxHp x the pair HP scale; = def.maxHp when hpScaleLights is 0). Not hashed (a function of the rules). */
@@ -89,7 +98,9 @@ type Contact = { side: number; move: FightMove; outcome: FightOutcome; counter: 
   /** duel-rules-9 test bed only: the strike came out of a homing dash / is a follow-up on a launched target / launches. */
   homing?: boolean; juggle?: boolean; launch?: boolean;
   /** Signature Specials only: the strike is the fighter's signature (its trait applies). */
-  sig?: boolean };
+  sig?: boolean;
+  /** duel-rules-10 only: the tick the wind-up began / a timed dodge slipped it / the hit rocked / the target was winded when it was resolved. */
+  atkStart?: number; slip?: boolean; rock?: boolean; windedAtHit?: boolean };
 
 const B = (b: boolean) => (b ? 1 : 0);
 
@@ -124,6 +135,10 @@ export class FightCore {
   readonly phaseRules: FightPhaseRules | null;
   /** S4 jumps: the jump block (tempo.jump), or null = no jumps (the rules-9 test bed exactly as before; events, state hash). */
   readonly jump: FightJumpRules | null;
+  /** duel-rules-10: the ko block (tempo.ko), or null = the duel-rules-9 core exactly (events, state hash). */
+  readonly ko: FightKoRules | null;
+  /** duel-rules-10 (hashed in 'fight-ko-1'): what knocked a Holobot out (KoBy). */
+  koBy: number = KoBy.None;
   /** S3 (hashed in 'fight-phase-1' when the phase block is on): the current phase (PHASE_FIELD / PHASE_DUEL), the shared phase meter,
    * and the tick of the last landed hit or phase start (the FIELD anti-stall clock). */
   phase: number = PHASE_FIELD; phaseMeter = 0; phaseHitTick = 0;
@@ -163,13 +178,16 @@ export class FightCore {
       if (tempo.sig) { if (!tempo.pace) throw new RangeError('invalid_sig_without_pace'); validateSigRules(tempo.sig, rules.fighters.length); }
       if (tempo.phase) { if (!tempo.pace) throw new RangeError('invalid_phase_without_pace'); validatePhaseRules(tempo.phase); }
       if (tempo.jump) { if (!tempo.pace) throw new RangeError('invalid_jump_without_pace'); validateJumpRules(tempo.jump); }
+      if (tempo.ko) { if (!tempo.pace) throw new RangeError('invalid_ko_without_pace'); validateKoRules(tempo.ko, rules.fighters.length); }
       this.tempo = { ...tempo, ...(tempo.guard ? { guard: { ...tempo.guard } } : {}), ...(tempo.stamina ? { stamina: { ...tempo.stamina } } : {}), ...(tempo.pace ? { pace: { ...tempo.pace } } : {}),
-        ...(tempo.sig ? { sig: { moves: tempo.sig.moves.map(m => (m ? { ...m } : null)) } } : {}), ...(tempo.phase ? { phase: { ...tempo.phase } } : {}), ...(tempo.jump ? { jump: { ...tempo.jump } } : {}) };
+        ...(tempo.sig ? { sig: { moves: tempo.sig.moves.map(m => (m ? { ...m } : null)) } } : {}), ...(tempo.phase ? { phase: { ...tempo.phase } } : {}), ...(tempo.jump ? { jump: { ...tempo.jump } } : {}),
+        ...(tempo.ko ? { ko: cloneKoRules(tempo.ko) } : {}) };
     } else this.tempo = null;
     this.pace = this.tempo?.pace ?? null;
     this.sig = this.tempo?.sig ?? null;
     this.phaseRules = this.tempo?.phase ?? null;
     this.jump = this.tempo?.jump ?? null;
+    this.ko = this.tempo?.ko ?? null;
     if (attrs) { validateAttrRules(attrs); this.attrs = { ...attrs }; } else this.attrs = null;
     validateRules(rules);
     if (chase) { validateChaseRules(chase); this.chase = { ...chase }; this.chaseState = [new FightChaseSide(), new FightChaseSide()]; }
@@ -191,6 +209,11 @@ export class FightCore {
         if (meanLightsMilli > 0) {
           maxHp = Math.max(1, Math.min(1000000000, div(d.maxHp * this.rules.hpScaleLights * 1000, meanLightsMilli)));
           hp = d.hp === d.maxHp ? maxHp : d.hp === 0 ? 0 : Math.max(1, div(d.hp * maxHp, d.maxHp));
+        }
+        if (this.ko) {
+          // duel-rules-10: the row's health, scaled once: the most and what is left by the same factor, so a hurt fighter keeps its share
+          f.row = this.ko.rows[idx[i]];
+          if (f.row.hpPm !== 1000) { maxHp = Math.max(1, mulDiv(maxHp, f.row.hpPm, 1000)); hp = hp === 0 ? 0 : Math.max(1, mulDiv(hp, f.row.hpPm, 1000)); }
         }
         f.maxHp = maxHp;
         f.x = d.startXMm; f.z = d.startZMm; f.hp = hp; f.sta = d.startStaminaPm; f.sync = Math.min(d.startSync, this.rules.maxSync);
@@ -236,6 +259,7 @@ export class FightCore {
       ...(this.pace ? { paceStart: f.paceStart, invulnUntil: f.paceInvulnUntil, juggles: f.paceJuggle } : {}),
       ...(this.sig ? { sig: f.sigActive } : {}),
       ...(this.jump ? { jumpStage: f.jumpStage, heightMm: f.jumpH, airDashUsed: f.jumpAirDash } : {}),
+      ...(this.ko ? { rockedUntil: f.rockedUntil, rockStart: f.rockStart, shock: f.shock, chin: this.koChin(f, this.ko), staMax: f.staMax, winded: f.winded } : {}),
     };
   }
 
@@ -253,6 +277,7 @@ export class FightCore {
     // 0. timers + the pending forced Backstep (D2)
     for (let s = 0; s < 2; s++) {
       const f = this.F[s]; if (f.ko) continue;
+      if (this.ko) this.koTimers(s, f, t, this.ko);   // duel-rules-10: ROCKED runs out, shock drains
       if (this.pace) this.paceTimers(s, f, t, this.pace);   // duel-rules-9 test bed: homing / launch / knockdown / get-up timers
       if (this.jump) this.jumpTimers(s, f, t, this.jump);   // S4: the squat ends (take-off), the landing ends (free)
       if ((f.action === Action.Recovery || f.action === Action.Step || f.action === Action.Stun || f.action === Action.Shove || f.action === Action.FeintRecovery
@@ -298,6 +323,8 @@ export class FightCore {
     for (let s = 0; s < 2; s++) this.regen(s, t);
     // 6b. duel-rules-8: winded ends once stamina is back to windExitPm
     if (this.tempo?.stamina) for (let s = 0; s < 2; s++) { const f = this.F[s]; if (f.winded && f.sta >= this.tempo.stamina.windExitPm) f.winded = false; }
+    // 6c. duel-rules-10: how long the guard has been fully down (a PARRY needs a fresh press)
+    if (this.ko) for (let s = 0; s < 2; s++) { const f = this.F[s]; if (f.guard !== Guard.Down) f.guardDownSince = -1; else if (f.guardDownSince < 0) f.guardDownSince = t; }
     // 7. forced breaks
     for (let s = 0; s < 2; s++) {
       const f = this.F[s]; if (f.ko) continue;
@@ -343,6 +370,8 @@ export class FightCore {
     if (to < 0 || to >= this.roster[s].length) return Deny.NoSuchSlot;
     if (to === this.active[s]) return Deny.SameSlot;
     if (this.roster[s][to].ko || this.roster[s][to].hp === 0) return Deny.KnockedOut;
+    if (this.ko && this.tick < this.F[s].rockedUntil) return Deny.RockedSwap;   // duel-rules-10: a swap is no way out of ROCKED
+    if (this.ko && this.F[s].action === Action.Recovery && this.tick < this.F[s].punishableUntil) return Deny.OpenSwap;   // nor while one's own recovery is open
     if (this.tick < this.swapLockedUntil[s]) return Deny.Lockout;
     return 0;
   }
@@ -390,6 +419,9 @@ export class FightCore {
     f.guardInput = inp.guard;
     f.moveX = clamp127(inp.moveX); f.moveZ = clamp127(inp.moveZ);
     let press: FightPress = inp.press;
+    // duel-rules-10: a rocked fighter cannot strike, shove, feint, jump or homing-dash; the press is refused out loud
+    if (this.ko && t < f.rockedUntil && (press === Press.Light || press === Press.Heavy || press === Press.Special || press === Press.Shove || press === Press.Feint || press === Press.Jump
+      || (press === Press.Dash && inp.stepX === 0 && inp.stepZ === 0))) { this.deny(s, Deny.Rocked); press = Press.None; }
     // S4 jumps: in the air, DASH is the air dash and HEAVY the dive strike (before the CLOSE shove rule); a jump is refused while winded
     let airDone = false;
     if (this.jump && f.action === Action.Jump && (f.jumpStage === JumpStage.Air || f.jumpStage === JumpStage.AirDash) && !inp.guard) {
@@ -397,7 +429,8 @@ export class FightCore {
       else if (press === Press.Heavy) { airDone = true; press = Press.None; if (f.jumpH >= this.jump.diveMinHeightMm) this.startDive(s, rail); else this.deny(s, Deny.Busy); }
     }
     // r3 (#72.26 P5): the heavy press inside CLOSE is the shove (the pair state at the start of the tick decides)
-    if (press === Press.Heavy && R.shoveOnHeavyInClose !== 0 && pairAtStart === State.CloseRange) press = Press.Shove;
+    // (duel-rules-10: not at a ROCKED rival, where it would turn the finish into a push)
+    if (press === Press.Heavy && R.shoveOnHeavyInClose !== 0 && pairAtStart === State.CloseRange && !(this.ko && t < this.F[1 - s].rockedUntil)) press = Press.Shove;
     // r3 quick escape: after the no-guard window a guard press ends the escape early
     const turnPress = this.chase !== null && (press === Press.Light || press === Press.Heavy || press === Press.Special || press === Press.Step || press === Press.Shove);
     if (f.action === Action.Escape && (edgeDown || turnPress) && t - f.escStart >= R.escapeNoGuardTicks) {
@@ -405,11 +438,11 @@ export class FightCore {
     }
 
     if (f.action === Action.Telegraph && f.atkMove !== Move.Charge && !f.jumpDive && (edgeDown || press === Press.Feint)) {
-      if (t - f.atkStart <= R.feintWindowTicks) { this.feint(s, rail); if (edgeDown) f.guardEdgeTick = t; this.raiseGuardIfHeld(f, t); return; }
+      if (t - f.atkStart <= R.feintWindowTicks) { this.feint(s, rail); if (edgeDown) this.guardEdge(f, t); this.raiseGuardIfHeld(f, t); return; }
       if (press === Press.Feint) { this.deny(s, Deny.FeintWindow); press = Press.None; }
     } else if (press === Press.Feint) { this.deny(s, Deny.FeintWindow); press = Press.None; }
 
-    if (edgeDown) { f.guardEdgeTick = t; clearBuffer(f); press = Press.None; }
+    if (edgeDown) { this.guardEdge(f, t); clearBuffer(f); press = Press.None; }
     if (edgeUp && (f.guard === Guard.Raising || f.guard === Guard.Up)) {
       f.guard = Guard.Lowering; f.guardLowerUntil = t + R.guardLowerTicks; this.emit(s, EventKind.GuardLower, Move.None, 0);
     }
@@ -494,6 +527,16 @@ export class FightCore {
     }
   }
 
+  /** The guard press edge. duel-rules-10: it may PARRY only after the guard was fully down for parryFreshTicks and the last press was as long
+   * ago (only a press that raises the guard counts). */
+  private guardEdge(f: FightFighter, t: number): void {
+    if (this.ko) {
+      const rest = this.ko.parryFreshTicks;
+      f.parryFresh = f.guardDownSince >= 0 && t - f.guardDownSince >= rest && (f.guardEdgeTick < 0 || t - f.guardEdgeTick >= rest);
+    }
+    f.guardEdgeTick = t;
+  }
+
   private raiseGuardIfHeld(f: FightFighter, t: number): void {
     if (!f.guardInput) return;
     if (f.guardLocked) return;   // duel-rules-7: an exhausted guard stays down (no raise, no recovery cancel) until it unlocks
@@ -525,8 +568,13 @@ export class FightCore {
 
   private rail(cost: number, rail: boolean): number { return rail ? mulDiv(cost, this.rules.railMultPm, 1000) : cost; }
 
-  private spend(f: FightFighter, amount: number): void {
+  /** `miss`: the surcharge of a strike that was blocked, missed or evaded (duel-rules-10: it shrinks the tank faster). */
+  private spend(f: FightFighter, amount: number, miss = false): void {
     if (amount <= 0) return;
+    if (this.ko) {
+      f.staMaxAcc += mulDiv(amount * (miss ? this.ko.missTankPm : this.ko.tankPm), f.row.tankLossPm, 1000);
+      f.staMax = Math.max(this.ko.tankFloorPm, f.staMax - div(f.staMaxAcc, 1000)); f.staMaxAcc %= 1000;
+    }
     f.sta = Math.max(0, f.sta - amount); f.regenBlockedUntil = this.tick + this.rules.regenDelayTicks; f.regenAcc = 0;
     if (f.sta === 0 && this.tempo?.stamina) f.winded = true;   // duel-rules-8: any spend (strike, step, block drain, chase drain) to 0
   }
@@ -558,6 +606,7 @@ export class FightCore {
     if (this.attrs && move === Move.Special && tier === 2) tel = Math.max(1, tel - this.attrs.finisherTempoCutTicks);
     tel += f.sta === 0 ? R.emptyTelegraphTicks : f.sta < R.breakLinePm ? R.gassedTelegraphTicks : 0;
     if (f.jumpDive && this.jump) tel = this.jump.diveTicks;   // S4: the dive comes down over exactly diveTicks
+    if (this.ko && f.jumpDive && t < o.rockedUntil) tel = Math.max(tel, R.telegraphTicks);   // duel-rules-10: at a ROCKED rival it is the finish, so it can be seen like a HEAVY
     let baseCost = move === Move.Light || move === Move.Charge ? R.costLightPm : move === Move.Heavy ? R.costHeavyPm : sg ? sg.costPm : R.costSpecialPm;
     if (shortTel) for (let k = 1; k < f.chainCount; k++) baseCost = mulDiv(baseCost, R.chainCostPm, 1000);
     const cost = this.rail(baseCost, rail);
@@ -594,6 +643,7 @@ export class FightCore {
 
   private startStep(s: number, sx: number, sz: number, forced: boolean, rail: boolean): void {
     const f = this.F[s], o = this.F[1 - s], R = this.rules, d = f.def;
+    if (!forced) this.dodgeStart(f);
     const [ux, uz] = unit(o.x - f.x, o.z - f.z, s);
     let kind: FightLoco, dx: number, dz: number, total: number, ticks: number, cost: number;
     const fwd = sx * ux + sz * uz, cross = ux * sz - uz * sx, lat = cross < 0 ? -cross : cross;
@@ -608,6 +658,12 @@ export class FightCore {
     f.action = Action.Step; f.actionUntil = this.tick + ticks; f.stepKind = kind; f.stepDirX = dx; f.stepDirZ = dz; f.stepTotal = total; f.stepTicks = ticks;
     f.stepElapsed = 0; f.stepForced = forced; f.chainCount = 0;
     this.emit(s, EventKind.Step, Move.None, kind); this.witness.count(s, EventKind.Step);
+  }
+
+  /** duel-rules-10: a step or ground dash the fighter chose begins; it may SLIP a strike only slipGapTicks after the last one. */
+  private dodgeStart(f: FightFighter): void {
+    if (!this.ko) return;
+    f.slipFresh = this.tick - f.stepStart >= this.ko.slipGapTicks; f.stepStart = this.tick;
   }
 
   /** r3 quick escape (FightCore.StartEscape): from EDGE or the fighter's own BREAK; burst cost, guard given up, voluntary
@@ -800,6 +856,7 @@ export class FightCore {
             speed = mulDiv(speed, mm, 1000);
           }
           if (f.guard !== Guard.Down) speed = mulDiv(speed, R.guardMovePm, 1000);
+          if (this.ko && t < f.rockedUntil) speed = mulDiv(speed, this.ko.rockedMovePm, 1000);   // duel-rules-10
           if (this.chase && loco === Loco.Forward && this.chaseState![1 - s].tagged) {
             // #72.65 (2): the chaser's slight edge, paid for (a spend: its regen waits like after any spend)
             speed = mulDiv(speed, this.chase.chaserSpeedPm, 1000);
@@ -926,7 +983,7 @@ export class FightCore {
       if (whiff || blocked) f.punishableUntil = f.actionUntil;
       const mult = c.outcome === Outcome.Whiffed ? R.multWhiffPm : c.outcome === Outcome.Evaded ? R.multEvadedPm
         : c.outcome === Outcome.Blocked || c.outcome === Outcome.Perfect || c.outcome === Outcome.GuardBreak ? R.multBlockedPm : 1000;
-      if (mult > 1000) this.spend(f, mulDiv(f.atkCost, mult - 1000, 1000));
+      if (mult > 1000) this.spend(f, mulDiv(f.atkCost, mult - 1000, 1000), true);
       f.atkCost = 0;
     }
     for (const c of list) {
@@ -937,6 +994,7 @@ export class FightCore {
         case Outcome.GuardBreak: {
           o.hp = Math.max(0, o.hp - c.damage);
           this.addSync(f, c.side, gain, 1000);
+          if (this.ko && !c.juggle) this.koHit(c, f, o, t, this.ko);
           // S3: a landed hit fills the shared phase meter (a Special or a launch, a homing hit, a heavy, a light / charge)
           if (this.phaseRules) {
             const PR = this.phaseRules;
@@ -947,7 +1005,7 @@ export class FightCore {
           }
           // Signature Specials: DOUBLE queues its second contact; ARMOR takes a light-class hit in its wind-up without breaking
           if (c.sig && f.sig && f.sig.trait === SigTrait.Double && o.hp > 0) { f.sigSecondAt = t + f.sig.traitTicks; f.sigSecondDmg = Math.max(1, mulDiv(c.damage, f.sig.traitValue, 1000)); }
-          if (this.sig && o.sigActive && o.sigArmorLeft > 0 && o.action === Action.Telegraph && lightClass(c.move) && !c.juggle && o.hp > 0) {
+          if (this.sig && o.sigActive && o.sigArmorLeft > 0 && o.action === Action.Telegraph && lightClass(c.move) && !c.juggle && !c.rock && o.hp > 0) {
             o.sigArmorLeft--; this.emit(1 - c.side, EventKind.Signature, Move.Special, SigEvent.Armor);
             break;
           }
@@ -956,8 +1014,11 @@ export class FightCore {
           // S4 jumps: a landed strike ends the target's jump (in the air it is knocked out of it: c.launch from resolve)
           if (this.jump && (o.action === Action.Jump || o.jumpDive)) { if (o.jumpStage === JumpStage.Air || o.jumpStage === JumpStage.AirDash || o.jumpStage === JumpStage.Dive) this.emit(1 - c.side, EventKind.Jump, Move.None, 3); clearJump(o); }
           if (c.outcome === Outcome.GuardBreak) { this.spend(o, c.drain); o.guard = Guard.Down; }
-          let stun = c.hard ? Math.min(od.hitHeavyTicks, R.hitStunHeavyMaxTicks) : Math.min(od.hitLightTicks, R.hitStunLightMaxTicks);
-          if (c.outcome === Outcome.GuardBreak) stun = Math.max(stun, R.guardBreakStaggerTicks);
+          // duel-rules-10: a LIGHT that counts as a hard hit pushes and breaks like one, but stuns like a LIGHT
+          let stun = c.hard && !(this.ko && lightClass(c.move)) ? Math.min(od.hitHeavyTicks, R.hitStunHeavyMaxTicks) : Math.min(od.hitLightTicks, R.hitStunLightMaxTicks);
+          // duel-rules-10: a guard that breaks while ROCKED staggers only as long as the rock did, or the next HEAVY finds him still in it
+          if (c.outcome === Outcome.GuardBreak) stun = this.ko && t < o.rockedUntil ? this.ko.rockStunTicks : Math.max(stun, R.guardBreakStaggerTicks);
+          if (c.rock) stun = this.ko!.rockStunTicks;
           interrupt(o);
           const caught = this.chase !== null && this.chaseState![1 - c.side].tagged && o.hp > 0;   // chase-caught-rule-1: any hit the runner survives catches it (a KO hit never does), as C#
           if (caught) stun = Math.max(stun, this.chase!.caughtStaggerTicks);
@@ -998,8 +1059,11 @@ export class FightCore {
           break;
         case Outcome.Perfect:
           o.counterWindowUntil = t + 1 + R.counterWindowTicks;
+          if (this.ko) this.koRelease(1 - c.side, o, this.ko, RockEndHow.Parry);
           break;
       }
+      // duel-rules-10: a slip opens the same counter window as a PARRY and also ends ROCKED
+      if (this.ko && c.slip) { o.counterWindowUntil = t + 1 + R.counterWindowTicks; this.emit(1 - c.side, EventKind.Slip, c.move, 0); this.koRelease(1 - c.side, o, this.ko, RockEndHow.Slip); }
       if (o.hp === 0 && !o.ko) { o.ko = true; interrupt(o); o.action = Action.Ko; o.guard = Guard.Down; if (this.jump) clearJump(o); }
       if (this.exchangeActive && (c.outcome === Outcome.Hit || c.outcome === Outcome.Blocked || c.outcome === Outcome.Perfect || c.outcome === Outcome.GuardBreak)) this.lastContactTick = t;
       this.emit(c.side, EventKind.Contact, c.move, c.speedEvade ? -1 : c.damage, c.outcome, c.counter);   // rules-5: a SPEED evade reads value -1
@@ -1031,6 +1095,17 @@ export class FightCore {
       if (c.homing && P.homingDodgeEvade !== 0 && !o.ko && o.action === Action.Step && !o.stepForced && o.stepElapsed < o.stepTicks
         && (o.stepKind === Loco.SidestepL || o.stepKind === Loco.SidestepR || o.stepKind === Loco.Backstep || o.stepKind === Loco.Dash)) { c.outcome = Outcome.Evaded; return c; }
     }
+    const K = this.ko;
+    if (K) {
+      c.atkStart = f.atkStart;
+      // duel-rules-10 SLIP: a fresh dodge begun after the wind-up and less than slipTicks before contact, from a strike that meets him where
+      // he is or would have met him where he stood without the way dodged so far
+      if (o.action === Action.Step && !o.stepForced && o.slipFresh && t - o.stepStart < K.slipTicks && o.stepStart >= f.atkStart
+        && (o.stepKind === Loco.SidestepL || o.stepKind === Loco.SidestepR || o.stepKind === Loco.Backstep || o.stepKind === Loco.Dash)
+        && ((inReach && facing) || this.met(f, m, vx - profile(o.stepDirX, o.stepTotal, o.stepElapsed, o.stepTicks), vz - profile(o.stepDirZ, o.stepTotal, o.stepElapsed, o.stepTicks)))) {
+        c.outcome = Outcome.Evaded; c.slip = true; return c;
+      }
+    }
     if (o.ko || !inReach || !facing) { c.outcome = o.lastSelfMoveTick >= f.atkStart ? Outcome.Evaded : Outcome.Whiffed; return c; }
     // S4 jumps: a light-class strike misses a body above lightMissAboveMm, a heavy one above heavyMissAboveMm (it went over / under)
     const J = this.jump;
@@ -1044,9 +1119,9 @@ export class FightCore {
       return c;
     }
     const guarding = o.guard === Guard.Raising || o.guard === Guard.Up;
-    if (guarding && o.guardEdgeTick >= 0 && t - o.guardEdgeTick <= R.perfectGuardTicks) { c.outcome = Outcome.Perfect; return c; }
+    if (guarding && o.guardEdgeTick >= 0 && t - o.guardEdgeTick <= R.perfectGuardTicks && (!K || o.parryFresh)) { c.outcome = Outcome.Perfect; return c; }
     c.counter = f.atkCounter || (o.action === Action.Telegraph && o.atkContact > t) || t < o.punishableUntil;
-    if (o.guard === Guard.Up) {
+    if (o.guard === Guard.Up || (K !== null && o.guard === Guard.Raising)) {   // duel-rules-10: a late or stale press still blocks
       let drain = lightClass(m) ? R.drainLightPm : m === Move.Heavy ? R.drainHeavyPm : R.drainSpecialPm;
       if (o.sta < R.breakLinePm) drain = mulDiv(drain, R.gassedDrainPm, 1000);
       if (c.sig && f.sig && f.sig.trait === SigTrait.Crush) drain = mulDiv(drain, f.sig.traitValue, 1000);   // CRUSH: the big block drain
@@ -1060,6 +1135,7 @@ export class FightCore {
     c.outcome = Outcome.Hit;
     c.damage = this.damage(s, m, c.counter, 1000, d);
     if (this.attrs && m === Move.Special && !guarding) c.damage = mulDiv(c.damage, this.attrs.specialOpenPm, 1000);
+    if (K) { c.windedAtHit = o.winded || o.sta === 0; c.damage = this.koExpose(c.damage, m, o, t, K); }
     c.hard = c.damage * 1000 >= R.hardHitHpPm * o.maxHp || (c.counter && !lightClass(m));
     // duel-rules-9 test bed launch triggers: a counter heavy, a full (tier 2) Special, a homing dash that lands as a counter
     // (S4: a dive that lands as a counter does not launch: it already came over the top of the wind-up it punishes)
@@ -1067,6 +1143,12 @@ export class FightCore {
     // S4 jumps: a strike that lands on a body in the air knocks it out of the air
     if (airborne && J!.airHitLaunch !== 0) { c.launch = true; c.hard = true; }
     return c;
+  }
+
+  /** duel-rules-10: the strike of f reaches a body at (vx, vz) from him and is thrown its way (the reach and facing test of resolve). */
+  private met(f: FightFighter, m: FightMove, vx: number, vz: number): boolean {
+    const d = dist(vx, vz);
+    return d <= this.reach(this.F.indexOf(f), m) && (d === 0 || (f.atkFacingX * vx + f.atkFacingZ * vz) * 1000 >= this.rules.facingCosPm * 1024 * d);
   }
 
   private damage(s: number, m: FightMove, counter: boolean, chipPm: number, d: number): number {
@@ -1104,7 +1186,7 @@ export class FightCore {
     if (f.ko || o.ko || !f.sig || t < o.shieldUntil || o.action === Action.Knockdown || o.action === Action.Launched || t < o.paceInvulnUntil) return;
     if (dist(o.x - f.x, o.z - f.z) > f.sig.reachMm) return;
     this.emit(s, EventKind.Signature, Move.Special, SigEvent.Second);
-    if (o.guard === Guard.Up) {
+    if (o.guard === Guard.Up || (this.ko && o.guard === Guard.Raising)) {
       const chip = mulDiv(dmg, R.chipSpecialPm, 1000);
       o.hp = Math.max(0, o.hp - chip); this.spend(o, mulDiv(R.drainSpecialPm, 500, 1000));
       this.emit(s, EventKind.Contact, Move.Special, chip, Outcome.Blocked, false);
@@ -1135,6 +1217,7 @@ export class FightCore {
         const [rx, rz] = unit(f.moveX, f.moveZ, s);
         f.stepKind = Loco.Roll; f.stepDirX = rx; f.stepDirZ = rz; f.stepTotal = P.rollMm; f.stepTicks = P.rollTicks; f.actionUntil = t + P.rollTicks;
       } else { f.stepKind = Loco.Still; f.stepDirX = 0; f.stepDirZ = 0; f.stepTotal = 0; f.stepTicks = 0; f.actionUntil = t + P.getupTicks; }
+      if (this.ko) f.paceInvulnUntil = f.actionUntil;   // duel-rules-10: no strike lands before he can guard or dodge again
       this.emit(s, EventKind.GetUp, Move.None, roll ? 1 : 0);
     } else if (f.action === Action.GetUp && t >= f.actionUntil) {
       f.action = Action.Idle; f.stepKind = Loco.Still; f.stepElapsed = 0; f.stepTicks = 0; f.stepTotal = 0; f.stepDirX = 0; f.stepDirZ = 0;
@@ -1158,10 +1241,12 @@ export class FightCore {
   private startDash(s: number, sx: number, sz: number, rail: boolean): boolean {
     const f = this.F[s], P = this.pace!, t = this.tick;
     // S3: no homing in the DUEL phase: a neutral DASH is a forward dash straight at the rival (the close game)
-    if (sx === 0 && sz === 0 && this.phaseRules && this.phase === PHASE_DUEL) { const o = this.F[1 - s]; sx = o.x - f.x; sz = o.z - f.z; if (sx === 0 && sz === 0) sx = s === 0 ? 1 : -1; }
+    // duel-rules-10: nor at a staggered rival
+    if (sx === 0 && sz === 0 && ((this.phaseRules && this.phase === PHASE_DUEL) || (this.ko && this.F[1 - s].action === Action.Stun))) { const o = this.F[1 - s]; sx = o.x - f.x; sz = o.z - f.z; if (sx === 0 && sz === 0) sx = s === 0 ? 1 : -1; }
     else if (sx === 0 && sz === 0) return this.startHoming(s, rail);
     const [dx, dz] = unit(sx, sz, s);
     this.spend(f, this.rail(P.costDashPm, rail));
+    this.dodgeStart(f);
     f.action = Action.Step; f.actionUntil = t + P.dashTicks + P.dashRecoveryTicks; f.stepKind = Loco.Dash; f.stepDirX = dx; f.stepDirZ = dz;
     f.stepTotal = P.dashMm; f.stepTicks = P.dashTicks; f.stepElapsed = 0; f.stepForced = false; f.chainCount = 0; f.paceStart = t;
     clearBuffer(f);
@@ -1184,6 +1269,7 @@ export class FightCore {
   private homingContact(s: number, t: number): void {
     const f = this.F[s], o = this.F[1 - s];
     if (f.ko || f.action !== Action.Homing) return;
+    if (this.ko && t - f.paceStart < this.tempo!.lightTelegraphTicks - 1) return;   // duel-rules-10: never sooner than a LIGHT lands
     if (dist(o.x - f.x, o.z - f.z) > this.rules.chargeReachMm) return;
     const [ux, uz] = unit(o.x - f.x, o.z - f.z, s);
     f.stepKind = Loco.Still; f.stepElapsed = 0; f.stepTicks = 0; f.stepTotal = 0;
@@ -1252,6 +1338,62 @@ export class FightCore {
     this.emit(s, EventKind.Dive, Move.Heavy, h);
   }
 
+  // ================================================================ duel-rules-10 (ko block)
+
+  /** The shock a fighter can take before it is ROCKED: chinPm x its row x (chinHpFloorPm .. 1000 by the health left) x what earlier rocks
+   * left of it; after overheatStartTicks every chin melts. */
+  koChin(o: FightFighter, K: FightKoRules): number {
+    const hpPm = K.chinHpFloorPm + div((1000 - K.chinHpFloorPm) * o.hp, o.maxHp);
+    let chin = mulDiv(mulDiv(mulDiv(K.chinPm, o.row.chinPm, 1000), hpPm, 1000), o.chinMulPm, 1000);
+    if (this.tick > K.overheatStartTicks) chin = mulDiv(chin, Math.max(0, 1000 - div((this.tick - K.overheatStartTicks) * K.overheatPmPerSec, 30)), 1000);
+    return Math.max(1, chin);
+  }
+  /** A clean hit on a tired or rocked target hurts more (as far as its row lets it). */
+  private koExpose(dmg: number, m: FightMove, o: FightFighter, t: number, K: FightKoRules): number {
+    const soft = (pm: number) => 1000 + mulDiv(pm - 1000, o.row.takePm, 1000);
+    if (o.winded || o.sta === 0) dmg = mulDiv(dmg, soft(K.exposeWindedPm), 1000);
+    else if (o.sta < this.rules.breakLinePm) dmg = mulDiv(dmg, soft(K.exposeGassedPm), 1000);
+    if (t < o.rockedUntil && lightClass(m)) dmg = mulDiv(dmg, soft(K.rockedDamagePm), 1000);
+    return dmg;
+  }
+  private koTimers(s: number, f: FightFighter, t: number, K: FightKoRules): void {
+    if (f.rockedUntil > 0 && t >= f.rockedUntil) this.koRelease(s, f, K, RockEndHow.Time);
+    if (f.rockedUntil === 0 && f.shock > 0 && t - f.shockAt >= K.shockDecayDelayTicks) {
+      f.shockAcc += K.shockDecayPerSec;
+      f.shock = Math.max(0, f.shock - div(f.shockAcc, 30)); f.shockAcc %= 30;
+    }
+  }
+  /** ROCKED ends: the shock is gone and the fighter has its breath back (all of its tank after a PARRY or a SLIP). */
+  private koRelease(s: number, f: FightFighter, K: FightKoRules, how: number): void {
+    if (f.rockedUntil === 0 || f.ko) return;
+    f.rockedUntil = 0; f.shock = 0; f.shockAcc = 0;
+    const to = mulDiv(f.staMax, how === RockEndHow.Time ? K.rebootPm : K.rebootEscapePm, 1000);
+    if (f.sta < to) { f.sta = to; f.winded = false; f.guardLocked = false; }
+    this.emit(s, EventKind.RockEnd, Move.None, how);
+  }
+  /** After a clean hit (its damage already taken): the finish on a rocked target, the flash on a winded one, else shock and maybe ROCKED. */
+  private koHit(c: Contact, f: FightFighter, o: FightFighter, t: number, K: FightKoRules): void {
+    if (o.hp === 0) { if (this.koBy === KoBy.None) this.koBy = KoBy.Damage; return; }
+    const light = lightClass(c.move);
+    if (t < o.rockedUntil) {
+      // only a wind-up that began after the rock finishes (the rocked fighter always had the whole of it in front of him), and only a clean
+      // hit: a guard that breaks took it, he is staggered
+      if (!light && c.outcome === Outcome.Hit && c.atkStart! > o.rockStart) { o.hp = 0; this.koBy = KoBy.Finish; this.emit(c.side, EventKind.KoBlow, c.move, KoBlowKind.Finish); }
+      else if (light) o.rockedUntil = Math.min(o.rockedUntil + K.rockedLightExtendTicks, o.rockStart + 1 + K.rockStunTicks + K.rockedTicks + K.rockedMaxExtendTicks);
+      return;
+    }
+    if (K.flashWinded !== 0 && o.row.flashProof === 0 && c.counter && !light && c.windedAtHit) {
+      o.hp = 0; this.koBy = KoBy.Flash; this.emit(c.side, EventKind.KoBlow, c.move, KoBlowKind.Flash); return;
+    }
+    const share = div(c.damage * 1000, o.maxHp);
+    o.shock += mulDiv(mulDiv(share, light ? K.shockLightPm : K.shockHeavyPm, 1000), f.row.powerPm, 1000); o.shockAt = t; o.shockAcc = 0;
+    if (o.shock < this.koChin(o, K)) return;
+    o.rockStart = t; o.rockedUntil = t + 1 + K.rockStunTicks + K.rockedTicks; o.rocks++;
+    o.chinMulPm = mulDiv(o.chinMulPm, 1000 - K.chinRockLossPm, 1000);
+    c.rock = true; c.launch = false; c.hard = true;   // a rocking hit staggers, it never launches
+    this.emit(1 - c.side, EventKind.Rocked, c.move, o.rocks);
+  }
+
   // ================================================================ 6a. guard drain (duel-rules-7)
 
   private guardDrain(s: number, t: number, drain: number): void {
@@ -1270,8 +1412,10 @@ export class FightCore {
 
   private regen(s: number, t: number): void {
     const R = this.rules, f = this.F[s];
-    if (f.ko || t < f.regenBlockedUntil || f.sta >= 1000) return;
-    if (this.chaseState && this.chaseState[s].tagged) return;   // #72.65 (1): no regen while retreating / chased
+    const most = this.ko ? f.staMax : 1000;   // duel-rules-10: regen stops at the tank
+    if (f.ko || t < f.regenBlockedUntil || f.sta >= most) return;
+    // #72.65 (1): no regen while retreating / chased (duel-rules-10: for at most chaseNoRegenTicks)
+    if (this.chaseState && this.chaseState[s].tagged && (!this.ko || t - this.chaseState[s].retreatStart < this.ko.chaseNoRegenTicks)) return;
     let rate: number;
     if (f.inBreak) rate = t - f.breakStart < R.breakRegenDelayTicks ? 0 : R.regenBreakPmPerSec;
     else switch (f.state) {
@@ -1287,7 +1431,7 @@ export class FightCore {
     const mult = f.guard === Guard.Raising || f.guard === Guard.Up ? R.guardRegenPm : 1000;
     const acc = f.regenAcc + rate * mult;
     const gain = div(acc, 30000); f.regenAcc = acc % 30000;
-    f.sta = Math.min(1000, f.sta + gain);
+    f.sta = Math.min(most, f.sta + gain);
   }
 
   // ================================================================ 8. pair state
@@ -1397,7 +1541,7 @@ export class FightCore {
    * roster member in rules array order (STATE_FIGHTER_FIELDS).
    */
   stateBytes(): Uint8Array {
-    const w = new Int32Writer(1024).ascii(this.pace ? SIM_VERSION_8 : this.tempo?.stamina ? SIM_VERSION_7 : this.tempo?.guard ? SIM_VERSION_6 : this.tempo ? SIM_VERSION_5 : this.attrs ? SIM_VERSION_4 : 'duel-sim-3').bytes(this.rulesHashB).bytes(this.seed);
+    const w = new Int32Writer(1024).ascii(this.ko ? SIM_VERSION_9 : this.pace ? SIM_VERSION_8 : this.tempo?.stamina ? SIM_VERSION_7 : this.tempo?.guard ? SIM_VERSION_6 : this.tempo ? SIM_VERSION_5 : this.attrs ? SIM_VERSION_4 : 'duel-sim-3').bytes(this.rulesHashB).bytes(this.seed);
     w.int(this.tick).int(B(this.exchangeActive)).int(this.exchangeStartTick).int(this.lastTelegraphTick).int(this.lastContactTick)
       .int(this.exchangePresses).int(B(this.railFired)).int(this.pairState).int(this.distanceMm).int(this.rangeRMm).int(this.winner).int(B(this.ended));
     for (let s = 0; s < 2; s++) {
@@ -1458,6 +1602,19 @@ export class FightCore {
         w.int(m.jumpStage).int(m.jumpClock).int(m.jumpH).int(m.jumpDirX).int(m.jumpDirZ).int(B(m.jumpAirDash)).int(B(m.jumpDive)).int(m.jumpH0);
       }
     }
+    // duel-rules-10: 'fight-ko-1' + the ko block + koBy, then every roster member's row and KO_FIGHTER_FIELDS in rules array order (off =
+    // the rules-9 bytes)
+    if (this.ko) {
+      w.ascii('fight-ko-1'); for (const k of KO_KEYS) w.int(this.ko[k]);
+      w.int(this.koBy);
+      const cur = [0, 0];
+      for (const d of this.rules.fighters) {
+        const m = this.roster[d.side][cur[d.side]++];
+        for (const k of KO_ROW_KEYS) w.int(m.row[k]);
+        w.int(m.shock).int(m.shockAt).int(m.shockAcc).int(m.rockedUntil).int(m.rockStart).int(m.rocks).int(m.chinMulPm).int(m.staMax).int(m.staMaxAcc)
+          .int(m.guardDownSince).int(B(m.parryFresh)).int(m.stepStart).int(B(m.slipFresh));
+      }
+    }
     return w.done();
   }
   stateHash(): string { return hex(sha256(this.stateBytes())); }
@@ -1481,6 +1638,9 @@ export const STATE_SIDE_FIELDS = ['active', 'swapLockedUntil', 'switches', 'forc
 export const FIGHTER_SIG_FIELDS = ['sigActive', 'sigArmorLeft', 'sigSecondAt', 'sigSecondDmg'] as const;
 /** S4 jumps: the per-member int32s of the 'fight-jump-1' tail. */
 export const FIGHTER_JUMP_FIELDS = ['jumpStage', 'jumpClock', 'jumpH', 'jumpDirX', 'jumpDirZ', 'jumpAirDash', 'jumpDive', 'jumpH0'] as const;
+/** duel-rules-10: the per-member int32s of the 'fight-ko-1' tail (after the member's KO_ROW_KEYS). */
+export const KO_FIGHTER_FIELDS = ['shock', 'shockAt', 'shockAcc', 'rockedUntil', 'rockStart', 'rocks', 'chinMulPm', 'staMax', 'staMaxAcc', 'guardDownSince',
+  'parryFresh', 'stepStart', 'slipFresh'] as const;
 /** duel-sim-8 (rules-9 test bed): the per-member int32s of the 'fight-pace-1' tail. */
 export const FIGHTER_PACE_FIELDS = ['paceSpeedPm', 'paceDirX', 'paceDirZ', 'paceStart', 'paceHoming', 'paceJuggle', 'paceWall', 'paceInvulnUntil'] as const;
 /** duel-sim-4 (rules-5): the three extra int32s written after each member's STATE_FIGHTER_FIELDS. */
@@ -1569,6 +1729,8 @@ function bench(f: FightFighter): void {
   f.paceSpeedPm = 0; f.paceDirX = 0; f.paceDirZ = 0; f.paceStart = -1; f.paceHoming = false; f.paceJuggle = 0; f.paceWall = false; f.paceInvulnUntil = 0;
   f.sigActive = false; f.sigArmorLeft = 0; f.sigSecondAt = -1; f.sigSecondDmg = 0;
   clearJump(f);   // S4 jump fields (hashed and read only with the jump block)
+  // duel-rules-10 (hashed and read only with the ko block): a benched Holobot keeps its tank, its rock count and its chin loss
+  f.shock = 0; f.shockAt = -1000; f.shockAcc = 0; f.rockedUntil = 0; f.guardDownSince = 0; f.parryFresh = true; f.stepStart = -1000; f.slipFresh = false;
 }
 /** S4 jumps: the fighter is on the floor and in no jump. */
 function clearJump(f: FightFighter): void {

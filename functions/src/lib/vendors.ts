@@ -1,3 +1,4 @@
+import { DAILY_PACK_ITEM_NAME, packDayOpensAt, rankSkipOpensAt, rewards79Enabled, rewardsWire } from "./rewards79";
 import { configuredExpedition, expeditionSupplies } from '../holozone/expedition';
 /**
  * Pak DECISIONS #47 (2026-10-03): vendor catalogs. Every listing and price is built from the
@@ -12,8 +13,8 @@ import {
   MARKETPLACE_BOOSTER_PRICES,
   MARKETPLACE_ITEM_NAMES,
   MARKETPLACE_PART_CATALOG,
-  WILDCARD_PACK_AMOUNT,
   WILDCARD_PACK_COOLDOWN_MS,
+  wildcardPackAmount,
   type MarketplaceBoosterId,
 } from "./economy";
 import { BUDDY_UNIT_PRICES_HOLOS, BUDDY_UNIT_TIERS, BUDDY_UNITS_FIELD, BuddyInventory, BuddyTierId, readBuddyInventory, tierById, withTierDelta } from "./buddyUnits";
@@ -61,7 +62,7 @@ export type Inventory = {
   buddyUnits: BuddyInventory;
 };
 /** `partTier` (cup-prize-1): Workshop replies only. Listings then hold only the parts whose tier is open. */
-export type CatalogReply = { schemaVersion: string; vendorId: VendorId; holosTokens: number; inventory: Inventory; listings: Listing[]; partTier?: PartTierView };
+export type CatalogReply = { schemaVersion: string; vendorId: VendorId; holosTokens: number; inventory: Inventory; listings: Listing[]; partTier?: PartTierView } & ReturnType<typeof rewardsWire>;
 
 export class VendorError extends Error {
   constructor(public code: "invalid_request" | "unavailable" | "not_enough_holos" | "sequence_conflict") {
@@ -86,6 +87,7 @@ export const ITEM_INVENTORY_FIELD: Record<string, string> = {
   "EXP Booster": "expBoosters",
   "Rank Skip": "rankSkips",
   "Wildcard Blueprints": "wildcardBlueprints",
+  [DAILY_PACK_ITEM_NAME]: "wildcardBlueprints",
 };
 
 const slug = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_");
@@ -95,7 +97,7 @@ const slug = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_");
  * will persist (starter Light / migrated), without writing. Malformed → unavailable.
  */
 /** `wardrobeEntitlements`: owned clothing ids (wardrobes/{uid}.entitlements), only read for the boutique. */
-export function buildCatalog(profile: Record<string, unknown>, vendorId: VendorId, nowMs: number, wardrobeEntitlements: readonly string[] = []): CatalogReply {
+export function buildCatalog(profile: Record<string, unknown>, vendorId: VendorId, nowMs: number, wardrobeEntitlements: readonly string[] = [], accountSinceMs?: number): CatalogReply {
   const inv = readBuddyInventory(profile);
   if (!inv) throw new VendorError("unavailable");
   const holos = num(profile.holosTokens);
@@ -127,13 +129,16 @@ export function buildCatalog(profile: Record<string, unknown>, vendorId: VendorI
     }
 
     for(const item of HEALING_ITEMS) listings.push(listing({listingId:item.id,kind:"item",displayName:item.name,price:item.price,owned:healingStock(profile,item.id),details:{healFraction:String(item.fraction),source:item.id==="item.full_restore"?"vendor_or_craft":"vendor_or_reward_or_craft"},purchase:{callable:"desktopItemsHost",request:{schemaVersion:"desktop-items-2",operation:"buy",itemId:item.id,requestId:"<client-generated>"}}}));
-    for (const itemName of MARKETPLACE_ITEM_NAMES) {
-      const wildcard = itemName === "Wildcard Blueprints";
-      const reopensAt = wildcard ? num(profile.lastWildcardPackAt) + WILDCARD_PACK_COOLDOWN_MS : 0;
-      const open = !wildcard || nowMs >= reopensAt;
+    const rewards79 = rewards79Enabled();
+    for (const itemName of rewards79 ? [...MARKETPLACE_ITEM_NAMES, DAILY_PACK_ITEM_NAME] : MARKETPLACE_ITEM_NAMES) {
+      const daily = itemName === DAILY_PACK_ITEM_NAME, wildcard = itemName === "Wildcard Blueprints" || daily;
+      const packDay = rewards79 && wildcard ? packDayOpensAt(profile, nowMs) : 0;
+      const reopensAt = daily ? packDay : wildcard ? Math.max(packDay, num(profile.lastWildcardPackAt) + WILDCARD_PACK_COOLDOWN_MS)
+        : rewards79 && itemName === "Rank Skip" ? rankSkipOpensAt(profile, nowMs, accountSinceMs).availableAtMs : 0;
+      const open = nowMs >= reopensAt;
       listings.push(listing({
         listingId: `item.${slug(itemName)}`, kind: "item", displayName: itemName, price: getMarketplacePrice(itemName),
-        quantity: wildcard ? WILDCARD_PACK_AMOUNT : 1, owned: num(profile[ITEM_INVENTORY_FIELD[itemName]]),
+        quantity: wildcard ? wildcardPackAmount() : 1, owned: num(profile[ITEM_INVENTORY_FIELD[itemName]]),
         available: open, availableAtMs: open ? 0 : reopensAt, details: {},
         purchase: { callable: "purchaseMarketplaceItem", request: { itemName } },
       }));
@@ -181,7 +186,7 @@ export function buildCatalog(profile: Record<string, unknown>, vendorId: VendorI
       }));
     }
   }
-  return { schemaVersion: VENDOR_SCHEMA, vendorId, holosTokens: holos, inventory, listings, ...(partTier ? { partTier } : {}) };
+  return { schemaVersion: VENDOR_SCHEMA, vendorId, holosTokens: holos, inventory, listings, ...(partTier ? { partTier } : {}), ...(vendorId === "marketplace" ? rewardsWire() : {}) };
 }
 
 // ---- Medium / Heavy Buddy Unit purchase (purchaseBuddyUnit) ----

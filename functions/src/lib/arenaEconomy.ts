@@ -15,6 +15,7 @@ import {
   MAX_PERFORMANCE_EVENTS,
 } from "./battleSettlement";
 import { applyHolobotExperience } from "./progression";
+import { REWARDS_79, rewards79Enabled } from "./rewards79";
 
 export type ArenaTierId = "rookie" | "challenger" | "elite" | "legend";
 
@@ -36,7 +37,9 @@ export function getArenaTier(tierId: string): ArenaEconomyTier | null {
   return ARENA_TIERS.find((tier) => tier.id === tierId) ?? null;
 }
 
+/** What an entry quotes for a win. rewards-79: the same on every tier; the day's first paid win pays firstWinBlueprints (arenaMatchStore). */
 export function getArenaBlueprintAmount(tier: Pick<ArenaEconomyTier, "id">): number {
+  if (rewards79Enabled()) return REWARDS_79.arena.winBlueprints;
   const tierIndex = ARENA_TIERS.findIndex((candidate) => candidate.id === tier.id);
   return [5, 10, 15, 20][Math.max(0, tierIndex)] ?? 5;
 }

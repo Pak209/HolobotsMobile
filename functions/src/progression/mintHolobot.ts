@@ -2,6 +2,7 @@ import { HttpsError, onCall } from "firebase-functions/v2/https";
 
 import { db } from "../admin";
 import { buildMintUpdates, isRefusal } from "../lib/mintingEconomy";
+import { rankPriceRefusal } from "../lib/rewards79";
 
 const REFUSAL_MESSAGES: Record<string, string> = {
   "already-owned": "That Holobot is already on your roster.",
@@ -10,13 +11,13 @@ const REFUSAL_MESSAGES: Record<string, string> = {
 };
 
 /** Server-authoritative blueprint mint. */
-export const mintHolobot = onCall(async (request): Promise<{ startLevel: number }> => {
+export const mintHolobot = onCall(async (request): Promise<{ startLevel: number; holosSpent?: number }> => {
   const uid = request.auth?.uid;
   if (!uid) {
     throw new HttpsError("unauthenticated", "You must be signed in to mint Holobots.");
   }
 
-  const data = (request.data ?? {}) as { holobotName?: unknown; tierLabel?: unknown };
+  const data = (request.data ?? {}) as { holobotName?: unknown; tierLabel?: unknown; expectedHolos?: unknown };
   const holobotName = typeof data.holobotName === "string" ? data.holobotName.trim() : "";
   const tierLabel = typeof data.tierLabel === "string" ? data.tierLabel : "";
 
@@ -36,8 +37,13 @@ export const mintHolobot = onCall(async (request): Promise<{ startLevel: number 
     if (isRefusal(result)) {
       throw new HttpsError("failed-precondition", REFUSAL_MESSAGES[result.reason]);
     }
+    // rewards-79: a rank costs Holos, and only an app that names the price is charged it.
+    const price = rankPriceRefusal(result.priceHolos, data.expectedHolos, Number(snapshot.data()?.holosTokens || 0));
+    if (price) {
+      throw new HttpsError("failed-precondition", price.message, { rejectionCode: price.rejectionCode, price: price.price });
+    }
 
     transaction.set(userRef, result.updates, { merge: true });
-    return { startLevel: result.tierStartLevel };
+    return { startLevel: result.tierStartLevel, ...(result.priceHolos > 0 ? { holosSpent: result.priceHolos } : {}) };
   });
 });

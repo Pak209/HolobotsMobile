@@ -1,5 +1,6 @@
 // Equipped parts in server fights: the table, the cup gate, part HP as a fight-time layer, and the equip refusal (pure rules).
 import test from 'node:test';
+import { bothRewards } from './lib/both-rewards.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
@@ -144,7 +145,7 @@ test('every shop part names its five boosts as decimal strings; an unknown id ge
   assert.equal(V.partBoostDetails('part.not_made'), null); assert.equal(V.partBoostDetails('item.repair_kit'), null);
 });
 
-test('the Workshop catalog gains only the five details; the Marketplace is the builder\'s own output; no price, stock or purchase moves', async () => {
+bothRewards(test, 'the Workshop catalog gains only the five details; the Marketplace is the builder\'s own output; no price, stock or purchase moves', async (R79) => {
   const { fakeDb } = await import('./lib/fake-firestore.mjs');
   const { readVendorCatalog } = require('../lib/vendors/vendorStore.js'), { buildCatalog } = require('../lib/lib/vendors.js');
   const NOW = Date.UTC(2026, 11, 26, 12), profile = { holosTokens: 9000, buddyUnits: { light: 1, medium: 0, heavy: 0 }, storyFlags: flags(2) };
@@ -155,5 +156,5 @@ test('the Workshop catalog gains only the five details; the Marketplace is the b
   for (const l of workshop.listings) for (const k of KEYS) assert.match(l.details[k], /^\d+$/, `${l.listingId} ${k}`);
   const bare = { ...workshop, listings: workshop.listings.map(l => ({ ...l, details: Object.fromEntries(Object.entries(l.details).filter(([k]) => !KEYS.includes(k))) })) };
   assert.equal(JSON.stringify(bare), JSON.stringify(buildCatalog(profile, 'workshop', NOW)), 'strip the five and the bytes are the builder\'s');
-  assert.equal(JSON.stringify(await read('marketplace')), JSON.stringify(buildCatalog(profile, 'marketplace', NOW)));
+  assert.equal(JSON.stringify(await read('marketplace')), JSON.stringify(buildCatalog(profile, 'marketplace', NOW, [], NOW)), 'an account of today');
 });

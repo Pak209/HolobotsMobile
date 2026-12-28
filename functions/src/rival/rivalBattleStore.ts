@@ -1,3 +1,5 @@
+import { logUnreadableFight, unreadableFight } from '../lib/unreadableFight';
+import { dailyWinsDoc, dailyWinsPath, rewards79Enabled, winsToday } from '../lib/rewards79';
 import { battlefieldIssueMovement } from '../lib/battlefieldMovement';
 import { battleIqEnabled, cpuStartSync, fightLearningAfterSettle, manualReadinessStart, momentumAfterForfeit, readinessStartEnabled } from '../lib/readinessFight';
 import { fightRankForTier } from './fightReplayIssue';
@@ -6,7 +8,7 @@ export { verifyRivalInputLog } from './rivalInputVerification';
 import { DUEL_RECEIPT_SCHEMA, DUEL_MAX_ROUNDS, duelFighterFromCombatant, resolveDuel, validateDuelIntents, DuelReceipt } from '../lib/duelResolver';
 import { bindGatheringRival, gatheringRivalRequest } from '../story/gatheringRival';
 import { pilotRankAfterWin, PilotRankError } from '../account/pilotRank';
-import { ActivityError, expeditionOpen, leaseHolder } from '../lib/arenaActivity';
+import { ActivityError, cupRefusal, expeditionOpen, leaseHolder } from '../lib/arenaActivity';
 import {withRankHealingReward} from "../lib/rankHealingReward";
 import { allyAfterZellVictory, bindZellLineup, meetZell, readZellStory, storyRequest, StoryRivalRecord, ZELL_STORY_SCHEMA, zellStoryView } from '../lib/zellStory';
 import {fightReadySquad,issueVitals,requireLivingVitals,settleVitals,RIVAL_HEALTH_SCHEMA,HealthError,Vitals} from "../lib/rivalHealth";
@@ -28,9 +30,13 @@ import { applyPartBoosts, equippedPartBoosts, ledgerHealthAfterFight } from '../
 import { closeRivalBattleNoPay, RIVAL_SCHEMA_V3, RivalLiveSettle } from '../lib/rivalLadder';
 import { FIRST_WIN_COLLECTION, firstWinAvailable, firstWinRecord, livePerformanceFromReceipt } from '../lib/liveWinRewards';
 import { isLiveFightRulesAsk, rulesAskFlags } from '../lib/rules9Issue';
+import { CALM_FIRST_DUEL_ASK, duelLessonUpdates, liveWinFloorMs, rules10Enabled, rules10Granted, rules10Input, rules10Refusal } from '../lib/rules10Issue';
+import { RULES_SCHEMA_10 } from '../sim/fight/rules';
 import { equippedSignatureFor, type SignatureMoveRow } from '../lib/signatureMoves';
-import { LEFT_BEFORE_FIGHT_CLOSED_BY, leftBeforeFightInWindow, readLeftBeforeFight } from '../lib/leftBeforeFight';
+import { FIGHT_STARTED_OPERATION, fightMarkReply, freeLeavesPath, keepsLeftFights, LEFT_BEFORE_FIGHT_CLOSED_BY, readLeftBeforeFight, ruleLeave, takeKeptFight, takesFightMark, type LeaveRuling } from '../lib/leftBeforeFight';
 import { FightPlausibility } from '../sim/fight/plausibility';
+import { TICK_HZ } from '../sim/fight/rules';
+import { isRules10Id } from '../sim/fight/rules10';
 import { rivalScalingEnabled } from '../lib/rivalScaling';
 import { liveWinWaitMs } from '../lib/liveWinClock';
 import { RIVAL_MIN_WIN_MS, issueRivalBattle, rivalLineupScaleFor, rivalReplyForVersion, openBattlesAfterIssue, openBattlesAfterSettle, readOpenBattles, RIVAL_BATTLE_CLEANUP_FIELD, RIVAL_OPEN_BATTLES_FIELD, RIVAL_BATTLE_ID, rivalBattleCleanupAtMs, RivalBattleRecord, readRivalLastSettled, requireRivalOffCooldown, rivalLastSettledAfterSettle, RIVAL_LAST_SETTLED_FIELD, RivalError, rivalStatus, settleRivalBattle, validateRivalCommand, PVP_ASYNC_SOURCE, IssueReply } from '../lib/rivalLadder';
@@ -89,7 +95,7 @@ function requireArenaClosed(raw: unknown): void {
     if (error instanceof ActivityError) throw new RivalError('unavailable');
     throw error;
   }
-  if (open) throw new RivalError('activity_conflict');
+  if (open) throw new RivalError('activity_conflict', undefined, cupRefusal(raw));
 }
 /** The single account-parent lease read (Arena match OR duel-healing run), inside the issue transaction. */
 async function requireLeaseFree(read: TxRead, db: Firestore, uid: string): Promise<void> {
@@ -102,7 +108,7 @@ async function requireLeaseFree(read: TxRead, db: Firestore, uid: string): Promi
     if (error instanceof ActivityError) throw new RivalError('unavailable');
     throw error;
   }
-  if (holder === 'arena') throw new RivalError('activity_conflict');
+  if (holder === 'arena') throw new RivalError('activity_conflict', undefined, cupRefusal(arena));
   if (holder === 'duel') throw new RivalError('too_many_open');
 }
 /** fight-host-1: the settle-time replay, run OUTSIDE the transaction (CPU work never repeats on a transaction retry). */
@@ -148,6 +154,8 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
   // per-request opt-in (`duelSchema`, as on arenaMatchHost): a build that doesn't ask keeps the legacy path whatever the env says.
   // server-rulings-1 ruling 3: the explicit forfeit of an open input-log battle (its own small transaction, below)
   if ((raw as Record<string, unknown> | null)?.operation === 'forfeit') return transactRivalForfeit(db, uid, raw, nowMs, options.battleIq ?? battleIqEnabled());
+  // duel-rules-10: FIGHT! has appeared (lib/leftBeforeFight); also for the daily PvP battles, which live here
+  if ((raw as Record<string, unknown> | null)?.operation === FIGHT_STARTED_OPERATION) return transactRivalFightStarted(db, uid, raw, nowMs);
   const resolverAsked = (raw as Record<string, unknown> | null)?.duelSchema;
   if ((raw as Record<string, unknown> | null)?.operation === 'issue' && resolverAsked !== undefined && resolverAsked !== DUEL_RECEIPT_SCHEMA) throw new RivalError('invalid_request');
   const legacyMode = (options.issueLegacy ?? process.env.HOLOCITY_RIVAL_ISSUE_RESOLVER !== '1') || resolverAsked !== DUEL_RECEIPT_SCHEMA;
@@ -164,11 +172,15 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
   if (capability !== undefined && capability !== FIGHT_INPUTS_SCHEMA) throw new RivalError('invalid_request');
   // server-rulings-1 ruling 2: a client that runs the duel-rules-6 core asks for it at issue (`fightRules`); without the ask the
   // input-log issue is exactly today's (duel-rules-3/-4/-5 by the flags). It only opts INTO duel-rules-6, and only on top of -5.
-  const rulesAsked = (raw as Record<string, unknown> | null)?.[FIGHT_RULES_CAPABILITY_FIELD];
+  const rulesSent = (raw as Record<string, unknown> | null)?.[FIGHT_RULES_CAPABILITY_FIELD];
+  // the first duel as a live one: everything a duel-rules-10 ask is, and live or not at all (never for a daily PvP opponent)
+  const calmAsked = rulesSent === CALM_FIRST_DUEL_ASK && rules10Enabled() && !options.pvp && capability !== undefined;
+  const rulesAsked = calmAsked ? RULES_SCHEMA_10 : rulesSent;
   // guard-hold-1: 'duel-rules-7' = the duel-rules-6 ask + the guard block (a rules-7 client runs the rules-6 core too)
   // stamina-wind-1: 'duel-rules-8' = the duel-rules-7 ask + the stamina block
   // duel-rules-9 (lib/rules9Issue): 'duel-rules-9' = the duel-rules-8 ask + the pace and move blocks (issued as rules-8 until the
   // rules-9 sim is copied: the fallback)
+  // duel-rules-10 (lib/rules10Issue): 'duel-rules-10' = the duel-rules-9 ask + the ko block while HOLOCITY_RULES_10 is on; off = refused below (rules10Refusal)
   if (rulesAsked !== undefined && !isLiveFightRulesAsk(rulesAsked)) throw new RivalError('invalid_request');
   const { rules9: rules9Asked, rules8: rules8Asked, rules7: rules7Asked, rules6: rules6Asked } = rulesAskFlags(rulesAsked);
   const allowLegacySettlement = options.allowLegacySettlement ?? process.env.HOLOCITY_RIVAL_ALLOW_LEGACY_DIDWIN !== '0';
@@ -187,13 +199,17 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
   // treats any non-live reply as a failure, so an issue this host cannot make input-log is refused before anything is written: no
   // battle, no open-ledger slot, no vitals snapshot (otherwise the orphan blocks the retry with too_many_open for up to the 2 h TTL).
   // Requests that send duelSchema, or duelInputs alone (Unity's FightFlow, the pvp-daily request), keep today's fallback unchanged.
-  const liveOnly = command.operation === 'issue' && capability === FIGHT_INPUTS_SCHEMA && rules6Asked && resolverAsked === undefined;
+  // A duel-rules-10 ask gets that duel or this refusal, whatever stands beside it (rules10Refusal).
+  const tenAsked = command.operation === 'issue' && rulesAsked === RULES_SCHEMA_10;
+  const tenRefused = tenAsked ? rules10Refusal(rulesAsked, { live: inputLogIssue, chase: fightChase, attrs: fightAttrs }) : null;
+  if (tenRefused) throw new RivalError('live_unavailable', undefined, { reason: tenRefused });
+  const liveOnly = command.operation === 'issue' && capability === FIGHT_INPUTS_SCHEMA && rules6Asked && (resolverAsked === undefined || tenAsked);
   if (liveOnly && !inputLogIssue) throw new RivalError('live_unavailable', undefined, { reason: 'replay_off' });
   const healthEnabled=!legacyMode || inputLogIssue || (raw as {healthSchema?:unknown})?.healthSchema===RIVAL_HEALTH_SCHEMA;
   const userRef = db.doc(`users/${uid}`);
   // Pin the battle id and draws outside the transaction so retries rule identically.
   const battleId = command.operation === 'settle' ? command.battleId : `rb_${randomBytes(12).toString('hex')}`;
-  const draws = Array.from({ length: 8 }, random);
+  const newDraws = Array.from({ length: 8 }, random);
   // Separate from the legacy public presentation seed; never reveal future CPU draws at issue.
   const resolverSeed = randomBytes(4).readUInt32LE(0);
   // input-log seed: pinned outside the transaction like the draws (disclosed at issue: the client predicts the CPU locally).
@@ -209,6 +225,8 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
   const runRef = db.doc(`duelHealingRuns/${uid}`);
   // P33 A: today's paid legacy rival settles (read in a settle's first read with the other fixed-path docs; parallel settles serialise on it)
   const legacyPaidRef = db.doc(legacyPaidPath('rivalBattles', uid));
+  // A fight that was left for free is kept there and comes again (lib/leftBeforeFight.takeKeptFight)
+  const leavesRef = inputLogIssue && keepsLeftFights() ? db.doc(freeLeavesPath(uid)) : undefined;
   // P33 A: one log line per first-time legacy settle the daily limit ruled on, written after the commit (set by the last attempt)
   let payLimitLine: { kind: 'rival_win' | 'rival_loss'; counted: boolean; capped: boolean } | undefined;
   // One log line per committed settle that reached a new tier, same rules. paid false: the stored prize note was unreadable or already
@@ -226,7 +244,7 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
     const leaseRefs = [db.doc(`holoZoneRuns/${uid}`), db.doc(`arenaMatches/${uid}`)];
     const read = await firstRead(tx, command.operation === 'settle'
       ? [userRef, runRef, battleRef, ledgerRef, storyRef, db.doc(`${FIRST_WIN_COLLECTION}/${uid}`), legacyPaidRef, ...leaseRefs]
-      : command.operation === 'issue' ? [userRef, ...(story.requested ? [storyRef] : []), ...leaseRefs, runRef, ledgerRef] : [userRef, ...(story.requested ? [storyRef] : [])]);
+      : command.operation === 'issue' ? [userRef, ...(story.requested ? [storyRef] : []), ...leaseRefs, runRef, ledgerRef, ...(leavesRef ? [leavesRef] : [])] : [userRef, ...(story.requested ? [storyRef] : [])]);
     const settleReads = command.operation === 'settle' ? [await read(userRef), await read(runRef)] : undefined;
     const user = settleReads ? settleReads[0] : await read(userRef);
     if (!user.exists) throw new RivalError('unavailable');
@@ -246,6 +264,8 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       const ledgerData = (await read(ledgerRef)).data();
       const open = readOpenBattles(ledgerData, nowMs);
       const lastSettled = readRivalLastSettled(ledgerData);
+      const again = leavesRef ? takeKeptFight((await read(leavesRef)).data(), 'rival') : {};
+      const draws = again.kept?.draws ?? newDraws;
       let i = 0;
       // #53 amendment 1: rival-battle-3 opponents = WOLF at level 1 + 4t; v1 / v2 keep the #43 baseline (byte-identical replies).
       // kaz-wolf-lead-1: Kaz's ordinary ladder issue (not pvp, not a gathering citizen, not Zell) leads with WOLF; same draws, same seed
@@ -256,6 +276,8 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       const mentor = !options.pvp && citizenId === undefined && !story.issueZell && onboardingMentorActive(profile);
       if (options.pvp) await options.pvp.bind(tx, r);
       if (mentor) applyOnboardingMentor(r, rivalLineupScaleFor(command.schemaVersion));
+      // A lost issue reply leaves a battle the client has no id for: name it, so the client can close it (`forfeit`) instead of waiting out the TTL.
+      if (healthEnabled && Object.keys(open).length) throw new RivalError('too_many_open', undefined, { openBattleIds: Object.keys(open) });
       if ((!legacyMode || inputLogIssue) && r.reply.playerCombatants.length === 0) throw new RivalError('squad_required');
       if(healthEnabled){if(Object.keys(open).length)throw new RivalError("too_many_open");try{requireLivingVitals(profile,r.reply.playerCombatants.map(p=>p.holobotId),nowMs);const vitals=issueVitals(profile,r.reply.playerCombatants,nowMs);r.userUpdates.holobotVitals=commitVitals(profile.holobotVitals,vitals,nowMs);(r.battle as typeof r.battle & {healthSchema:string;issuedVitals:Vitals}).healthSchema=RIVAL_HEALTH_SCHEMA;(r.battle as typeof r.battle & {issuedVitals:Vitals}).issuedVitals=Object.fromEntries(r.reply.playerCombatants.map(p=>[p.holobotId,vitals[p.holobotId]]));for(const p of r.reply.playerCombatants)(p as typeof p & {currentHealth:number}).currentHealth=vitals[p.holobotId].currentHealth;}catch(e){if(e instanceof HealthError)throw e.message==='holobot_ko'?new RivalError('holobot_ko',undefined,e.detail):new RivalError(e.message==='invalid_request'?'invalid_request':'unavailable');throw e;}}
       if (story.issueZell) {
@@ -273,18 +295,20 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       const issueTempo = rules6Asked && fightChase && fightAttrs;
       const ghostMap = options.pvp && r.battle.source === PVP_ASYNC_SOURCE ? options.pvp.ghostSignatures?.() : undefined;
       const pvpGhostMoves = ghostMap && Object.keys(ghostMap).length > 0 ? ghostMap : undefined;
-      const fightIssue = inputLogIssue ? buildFightReplayIssue({battleId, seed:fightSeed, tier:r.battle.tier, mentor,
+      const fightIssue = inputLogIssue ? buildFightReplayIssue({battleId, seed:again.kept?.seed ?? fightSeed, tier:r.battle.tier, mentor,
         player:r.reply.playerCombatants.map(c => inputLogCombatant(c, equippedPartBoosts(profile, c.holobotId), issueTempo, liveMoveRanksFor(profile, c.holobotId), equippedSignatureFor(profile, c.holobotId))),
         // Signature Specials: a CPU opponent never carries a move; a real player's PvP ghost carries its owner's (pvp bind)
         opponent:pvpGhostMoves ? r.reply.encounter.opponentSquad.map(c => withSignatureMove(c, pvpGhostMoves[c.holobotId])) : r.reply.encounter.opponentSquad,
         ...(pvpGhostMoves ? { ghostSignatures: true } : {}),
         chase:fightChase, attrs:fightAttrs, tempo:issueTempo, live:true, guardHold:rules7Asked, staminaWind:rules8Asked, paceRules:rules9Asked,
+        ...(rules10Granted(rulesAsked) ? { ...rules10Input(profile), playerOpponent: r.battle.source === PVP_ASYNC_SOURCE, ...(calmAsked && mentor ? { calm: true } : {}) } : {}),
         // rival-scaling-1: CPU rivals scale to the player (flag); a PvP challenger is a real player's Holobot and is never scaled
         ...(rivalScalingEnabled() && !options.pvp && r.battle.source !== PVP_ASYNC_SOURCE ? { rivalScale: {} } : {}),
         ...(starts ? { playerStartSync: Object.fromEntries(starts.map(row => [row.holobotId, row.startSync])),
           cpuStartSync: cpuStartSync(fightRankForTier(r.battle.tier)), readinessStart: starts } : {})}) : null;
       // rival-live-only: a lineup the fight core cannot express would drop to resolver/legacy; a live-only client gets the refusal
       // instead (thrown inside the transaction, so every buffered write above is discarded).
+      if (tenAsked && fightIssue && !isRules10Id(fightIssue.rulesId)) throw new RivalError('live_unavailable', undefined, { reason: 'replay_off' });
       if (liveOnly && !fightIssue) throw new RivalError('live_unavailable', undefined, { reason: 'lineup_unsupported' });
       if (fightIssue) { r.battle.duel = fightIssue; if (pvpReplay === 'dry_run' && r.battle.source === PVP_ASYNC_SOURCE) r.battle.replayGate = 'dry_run'; }
       else if (legacyMode) r.battle.duel = {mode:'legacy'};
@@ -297,6 +321,10 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       // DECISIONS #58 am. 1 (3): the SAME rival (pilotId, after the story binding) is refused within RIVAL_COOLDOWN_MS of its last settle.
       requireRivalOffCooldown(lastSettled, r.battle.lineup.opponentPilot.pilotId, nowMs);
       const nextOpen = openBattlesAfterIssue(open, r.battle);
+      if (fightIssue && leavesRef) {
+        r.battle.fightDraws = draws;
+        if (again.rest) tx.set(leavesRef, again.rest);
+      }
       if (Object.keys(r.userUpdates).length) tx.update(userRef, withRankHealingReward(profile,r.userUpdates));
       tx.set(ledgerRef, { [RIVAL_OPEN_BATTLES_FIELD]: nextOpen, [RIVAL_LAST_SETTLED_FIELD]: lastSettled });
       // expireAt drives the Firestore TTL policy (functions/README.md); settle never changes it.
@@ -376,16 +404,19 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       if (!fightPre.verdict) throw new RivalError('invalid_request', undefined, { reason: 'input_log_required' });
       fightReceipt = fightPre.verdict.receipt;
       // the resolver's too_fast rule, with retryAfterMs: a verified WIN sooner than RIVAL_MIN_WIN_MS after issue changes nothing
-      // and can be resent once the wait is over (a loss is never too fast)
+      // and can be resent once the wait is over (a loss is never too fast). duel-rules-10 has no shortest win; its log still has to have
+      // been playable in the time since the issue.
       const sinceIssue = nowMs - record.issuedAtMs;
-      const winWaitMs = liveWinWaitMs(fightReceipt.endTick, Number.isFinite(sinceIssue) ? sinceIssue : 0, RIVAL_MIN_WIN_MS);
+      const winWaitMs = liveWinWaitMs(fightReceipt.endTick, Number.isFinite(sinceIssue) ? sinceIssue : 0, liveWinFloorMs(fightReceipt.rulesId, RIVAL_MIN_WIN_MS));
       if (fightReceipt.winner === 'player' && Number.isFinite(record.expiresAtMs) && nowMs <= record.expiresAtMs && winWaitMs > 0)
         throw new RivalError('too_fast', winWaitMs);
       settleCommand = {...command,didWin:fightReceipt.winner === 'player',fielded:fightPre.verdict.fieldedHolobotIds};
       // early-progression-1: the verified receipt's win counts (capped multiplier) and, for a win, today's first-live-win ledger.
       const firstWin = fightReceipt.winner === 'player' && record.source !== PVP_ASYNC_SOURCE
         && firstWinAvailable((await read(db.doc(`${FIRST_WIN_COLLECTION}/${uid}`))).data(), nowMs);
-      liveSettle = { performance: livePerformanceFromReceipt(fightReceipt), firstWin };
+      // A first duel against the calm partner pays what the warm-up it stands for pays: no live bonus, and the day's first live win is still to come.
+      if (record.duel.cpu.calm === 1) liveSettle = { asWarmUp: true, performance: { perfectDefenses: 0, combosCompleted: 0 }, firstWin: false, minWinMs: liveWinFloorMs(fightReceipt.rulesId, RIVAL_MIN_WIN_MS) };
+      else liveSettle = { performance: livePerformanceFromReceipt(fightReceipt), firstWin, minWinMs: liveWinFloorMs(fightReceipt.rulesId, RIVAL_MIN_WIN_MS) };
     } else if (record.duel?.mode === 'resolver') {
       let intents;
       try { intents = validateDuelIntents(request.playerIntents); } catch { throw new RivalError('invalid_request'); }
@@ -410,8 +441,9 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
         if (atLegacyCap(legacyPaid, legacy.didWin ? 'rivalWins' : 'rivalLosses')) payoutWithheld = 'daily_cap';
       }
     }
+    const winsBefore = rewards79Enabled() && settleCommand.didWin && !record.settlement && record.source !== PVP_ASYNC_SOURCE ? winsToday((await read(db.doc(dailyWinsPath(uid)))).data(), nowMs) : undefined;
     const r = settleRivalBattle(profile,record,command.battleId,settleCommand.didWin,nowMs,settleCommand.fielded,
-      receipt || fightReceipt ? [] : squadIdsOf(profile), liveSettle, payoutWithheld);
+      receipt || fightReceipt ? [] : squadIdsOf(profile), liveSettle, payoutWithheld, winsBefore);
     // Apply to the authoritative ruling, once in the same transaction as its receipt.
     // All rival versions (including gathering/Zell) count; losses and replays never do.
     // pvp-daily-1: an async PvP settle pays Holos only (rivalLadder.PVP_ASYNC_SOURCE): no pilotRank, no fight learning.
@@ -449,11 +481,15 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
           r.userUpdates.holobotVitals = commitVitals(profile.holobotVitals,runHp==='capped' ? cappedReceiptHeals(duelRun,settled,applied) : settled,nowMs); }
         catch { throw new RivalError('unavailable'); }
       }
+      Object.assign(r.userUpdates, duelLessonUpdates(profile, fightPre?.verdict?.lessonBits));
       // server-rulings-1 ruling 4: a verified WIN carries its plausibility read; a flagged one is also listed for admins. Never
       // refuses, never withholds: the settle above is unchanged either way.
       if (fightReceipt.winner === 'player' && fightPre?.verdict) {
         const p: FightPlausibility = fightPre.verdict.plausibility;
         (r.battleUpdates as Record<string, unknown>).fightPlausibility = p;
+        // duel-rules-10: the time between issue and settle in which no fight ran: seconds as a rule, longer for a log
+        // that waited for a network. A record; it refuses nothing.
+        if (isRules10Id(fightReceipt.rulesId)) (r.battleUpdates as Record<string, unknown>).fightIdleMs = Math.max(0, nowMs - record.issuedAtMs - Math.round(fightReceipt.tickCount * 1000 / TICK_HZ));
         if (p.flagged) tx.set(db.doc(`${FIGHT_PLAUSIBILITY_COLLECTION}/${uid}_${command.battleId}`), { uid, battleId: command.battleId, flaggedAtMs: nowMs,
           ...p, inputsHash: fightReceipt.inputsHash, rulesId: fightReceipt.rulesId, endTick: fightReceipt.endTick, reviewed: false });
       }
@@ -517,6 +553,7 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
         tx.set(legacyPaidRef, legacyPaidDoc(spent ? legacyPaidBump(legacyPaid, paidSettle!.didWin ? 'rivalWins' : 'rivalLosses') : legacyPaid, nowMs));
       if (legacyPaid && paidSettle) payLimitLine = { kind: paidSettle.didWin ? 'rival_win' : 'rival_loss', counted: spent, capped: !!payoutWithheld };
       // early-progression-1: this settle spent today's first live win.
+      if (winsBefore !== undefined && r.battleUpdates?.settlement && (r.battleUpdates.settlement.holosGranted ?? 0) > 0) tx.set(db.doc(dailyWinsPath(uid)), dailyWinsDoc(winsBefore, nowMs));
       if (r.battleUpdates.settlement?.firstWinOfDay) tx.set(db.doc(`${FIRST_WIN_COLLECTION}/${uid}`), firstWinRecord('rival', command.battleId, nowMs));
       // The cooldown clock starts at the first-time settle; a replay (returned above) never moves it.
       const pilotId = (battle.data() as RivalBattleRecord).lineup.opponentPilot.pilotId;
@@ -580,10 +617,15 @@ async function transactRivalForfeit(db: Firestore, uid: string, raw: unknown, no
     const duelRun = runSnap.data();
     const runClose = rivalSettleHp(duelRun, battleId) === 'r1' ? closeRunWrites(duelRun as DuelRunRecord, profile, nowMs, 'battle_closed') : undefined;
     const runHpWrite = runClose?.holobotVitals ? { holobotVitals: runClose.holobotVitals } : {};
+    // duel-rules-10 (ruleLeave): only until FIGHT! appeared.
+    const leave: LeaveRuling = leftBeforeFight ? await ruleLeave(async path => (await tx.get(db.doc(path))).data(), uid, 'rival',
+      { rulesId: (record.duel as FightReplayIssueWire).rulesId, sinceMs: record.issuedAtMs, fightStartedAtMs: record.fightStartedAtMs,
+        draw: { seed: (record.duel as FightReplayIssueWire).seed, ...(record.fightDraws ? { draws: record.fightDraws } : {}) } }, nowMs) : { free: false };
     // no-loss-before-fight (Pak 2026-11-11): left during the countdown, claimed within the window of its issue: the battle closes
     // with nothing paid and NO loss (closedBy 'left_before_fight'): the slot is freed, no per-rival cooldown, no streak reset, HP as
     // issued. Later than the window the same request is the ordinary forfeit loss below. (An expired battle never reaches here.)
-    if (leftBeforeFight && leftBeforeFightInWindow(record.issuedAtMs, nowMs)) {
+    if (leave.free) {
+      if (leave.record) tx.set(db.doc(leave.record.path), leave.record.data);
       const cancelled = closeRivalBattleNoPay(profile, record, battleId, nowMs, LEFT_BEFORE_FIGHT_CLOSED_BY);
       const cancelUser = { ...cancelled.userUpdates, ...runHpWrite };
       if (Object.keys(cancelUser).length) tx.update(userRef, cancelUser);
@@ -600,6 +642,25 @@ async function transactRivalForfeit(db: Firestore, uid: string, raw: unknown, no
     tx.set(ledgerRef, loss.ledger);
     if (runClose) tx.set(runRef, runClose.record);
     return rivalReplyForVersion(closed.reply, RIVAL_SCHEMA_V3);
+  });
+}
+
+/** `{operation:'fight_started', schemaVersion:'rival-battle-3', battleId}`: FIGHT! has appeared (lib/leftBeforeFight). The first mark of an open
+ * duel-rules-10 battle stores the host's time; every other one answers what is stored and writes nothing. */
+async function transactRivalFightStarted(db: Firestore, uid: string, raw: unknown, nowMs: number) {
+  const c = raw as Record<string, unknown>;
+  if (c.schemaVersion !== RIVAL_SCHEMA_V3 || typeof c.battleId !== 'string' || !RIVAL_BATTLE_ID.test(c.battleId)) throw new RivalError('invalid_request');
+  const battleId = c.battleId, ref = db.doc(`rivalBattles/${uid}/battles/${battleId}`);
+  return db.runTransaction(async tx => {
+    const record = (await tx.get(ref)).data() as RivalBattleRecord | undefined;
+    if (!record) throw new RivalError('unknown_battle');
+    if (record.duel?.mode !== 'input-log') throw new RivalError('invalid_request');
+    const answer = (isNew: boolean) => ({ schemaVersion: RIVAL_SCHEMA_V3, battleId, ...fightMarkReply(record, isNew, record.settlement?.closedBy) });
+    if (record.settlement) return answer(false);
+    if (nowMs > record.expiresAtMs) throw new RivalError('battle_expired');
+    if (!takesFightMark({ rulesId: (record.duel as FightReplayIssueWire).rulesId, fightStartedAtMs: record.fightStartedAtMs })) return answer(false);
+    tx.update(ref, { fightStartedAtMs: nowMs });
+    return answer(true);
   });
 }
 
@@ -641,6 +702,11 @@ function expiredLedgerIds(ledgerData: Record<string, unknown> | undefined, nowMs
   return Object.entries(raw as Record<string, unknown>).filter(([id, at]) => RIVAL_BATTLE_ID.test(id) && typeof at === 'number' && Number.isFinite(at) && nowMs > at).map(([id]) => id);
 }
 
+/** Open-ledger entries still in their time, as tolerant. */
+function openLedgerIds(ledgerData: Record<string, unknown> | undefined, nowMs: number): string[] {
+  try { return Object.keys(readOpenBattles(ledgerData, nowMs)); } catch { return []; }
+}
+
 /**
  * forfeit-is-loss (Pak 2026-11-11: timing out is a loss). On every rival touch (status, issue, settle, forfeit) and before the
  * request's own transaction, each LIVE (input-log) battle still listed in the open-battle ledger but past its TTL, unsettled, is
@@ -648,34 +714,52 @@ function expiredLedgerIds(ledgerData: Record<string, unknown> | undefined, nowMs
  * expiry (already over); the lead's win streak reset under HOLOCITY_BATTLE_IQ; nothing paid; HP as issued. Counted once: the closure
  * is the battle's settlement and its ledger entry is dropped in the same transaction. The ledger keeps an expired entry until the
  * next rival write, and every rival write runs this first, so no expired live battle is skipped. Legacy and resolver battles are
- * never touched (their expiry stays silent). Costs one ledger read when nothing has expired.
+ * never touched (their expiry stays silent). Costs one ledger read when nothing is open; an open battle is read too, because one this
+ * server cannot read any more closes at once without a loss, whatever its age (lib/unreadableFight).
  */
 async function sweepExpiredLiveBattles(db: Firestore, uid: string, nowMs: number, battleIq: boolean): Promise<void> {
-  const ledgerRef = db.doc(`rivalBattles/${uid}`), userRef = db.doc(`users/${uid}`);
-  if (!expiredLedgerIds((await ledgerRef.get()).data(), nowMs).length) return;
-  await db.runTransaction(async tx => {
+  const ledgerRef = db.doc(`rivalBattles/${uid}`), userRef = db.doc(`users/${uid}`), runRef = db.doc(`duelHealingRuns/${uid}`);
+  const battleOf = (id: string) => db.doc(`rivalBattles/${uid}/battles/${id}`);
+  const pre = (await ledgerRef.get()).data();
+  const unread = (await Promise.all(openLedgerIds(pre, nowMs).map(async id => ({ id, record: (await battleOf(id).get()).data() as RivalBattleRecord | undefined }))))
+    .filter(x => x.record && !x.record.settlement && unreadableFight(x.record.duel)).map(x => x.id);
+  if (!unread.length && !expiredLedgerIds(pre, nowMs).length) return;
+  const lost = await db.runTransaction(async tx => {
     const ledgerData = (await tx.get(ledgerRef)).data();
-    const ids = expiredLedgerIds(ledgerData, nowMs);
-    if (!ids.length) return;
+    const ids = [...expiredLedgerIds(ledgerData, nowMs), ...openLedgerIds(ledgerData, nowMs).filter(id => unread.includes(id))];
+    if (!ids.length) return [];
     const user = await tx.get(userRef);
-    if (!user.exists) return;
+    if (!user.exists) return [];
     const stale: RivalBattleRecord[] = [];
     for (const id of ids) {
-      const record = (await tx.get(db.doc(`rivalBattles/${uid}/battles/${id}`))).data() as RivalBattleRecord | undefined;
-      if (record && record.battleId === id && !record.settlement && record.duel?.mode === 'input-log' && Number.isFinite(record.expiresAtMs) && nowMs > record.expiresAtMs) stale.push(record);
+      const record = (await tx.get(battleOf(id))).data() as RivalBattleRecord | undefined;
+      if (record && record.battleId === id && !record.settlement && record.duel?.mode === 'input-log' && Number.isFinite(record.expiresAtMs) && (nowMs > record.expiresAtMs || unread.includes(id))) stale.push(record);
     }
-    if (!stale.length) return;
+    if (!stale.length) return [];
+    const dead = stale.filter(r => unreadableFight(r.duel)), duelRun = dead.length ? (await tx.get(runRef)).data() : undefined;
     let profile = user.data()!, ledger = ledgerData;
     const userUpdates: Record<string, unknown> = {};
     for (const record of stale) {
-      const closed = closeRivalBattleNoPay(profile, record, record.battleId, record.expiresAtMs, 'expired');
-      const loss = forfeitLossWrites(profile, record, ledger, record.battleId, nowMs, battleIq, record.expiresAtMs);
-      Object.assign(userUpdates, closed.userUpdates, loss.userUpdates);
+      if (dead.includes(record)) {
+        // As left before FIGHT!: the slot is free, no loss, no cooldown, HP as issued; its healing run closes with the paid heals.
+        const closed = closeRivalBattleNoPay(profile, record, record.battleId, Math.min(nowMs, record.expiresAtMs), LEFT_BEFORE_FIGHT_CLOSED_BY);
+        const run = rivalSettleHp(duelRun, record.battleId) === 'r1' ? closeRunWrites(duelRun as DuelRunRecord, profile, nowMs, 'battle_closed') : undefined;
+        Object.assign(userUpdates, closed.userUpdates, run?.holobotVitals ? { holobotVitals: run.holobotVitals } : {});
+        ledger = { ...ledger, [RIVAL_OPEN_BATTLES_FIELD]: openBattlesAfterSettle(readOpenBattles(ledger, nowMs), record.battleId), [RIVAL_LAST_SETTLED_FIELD]: readRivalLastSettled(ledger) };
+        tx.update(battleOf(record.battleId), closed.battleUpdates);
+        if (run) tx.set(runRef, run.record);
+      } else {
+        const closed = closeRivalBattleNoPay(profile, record, record.battleId, record.expiresAtMs, 'expired');
+        const loss = forfeitLossWrites(profile, record, ledger, record.battleId, nowMs, battleIq, record.expiresAtMs);
+        Object.assign(userUpdates, closed.userUpdates, loss.userUpdates);
+        ledger = { ...ledger, ...loss.ledger };
+        tx.update(battleOf(record.battleId), closed.battleUpdates);
+      }
       profile = { ...profile, ...userUpdates };
-      ledger = { ...ledger, ...loss.ledger };
-      tx.update(db.doc(`rivalBattles/${uid}/battles/${record.battleId}`), closed.battleUpdates);
     }
     if (Object.keys(userUpdates).length) tx.update(userRef, userUpdates);
     tx.set(ledgerRef, { [RIVAL_OPEN_BATTLES_FIELD]: ledger![RIVAL_OPEN_BATTLES_FIELD], [RIVAL_LAST_SETTLED_FIELD]: ledger![RIVAL_LAST_SETTLED_FIELD] });
+    return dead;
   });
+  for (const r of lost) logUnreadableFight('rival', r.battleId, r.duel);
 }

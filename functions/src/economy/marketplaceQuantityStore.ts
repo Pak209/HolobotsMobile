@@ -32,7 +32,7 @@ export async function transactMarketplaceQuantityPurchase(
     const receipt = await tx.get(receiptRef);
     if (receipt.exists) return replayQuantityPurchase(receipt.data(), command);
     const profile = user.data() ?? {};
-    const purchase = buildQuantityPurchase(profile, command, nowMs);
+    const purchase = buildQuantityPurchase(profile, command, nowMs, user.createTime?.toMillis());
     // onboarding-host-1 (#72.3–#72.5): the first vendor purchase completes the market beat (once per purchase, not per unit).
     tx.set(userRef, { ...purchase.updates, ...onboardingAfterEvent(profile, "vendor_purchase", nowMs) }, { merge: true });
     tx.create(receiptRef, purchase.receipt);

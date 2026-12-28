@@ -1,0 +1,152 @@
+{
+ "name": "chin-table",
+ "about": "koChin(fighter) for the standard ko block; tick is the core tick when the hit lands",
+ "ko": {
+  "parryFreshTicks": 15,
+  "slipTicks": 6,
+  "slipGapTicks": 30,
+  "exposeGassedPm": 1250,
+  "exposeWindedPm": 1500,
+  "rockedDamagePm": 1250,
+  "shockLightPm": 500,
+  "shockHeavyPm": 1000,
+  "chinPm": 180,
+  "chinHpFloorPm": 500,
+  "chinRockLossPm": 200,
+  "shockDecayPerSec": 80,
+  "shockDecayDelayTicks": 30,
+  "rockStunTicks": 6,
+  "rockedTicks": 60,
+  "rockedLightExtendTicks": 8,
+  "rockedMaxExtendTicks": 24,
+  "rockedMovePm": 700,
+  "flashWinded": 1,
+  "tankPm": 40,
+  "missTankPm": 150,
+  "tankFloorPm": 600,
+  "rebootPm": 700,
+  "rebootEscapePm": 1000,
+  "chaseNoRegenTicks": 90,
+  "overheatStartTicks": 2700,
+  "overheatPmPerSec": 34
+ },
+ "rows": [
+  {
+   "hp": 10000,
+   "maxHp": 10000,
+   "rowChinPm": 1000,
+   "rocksBefore": 0,
+   "chinMulPm": 1000,
+   "tick": 0,
+   "chin": 180
+  },
+  {
+   "hp": 5000,
+   "maxHp": 10000,
+   "rowChinPm": 1000,
+   "rocksBefore": 0,
+   "chinMulPm": 1000,
+   "tick": 0,
+   "chin": 135
+  },
+  {
+   "hp": 10,
+   "maxHp": 10000,
+   "rowChinPm": 1000,
+   "rocksBefore": 0,
+   "chinMulPm": 1000,
+   "tick": 0,
+   "chin": 90
+  },
+  {
+   "hp": 10000,
+   "maxHp": 10000,
+   "rowChinPm": 1200,
+   "rocksBefore": 0,
+   "chinMulPm": 1000,
+   "tick": 0,
+   "chin": 216
+  },
+  {
+   "hp": 10000,
+   "maxHp": 10000,
+   "rowChinPm": 850,
+   "rocksBefore": 2,
+   "chinMulPm": 640,
+   "tick": 0,
+   "chin": 97
+  },
+  {
+   "hp": 7000,
+   "maxHp": 10000,
+   "rowChinPm": 1400,
+   "rocksBefore": 1,
+   "chinMulPm": 800,
+   "tick": 900,
+   "chin": 171
+  },
+  {
+   "hp": 10000,
+   "maxHp": 10000,
+   "rowChinPm": 1000,
+   "rocksBefore": 0,
+   "chinMulPm": 1000,
+   "tick": 2700,
+   "chin": 180
+  },
+  {
+   "hp": 10000,
+   "maxHp": 10000,
+   "rowChinPm": 1000,
+   "rocksBefore": 0,
+   "chinMulPm": 1000,
+   "tick": 2730,
+   "chin": 173
+  },
+  {
+   "hp": 10000,
+   "maxHp": 10000,
+   "rowChinPm": 1000,
+   "rocksBefore": 0,
+   "chinMulPm": 1000,
+   "tick": 3000,
+   "chin": 118
+  },
+  {
+   "hp": 4000,
+   "maxHp": 10000,
+   "rowChinPm": 950,
+   "rocksBefore": 1,
+   "chinMulPm": 800,
+   "tick": 3300,
+   "chin": 30
+  },
+  {
+   "hp": 10000,
+   "maxHp": 10000,
+   "rowChinPm": 1000,
+   "rocksBefore": 0,
+   "chinMulPm": 1000,
+   "tick": 3582,
+   "chin": 1
+  },
+  {
+   "hp": 10000,
+   "maxHp": 10000,
+   "rowChinPm": 1000,
+   "rocksBefore": 0,
+   "chinMulPm": 1000,
+   "tick": 3600,
+   "chin": 1
+  },
+  {
+   "hp": 10000,
+   "maxHp": 10000,
+   "rowChinPm": 1000,
+   "rocksBefore": 0,
+   "chinMulPm": 1000,
+   "tick": 5399,
+   "chin": 1
+  }
+ ]
+}

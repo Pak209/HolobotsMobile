@@ -1,7 +1,11 @@
+import { logUnreadableFight, unreadableFight } from '../lib/unreadableFight';
 import { arenaFighterSnapshot } from '../lib/arenaFighterSnapshot';
-import { expeditionOpen } from '../lib/arenaActivity';
+import { cupRefusal, expeditionOpen } from '../lib/arenaActivity';
 import { cupEntryAdmission, cupOpponentLevel, cupTierAllowed, tournamentIndex, tournamentLevel, ARENA_TOURNAMENT_SCHEMA } from '../story/arenaTournament';
 import { StoryError } from '../story/storyFlags';
+import { REWARDS_79, rewards79Enabled } from '../lib/rewards79';
+import { CUP_LIVE_ENTRY_TTL_MS, CUP_LIVE_RANK_TIER, CUP_LIVE_SCHEMA, cupLiveEnabled } from '../story/cupLive';
+import { cupLiveLineupOk, cupLivePins, cupLivePinsOk } from '../story/cupLiveIssue';
 import { PilotRankError } from '../account/pilotRank';
 /** Durable economy/HP receipts for the client-observed CPU practice sim (#56/#58).
  * This binds admission and settlement; it does NOT prove the simulated combat happened.
@@ -19,7 +23,7 @@ import { BATTLE_COMBO_BONUS, BATTLE_PERFECT_DEFENSE_BONUS, BATTLE_LOSS_EXP_FRACT
 import { buildPlayerCombatants, playerCombatant, readOpenBattles, RivalError } from '../lib/rivalLadder';
 import { readHoloZoneRuns, HoloZoneError } from '../lib/holoZoneRuns';
 import { HealthError, requireLivingVitals, settleVitals, Vitals } from '../lib/rivalHealth';
-import { commitVitals, effectiveVitals } from '../lib/autoHeal';
+import { commitVitals, effectiveHealth, effectiveVitals, type VitalsRow } from '../lib/autoHeal';
 import { applyHolobotExperience, calculateExperience, HOLOBOT_BASE_STATS, normalizeUserHolobot } from '../lib/progression';
 import { holobotProgressionRow } from '../lib/battleProgression';
 import { DUEL_MAX_ROUNDS, DUEL_RECEIPT_SCHEMA, DuelReceipt, duelFighterFromCombatant, resolveDuel, validateDuelIntents } from '../lib/duelResolver';
@@ -30,12 +34,14 @@ import { recordAccountRepair, RepairChange } from '../lib/accountRepairAudit';
 import { FIGHT_ATTRS_FLAG, FIGHT_CHASE_FLAG, FIGHT_INPUTS_CAPABILITY_FIELD, FIGHT_INPUTS_SCHEMA, FIGHT_LOG_FIELD, FIGHT_RECEIPT_FIELD, FIGHT_RECEIPT_SCHEMA, FIGHT_REPLAY_FLAG, FIGHT_REPLAY_MODE, FightReplayIssueWire } from '../shared/fightReplayContract';
 import { FightReplayError, FightReplayVerdict, readIssue, verifyFightReplay } from '../sim/fight/replay';
 import { isLiveFightRulesAsk, rulesAskFlags } from '../lib/rules9Issue';
+import { duelLessonUpdates, liveWinFloorMs, rules10Granted, rules10Input, rules10Refusal } from '../lib/rules10Issue';
+import { RULES_SCHEMA_10 } from '../sim/fight/rules';
 import { equippedSignatureFor } from '../lib/signatureMoves';
 import { buildFightReplayIssue, inputLogCombatant } from '../rival/fightReplayIssue';
 import { liveMoveRanksFor } from '../lib/liveMoveRanks';
 import { FIGHT_PLAUSIBILITY_COLLECTION, FIGHT_RULES_CAPABILITY_FIELD } from '../rival/rivalBattleStore';
 import { RIVAL_MIN_WIN_MS } from '../lib/rivalLadder';
-import { LEFT_BEFORE_FIGHT_FIELD, leftBeforeFightInWindow, readLeftBeforeFight } from '../lib/leftBeforeFight';
+import { FIGHT_STARTED_OPERATION, fightMarkReply, freeLeavesPath, keepFight, keepsLeftFights, LEFT_BEFORE_FIGHT_CLOSED_BY, LEFT_BEFORE_FIGHT_FIELD, readLeftBeforeFight, ruleLeave, takeKeptFight, takesFightMark, type LeaveRuling } from '../lib/leftBeforeFight';
 import { rivalScalingEnabled } from '../lib/rivalScaling';
 import { liveWinWaitMs } from '../lib/liveWinClock';
 import { FIRST_WIN_COLLECTION, FIRST_WIN_OF_DAY_MULTIPLIER, LIVE_WIN_BONUS_CAP, firstWinAvailable, firstWinRecord, firstWinWire, livePerformanceFromReceipt, utcDayOf } from '../lib/liveWinRewards';
@@ -82,7 +88,7 @@ export function arenaLiveOpponentLevel(tierId: string, fixedLevel: number, entra
   const lv = Number.isSafeInteger(entrantLevel) ? entrantLevel : 1;
   return Math.max(1, Math.min(ARENA_ROOKIE_LIVE_MAX_LEVEL, lv));
 }
-export type ArenaMatchOptions = { arenaFightReplay?: boolean; fightChase?: boolean; fightAttrs?: boolean; fightSeed?: () => string };
+export type ArenaMatchOptions = { arenaFightReplay?: boolean; cupLive?: boolean; fightChase?: boolean; fightAttrs?: boolean; fightSeed?: () => string };
 export function arenaFightReplayEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env[ARENA_FIGHT_REPLAY_FLAG] === '1' && env[FIGHT_REPLAY_FLAG] === '1';
 }
@@ -128,23 +134,37 @@ function paidToday(raw: unknown, nowMs: number): number {
   if (!object(raw) || raw.schemaVersion !== ARENA_CPU_PAYOUTS_SCHEMA || typeof raw.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw.day) || !whole(raw.paidSettles)) return fail('unavailable');
   return raw.day === utcDay(nowMs) ? raw.paidSettles : 0;
 }
+/** rewards-79: has a win been paid today? `paidWins` stands beside paidSettles and is written only for matches entered under those numbers. */
+function winPaidToday(raw: unknown, nowMs: number): boolean {
+  return object(raw) && raw.day === utcDay(nowMs) && whole(raw.paidWins) && raw.paidWins > 0;
+}
+/** The day's counter after one more paid settle. */
+function payoutsAfter(raw: unknown, paid: number, m: Match, won: boolean, nowMs: number): Data {
+  const wins = (object(raw) && raw.day === utcDay(nowMs) && whole(raw.paidWins) ? raw.paidWins : 0) + (won && m.rewards79 === true ? 1 : 0);
+  return {schemaVersion:ARENA_CPU_PAYOUTS_SCHEMA,day:utcDay(nowMs),paidSettles:paid+1,...(wins > 0 ? {paidWins:wins} : {})};
+}
+/** The match as it is settled: the first paid win of a day under rewards-79 pays 2 blueprints, and the stored quote says what was paid. */
+function withDayQuote(m: Match, won: boolean, pays: boolean, dayRaw: unknown, nowMs: number): Match {
+  return m.rewards79 === true && m.tournament === undefined && won && pays && !winPaidToday(dayRaw, nowMs)
+    ? {...m,rules:{...m.rules,blueprints:REWARDS_79.arena.firstWinBlueprints}} : m;
+}
 export class ArenaError extends Error { constructor(public code: string, public retryAfterMs?: number, public reason?: string, public detail?: Record<string, unknown>) { super(code); } }
 /** host-crawl-fixes-1 (RC7): a stored holobot record the host cannot normalize. NON-transient (never 'unavailable'):
  * retrying cannot help; details.reason is a lib/holobotRecordRepair HolobotRepairRefusal. */
 export const ARENA_HOLOBOT_RECORD_INVALID = 'holobot_record_invalid';
 type Data = Record<string, any>;
-type Command = Data & { operation: 'issue'|'start'|'resume'|'settle'|'cancel' };
+type Command = Data & { operation: 'issue'|'start'|'resume'|'settle'|'cancel'|typeof FIGHT_STARTED_OPERATION };
 type Match = Data & { matchId: string; state: 'issued'|'active'|'settled'|'cancelled'|'expired' };
 const object = (x: unknown): x is Data => !!x && typeof x === 'object' && !Array.isArray(x);
 const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 const whole = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0;
 const terminal = (m: Match) => ['settled', 'cancelled', 'expired'].includes(m.state);
 const fail = (code: string): never => { throw new ArenaError(code); };
-function command(raw: unknown): Command {
+function command(raw: unknown, cupLive: boolean): Command {
   if (!object(raw) || raw.schemaVersion !== ARENA_MATCH_SCHEMA) return fail('invalid_request');
   const fields: Record<string, string[]> = {
     issue: ['requestId','tierId','paymentMethod','holobotId','opponentName','tournamentId','duelSchema',FIGHT_INPUTS_CAPABILITY_FIELD,FIGHT_RULES_CAPABILITY_FIELD],
-    start: ['matchId'], resume: ['matchId'], cancel: ['matchId','playerFinalHealth',LEFT_BEFORE_FIGHT_FIELD],
+    start: ['matchId'], [FIGHT_STARTED_OPERATION]: ['matchId'], resume: ['matchId'], cancel: ['matchId','playerFinalHealth',LEFT_BEFORE_FIGHT_FIELD],
     settle: ['matchId','playerFinalHealth','opponentFinalHealth','combosCompleted','perfectDefenses','playerIntents',FIGHT_LOG_FIELD],
   };
   if (typeof raw.operation !== 'string' || !Object.hasOwn(fields, raw.operation) || Object.keys(raw).some(k => !['schemaVersion','operation',...fields[raw.operation]].includes(k))) return fail('invalid_request');
@@ -160,9 +180,11 @@ function command(raw: unknown): Command {
     }
     // Opt-in: a host-resolved CPU fight (arena plan + send). A cup match always settles through the host bracket.
     if (raw.duelSchema !== undefined && (raw.duelSchema !== DUEL_RECEIPT_SCHEMA || raw.tournamentId !== undefined)) return fail('invalid_request');
-    // arena-live-1: the live-duel capability (the rival host's `duelInputs`) and the duel-rules-6 ask; never on a cup issue.
-    if (raw[FIGHT_INPUTS_CAPABILITY_FIELD] !== undefined && (raw[FIGHT_INPUTS_CAPABILITY_FIELD] !== FIGHT_INPUTS_SCHEMA || raw.tournamentId !== undefined)) return fail('invalid_request');
-    if (raw[FIGHT_RULES_CAPABILITY_FIELD] !== undefined && (!isLiveFightRulesAsk(raw[FIGHT_RULES_CAPABILITY_FIELD]) || raw.tournamentId !== undefined)) return fail('invalid_request');
+    // arena-live-1: the live-duel capability (the rival host's `duelInputs`) and the duel-rules-6 ask. On a cup issue both or neither, only
+    // the ask for duel-rules-10, and only while cup-live-1 is on (story/cupLive): refused here before any charge, so the app asks again for the automatic cup.
+    const liveCup = raw.tournamentId !== undefined && cupLive && raw[FIGHT_INPUTS_CAPABILITY_FIELD] !== undefined && raw[FIGHT_RULES_CAPABILITY_FIELD] === RULES_SCHEMA_10;
+    if (raw[FIGHT_INPUTS_CAPABILITY_FIELD] !== undefined && (raw[FIGHT_INPUTS_CAPABILITY_FIELD] !== FIGHT_INPUTS_SCHEMA || (raw.tournamentId !== undefined && !liveCup))) return fail('invalid_request');
+    if (raw[FIGHT_RULES_CAPABILITY_FIELD] !== undefined && (!isLiveFightRulesAsk(raw[FIGHT_RULES_CAPABILITY_FIELD]) || (raw.tournamentId !== undefined && !liveCup))) return fail('invalid_request');
     const tier = getArenaTier(raw.tierId)!;
     const pool = tier.id === 'rookie' ? [...tier.opponentPool,'KUMA','SHADOW'] : [...tier.opponentPool];
     if (!pool.includes(raw.opponentName)) return fail('invalid_request');
@@ -207,6 +229,8 @@ function match(raw: unknown, id: string): Match {
     catch { return fail('unavailable'); }
   }
   if (raw.partBoosts !== undefined && (raw.tournament === undefined || !object(raw.partBoosts) || ['attack','defense','speed','special','hp'].some(k => !whole((raw.partBoosts as Data)[k])))) return fail('unavailable');
+  if (raw.rewards79 !== undefined && raw.rewards79 !== true) return fail('unavailable');
+  if (raw.cupLive !== undefined && (raw.tournament === undefined || raw.duel !== undefined || !cupLivePinsOk(raw.cupLive))) return fail('unavailable');
   if (raw.bracket !== undefined && (!object(raw.bracket) || raw.bracket.schemaVersion !== 'arena-bracket-1'
     || raw.bracket.matchId !== id || !whole(raw.bracket.boundAtMs) || raw.bracket.boundAtMs < raw.issuedAtMs)) return fail('unavailable');
   assertFiniteTree(raw);
@@ -216,10 +240,13 @@ function match(raw: unknown, id: string): Match {
   if (live) {
     // arena-live-1: the pinned input-log issue (structure + rules hash via the verifier's own reader), 1v1, bound to this match.
     if (raw.tournament !== undefined || raw.bracket !== undefined || typeof raw.duel.rulesId !== 'string' || !raw.duel.rulesId.endsWith(`:${id}`)) return fail('unavailable');
-    let issue: FightReplayIssueWire;
-    try { issue = readIssue(raw.duel).issue; } catch { return fail('unavailable'); }
-    if (issue.player.roster.length !== 1 || issue.cpu.roster.length !== 1 || !object(raw.entrant) || !object(raw.opponent)
-      || issue.player.roster[0].holobotId !== raw.entrant.holobotId || issue.cpu.roster[0].holobotId !== raw.opponent.holobotId) return fail('unavailable');
+    // Only an open match needs its fight; a finished one is read by its receipt, also when this server cannot read the fight any more.
+    if (raw.state === 'issued' || raw.state === 'active') {
+      let issue: FightReplayIssueWire;
+      try { issue = readIssue(raw.duel).issue; } catch { return fail('unavailable'); }
+      if (issue.player.roster.length !== 1 || issue.cpu.roster.length !== 1 || !object(raw.entrant) || !object(raw.opponent)
+        || issue.player.roster[0].holobotId !== raw.entrant.holobotId || issue.cpu.roster[0].holobotId !== raw.opponent.holobotId) return fail('unavailable');
+    }
   }
   if (raw.duelReceipt !== undefined && (!object(raw.duel) || raw.duel.mode !== 'resolver' || raw.state !== 'settled' || !object(raw.duelReceipt) || raw.duelReceipt.schemaVersion !== DUEL_RECEIPT_SCHEMA)) return fail('unavailable');
   if (raw.fightReceipt !== undefined && (!live || raw.state !== 'settled' || !object(raw.fightReceipt) || raw.fightReceipt.schemaVersion !== FIGHT_RECEIPT_SCHEMA
@@ -349,7 +376,7 @@ function reply(stored: Match, alreadyProcessed = false) {
   // arena-live-1: an input-log match serves its whole pinned issue block (seed included, by design: the phone predicts the CPU
   // locally), exactly the rival-battle-3 `duel` block; the settle's duel-receipt-2 travels at the top level as `fightReceipt`.
   // The plausibility read is host-only (as on the rival host).
-  const { duel, duelReceipt, fightReceipt, fightPlausibility: _plausibility, progression, partBoosts: _partBoosts, ...m } = stored; // Part boosts are host-only: they reach clients as the bracket's fighter.
+  const { duel, duelReceipt, fightReceipt, fightPlausibility: _plausibility, fightStartedAtMs: _mark, progression, partBoosts: _partBoosts, ...m } = stored; // Part boosts are host-only: they reach clients as the bracket's fighter.
   const resolver = !duel ? {} : duel.mode === FIGHT_REPLAY_MODE ? { duel: { ...duel } }
     : { duel: { mode: 'resolver', schemaVersion: duel.schemaVersion, maxRounds: DUEL_MAX_ROUNDS, player: duel.input.player, opponent: duel.input.opponent } };
   // early-progression-1: the settle that spent the day's first live win (and its replays) says so at the top level.
@@ -357,6 +384,7 @@ function reply(stored: Match, alreadyProcessed = false) {
   return { schemaVersion: ARENA_MATCH_SCHEMA, matchId: m.matchId, alreadyProcessed, ...resolver, ...(duelReceipt ? { duelReceipt } : {}), ...(fightReceipt ? { [FIGHT_RECEIPT_FIELD]: fightReceipt } : {}), ...(progression ? { progression } : {}), ...firstWin, match: {
     ...m, entrant: { ...m.entrant, ...arenaFighterSnapshot({holobotId:m.entrant.holobotId,level:m.entrant.level}, tier) },
     opponent: { ...m.opponent, ...arenaFighterSnapshot({holobotId:m.opponent.holobotId,level:m.opponent.level}, tier) },
+    ...(m.cupLive ? { cupLive: { schemaVersion: CUP_LIVE_SCHEMA, fightRules: m.cupLive.fightRules } } : {}), // replaces the stored pins: the gear stays on the host
   } };
 }
 function guardOtherActivities(rival: Data|undefined, zone: Data|undefined, duel: Data|undefined, now: number) {
@@ -394,7 +422,8 @@ function rewards(profile: Data, m: Match, c: Command, now: number, bracketWon?:b
       return after;
     }),
     holosTokens: counter(profile,'holosTokens') + holos,
-    wins: counter(profile,'wins') + (won ? 1 : 0), losses: counter(profile,'losses') + (won ? 0 : 1),
+    // `wins` feeds the public score: a reported win counts only while it is paid; a win the host played or checked always counts.
+    wins: counter(profile,'wins') + (won && (pays || m.duel !== undefined) ? 1 : 0), losses: counter(profile,'losses') + (won || (withheld === 'daily_cap' && m.duel === undefined) ? 0 : 1),
     syncPoints: counter(profile,'syncPoints') + syncPoints,
     // S2: the server-only daily-mission ledger + the rewardSystem display mirror.
     ...dailyMissionCounterUpdates(profile, 'arenaBattlesToday', new Date(now)),
@@ -434,9 +463,9 @@ const THROW_AFTER_COMMIT = '__throwAfterCommit';
  * the fee stays kept and the HP ledger keeps the issue-time value. Its only read precedes every write the caller makes. */
 async function liveForfeitLoss(tx: Transaction, parentRef: DocumentReference, profile: Data, nowMs: number, read: TxRead = ref => tx.get(ref)): Promise<Data> {
   const payoutsRef = parentRef.collection('ledger').doc('cpuPayouts');
-  const paid = paidToday((await read(payoutsRef)).data(), nowMs);
+  const raw = (await read(payoutsRef)).data(), paid = paidToday(raw, nowMs);
   const losses = counter(profile,'losses') + 1;
-  if (paid < ARENA_CPU_DAILY_PAYOUT_CAP) tx.set(payoutsRef,{schemaVersion:ARENA_CPU_PAYOUTS_SCHEMA,day:utcDay(nowMs),paidSettles:paid+1});
+  if (paid < ARENA_CPU_DAILY_PAYOUT_CAP) tx.set(payoutsRef,payoutsAfter(raw,paid,{} as Match,false,nowMs));
   return { losses };
 }
 /** The after-start forfeit receipt of a live match closed without a result, at its issue-time HP (the vitals ledger row as issued). */
@@ -479,8 +508,35 @@ async function sweepExpiredLiveMatch(firestore: Firestore, uid: string, nowMs: n
   });
 }
 
+/** The account's open match, when its live fight cannot be read any more (lib/unreadableFight): closed as one left before FIGHT!, whatever its
+ * age. The entry is refunded in full (a free first entry comes back), no loss, no daily count, HP untouched. Before every request. */
+async function releaseUnreadableMatch(firestore: Firestore, uid: string, nowMs: number): Promise<void> {
+  const parentRef = firestore.doc(`arenaMatches/${uid}`), userRef = firestore.doc(`users/${uid}`);
+  const pre = (await parentRef.get()).data();
+  if (!object(pre) || pre.open !== true || typeof pre.matchId !== 'string' || !/^am_[a-f0-9]{32}$/.test(pre.matchId)) return;
+  const matchRef = parentRef.collection('matches').doc(pre.matchId);
+  const dead = (m: Data | undefined) => object(m) && (m.state === 'issued' || m.state === 'active') && unreadableFight(m.duel);
+  const seen = (await matchRef.get()).data();
+  if (!dead(seen)) return;
+  const done = await firestore.runTransaction(async tx => {
+    const user = await tx.get(userRef), parent = (await tx.get(parentRef)).data(), m = (await tx.get(matchRef)).data() as Match | undefined;
+    if (!user.exists || !dead(m) || !arenaOpen(parent) || parent!.matchId !== pre.matchId) return false;
+    const { method, amount, starterFree } = m!.entryReceipt, field = method === 'pass' ? 'arenaPassses' : 'holosTokens', before = counter(user.data()!, field);
+    const closedAtMs = Math.min(nowMs, m!.expiresAtMs), started = m!.state === 'active';
+    const next: Match = { ...m!, state: 'cancelled', closedAtMs, settlementReceipt: { matchId: m!.matchId, outcome: 'cancelled_before_start', refunded: true,
+      refund: { method, amount, balanceBefore: before, balanceAfter: before + amount }, settlement: null, closedAtMs, ...(started ? { leftBeforeFight: true } : {}) } };
+    match(next, m!.matchId);
+    tx.update(userRef, { [field]: before + amount });
+    tx.set(matchRef, next);
+    tx.set(parentRef, { ...parent, open: false, closedAtMs });
+    if (starterFree === true) tx.set(parentRef.collection('ledger').doc(ARENA_STARTER_ENTRY_DOC), { schemaVersion: ARENA_STARTER_ENTRY_SCHEMA, state: 'available', restoredFromMatchId: m!.matchId, restoredAtMs: nowMs });
+    return true;
+  });
+  if (done) logUnreadableFight('arena', pre.matchId, seen!.duel);
+}
+
 export async function transactArenaMatch(firestore: Firestore, uid: string, raw: unknown, nowMs = Date.now(), options: ArenaMatchOptions = {}) {
-  const c = command(raw);
+  const c = command(raw, options.cupLive ?? cupLiveEnabled());
   if (!whole(nowMs)) return fail('invalid_request');
   const generatedId = `am_${randomBytes(16).toString('hex')}`; // Stable across transaction retries.
   const duelSeed = randomBytes(4).readUInt32LE(0); // Resolver seed: pinned here, never disclosed before settle.
@@ -494,6 +550,12 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
   const identity = c.operation === 'issue' ? createHash('sha256').update(JSON.stringify([c.tierId,c.paymentMethod,c.holobotId,c.opponentName,...(c.tournamentId === undefined ? [] : [c.tournamentId]),...(c.duelSchema === undefined ? [] : [{duelSchema:c.duelSchema}]),
     ...(c[FIGHT_INPUTS_CAPABILITY_FIELD] === undefined ? [] : [{duelInputs:c[FIGHT_INPUTS_CAPABILITY_FIELD]}]),...(c[FIGHT_RULES_CAPABILITY_FIELD] === undefined ? [] : [{fightRules:c[FIGHT_RULES_CAPABILITY_FIELD]}])])).digest('hex') : '';
   try {
+    // A duel-rules-10 ask gets that duel or this refusal, before the fee or anything else (rules10Refusal; a cup asks in command()). Only a request
+    // that is stored already is answered with its match.
+    const tenRefused = c.operation === 'issue' && c.tournamentId === undefined
+      ? rules10Refusal(c[FIGHT_RULES_CAPABILITY_FIELD], { live: arenaFightReplay && c[FIGHT_INPUTS_CAPABILITY_FIELD] === FIGHT_INPUTS_SCHEMA, chase: fightChase, attrs: fightAttrs }) : null;
+    if (tenRefused && !(await parentRef.collection('requests').doc(c.requestId).get()).exists) throw new ArenaError('live_unavailable', undefined, tenRefused);
+    await releaseUnreadableMatch(firestore, uid, nowMs);
     if (c.operation === 'issue' || c.operation === 'resume' || c.operation === 'settle') await sweepExpiredLiveMatch(firestore, uid, nowMs);
     if (c.operation === 'issue') await sweepDuelRun(firestore, uid, nowMs, { supersedeUnbound: true });   // duel-run-lease-1: R2 / R3
     const fightPre = await preVerifyArenaFight(firestore, uid, c);
@@ -527,7 +589,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
           return {...reply(saved,true), payoutCapped: await payoutCapped()};
         }
         const lease = await read(parentRef);
-        if (arenaOpen(lease.data())) return fail('activity_conflict');
+        if (arenaOpen(lease.data())) throw new ArenaError('activity_conflict',undefined,undefined,cupRefusal(lease.data()));
         const rival = await read(firestore.doc(`rivalBattles/${uid}`));
         const zone = await read(firestore.doc(`holoZoneRuns/${uid}`));
         const duel = await read(firestore.doc(`duelHealingRuns/${uid}`));
@@ -565,21 +627,26 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         // both (entrant currentHealth = max), so the settle maps the fight's end HP onto the ledger as min(ledger now, fight end)
         // (settleVitals never raises the ledger) and a forfeit leaves the ledger as it was. The ledger still needs HP > 0 to enter.
         let matchOpponent = opponentStats, entrantHp = hp;
+        // A fight that was left for free comes again (lib/leftBeforeFight.takeKeptFight); one for the Arena, whoever the opponent is
+        let keptRest: ReturnType<typeof takeKeptFight>['rest'];
         // arena-live-1: a live duel when the flag is on and the client declares duel-inputs-2 (the rival rule: the capability only opts
         // INTO the verified mode). A lineup the fight core cannot express (no kit / profile row) keeps the next mode down.
-        if (arenaFightReplay && c[FIGHT_INPUTS_CAPABILITY_FIELD] === FIGHT_INPUTS_SCHEMA) {
+        if (!tournament && arenaFightReplay && c[FIGHT_INPUTS_CAPABILITY_FIELD] === FIGHT_INPUTS_SCHEMA) {
           if (Math.floor(hp) <= 0) return fail('holobot_ko');
           const tempo = rules6Asked && fightChase && fightAttrs;
           const liveOpponent = playerCombatant(c.opponentName.toLowerCase(), {name:c.opponentName,level:arenaLiveOpponentLevel(tier.id,tier.opponentLevel,player.level)});
-          const live = buildFightReplayIssue({battleId:generatedId,seed:fightSeed,tier:ARENA_FIGHT_RANK_TIER[tierIndex] ?? 0,mentor:false,
+          const again = keepsLeftFights() ? takeKeptFight((await read(firestore.doc(freeLeavesPath(uid)))).data(), 'arena') : {};
+          const live = buildFightReplayIssue({battleId:generatedId,seed:again.kept?.seed ?? fightSeed,tier:ARENA_FIGHT_RANK_TIER[tierIndex] ?? 0,mentor:false,
             player:[inputLogCombatant({...player,currentHealth:player.maxHealth},equippedPartBoosts(profile,c.holobotId),tempo,liveMoveRanksFor(profile,c.holobotId),equippedSignatureFor(profile,c.holobotId))],
             // the Arena CPU never carries a Signature move
-            opponent:[{...liveOpponent,statSource:'progression' as const}],chase:fightChase,attrs:fightAttrs,tempo,live:true,guardHold:rules7Asked,staminaWind:rules8Asked,paceRules:rules9Asked,...(rivalScalingEnabled()?{rivalScale:{}}:{})});
+            opponent:[{...liveOpponent,statSource:'progression' as const}],chase:fightChase,attrs:fightAttrs,tempo,live:true,guardHold:rules7Asked,staminaWind:rules8Asked,paceRules:rules9Asked,
+            ...(rules10Granted(c[FIGHT_RULES_CAPABILITY_FIELD])?rules10Input(profile):{}),...(rivalScalingEnabled()?{rivalScale:{}}:{})});
+          if (live) keptRest = again.rest;
           if (live) { resolverDuel = live as unknown as Data; matchOpponent = liveOpponent; entrantHp = player.maxHealth; }
         }
         // rival-live-only (Pak 2026-11-11), the rival host's rule: a live-only client (duel-inputs-2 + the duel-rules-6 ask, no
         // duelSchema) that cannot get an input-log match is refused here, before the fee, the match, the request row or the lease.
-        if (!resolverDuel && c[FIGHT_INPUTS_CAPABILITY_FIELD] === FIGHT_INPUTS_SCHEMA && rules6Asked && c.duelSchema === undefined)
+        if (!tournament && !resolverDuel && c[FIGHT_INPUTS_CAPABILITY_FIELD] === FIGHT_INPUTS_SCHEMA && rules6Asked && (c.duelSchema === undefined || c[FIGHT_RULES_CAPABILITY_FIELD] === RULES_SCHEMA_10))
           throw new ArenaError('live_unavailable', undefined, arenaFightReplay ? 'lineup_unsupported' : 'replay_off');
         if (!resolverDuel && c.duelSchema === DUEL_RECEIPT_SCHEMA) {
           if (Math.floor(hp) <= 0) return fail('holobot_ko');
@@ -589,14 +656,19 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         }
         // A cup has no opt-in (the host always plays its bracket), so its parts are pinned here for the bracket to use at start.
         const cupParts = tournament ? equippedPartBoosts(profile,c.holobotId) : undefined;
+        // cup-live-1: a cup fought live pins the rules asked for and the whole gear; a lineup it cannot express is refused before the fee.
+        const cupLive = tournament && c[FIGHT_INPUTS_CAPABILITY_FIELD] !== undefined ? cupLivePins(profile,c.holobotId,c[FIGHT_RULES_CAPABILITY_FIELD]) : undefined;
+        if (cupLive && !cupLiveLineupOk(uid,{rankTier:CUP_LIVE_RANK_TIER[tournament!.tournamentId],entrant:player,pins:cupLive,playerHealth:hp,opponentLevel,
+          flags:{chase:fightChase,attrs:fightAttrs,rivalScale:rivalScalingEnabled(),lessonBits:0}})) throw new ArenaError('live_unavailable',undefined,'lineup_unsupported');
         const m: Match = {
           schemaVersion:ARENA_MATCH_SCHEMA,matchId:generatedId,requestId:c.requestId,state:'issued',tierId:tier.id as ArenaTierId,
-          issuedAtMs:nowMs,expiresAtMs:nowMs+ARENA_MATCH_TTL_MS,startedAtMs:null,closedAtMs:null,
+          issuedAtMs:nowMs,expiresAtMs:nowMs+(cupLive ? CUP_LIVE_ENTRY_TTL_MS : ARENA_MATCH_TTL_MS),startedAtMs:null,closedAtMs:null,
           entrant:{...player,name:owned.name,currentHealth:entrantHp,nextLevelExp:calculateExperience(player.level+1)},opponent:{...matchOpponent,name:c.opponentName},
           entryReceipt:{matchId:generatedId,method:c.paymentMethod,amount,balanceBefore:before,balanceAfter:before-amount,chargedAtMs:nowMs,...(starterFree ? {starterFree:true} : {})},
           // early-progression-1: a live match quotes the win-bonus cap (its win multiplier comes from the verified receipt).
           rules:{version:'arena-economy-legacy-1',entryFeeHolos:tier.entryFeeHolos,...getArenaBaseRewards(tier),blueprints:getArenaBlueprintAmount(tier),comboBonus:BATTLE_COMBO_BONUS,perfectDefenseBonus:BATTLE_PERFECT_DEFENSE_BONUS,lossExpFraction:BATTLE_LOSS_EXP_FRACTION,lossSyncFraction:BATTLE_LOSS_SYNC_FRACTION,maxPerformanceEvents:MAX_PERFORMANCE_EVENTS,expBoosterMultiplier:EXP_BOOSTER_MULTIPLIER,
             ...(resolverDuel?.mode === FIGHT_REPLAY_MODE ? {winBonusCap:LIVE_WIN_BONUS_CAP} : {})},
+          ...(cupLive ? {cupLive} : {}),...(rewards79Enabled() ? {rewards79:true} : {}),
           settlementReceipt:null,...(tournament ? {tournament} : {}),...(cupParts && partBoostsChangeFight(cupParts) ? {partBoosts:cupParts} : {}),...(resolverDuel ? {duel:resolverDuel} : {}),
         };
         match(m,generatedId);
@@ -606,8 +678,9 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         recordAccountRepair(firestore,tx,uid,'arenaMatchHost.issue',entrant.changes,nowMs);
         if (starterFree) tx.set(starterRef,{schemaVersion:ARENA_STARTER_ENTRY_SCHEMA,state:'used',matchId:generatedId,usedAtMs:nowMs});
         tx.create(parentRef.collection('matches').doc(generatedId),m);
+        if (keptRest) tx.set(firestore.doc(freeLeavesPath(uid)),keptRest);
         tx.create(requestRef,{schemaVersion:ARENA_MATCH_SCHEMA,identity,matchId:generatedId,createdAtMs:nowMs});
-        tx.set(parentRef,{schemaVersion:'arena-healing-1',recordSchemaVersion:ARENA_MATCH_SCHEMA,matchId:generatedId,open:true,issuedAtMs:nowMs,expiresAtMs:m.expiresAtMs});
+        tx.set(parentRef,{schemaVersion:'arena-healing-1',recordSchemaVersion:ARENA_MATCH_SCHEMA,matchId:generatedId,open:true,issuedAtMs:nowMs,expiresAtMs:m.expiresAtMs,...(cupLive ? {cup:{tournamentId:tournament!.tournamentId,started:false}} : {})});
         return {...reply(m), payoutCapped: capped};
       }
       // A fresh device may have lost both local IDs. Discover only this authenticated account's latest match.
@@ -622,9 +695,21 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
       }
       const matchRef = parentRef.collection('matches').doc(requestedId), snap = await read(matchRef);
       if (!snap.exists) return fail(discoveredOpen !== undefined ? 'unavailable' : 'unknown_match');
-      const m = match(snap.data(),requestedId);
+      let m = match(snap.data(),requestedId);
       if (discoveredOpen !== undefined && discoveredOpen === terminal(m)) return fail('unavailable');
       if (c.operation === 'resume') return reply(m,true);
+      if (c.operation === FIGHT_STARTED_OPERATION) {
+        // FIGHT! has appeared (lib/leftBeforeFight): the first mark of a started duel-rules-10 match stores the host's time.
+        if (m.duel?.mode !== FIGHT_REPLAY_MODE) return fail('invalid_request');
+        const closedBy = !terminal(m) ? undefined : m.settlementReceipt?.leftBeforeFight === true ? LEFT_BEFORE_FIGHT_CLOSED_BY : m.settlementReceipt?.closedBy ?? (m.state === 'settled' ? undefined : m.state === 'expired' ? 'expired' : 'forfeit');
+        const answer = (isNew: boolean) => ({ schemaVersion: ARENA_MATCH_SCHEMA, matchId: m.matchId, ...fightMarkReply({ fightStartedAtMs: m.fightStartedAtMs }, isNew, closedBy) });
+        if (terminal(m)) return answer(false);
+        if (m.state !== 'active') return fail('invalid_state');
+        if (nowMs > m.expiresAtMs) return fail('match_expired');
+        if (!takesFightMark({ rulesId: m.duel.rulesId, fightStartedAtMs: m.fightStartedAtMs })) return answer(false);
+        tx.set(matchRef, { ...m, fightStartedAtMs: nowMs });
+        return answer(true);
+      }
       // forfeit-is-loss: a live match closed by its expiry answers a late settle exactly as before (match_expired); the loss is recorded.
       if (c.operation === 'settle' && m.state === 'expired' && m.duel?.mode === FIGHT_REPLAY_MODE && m.settlementReceipt?.countedAsLoss === true) return fail('match_expired');
       if (terminal(m)) return reply(m,true); // Durable replay does not inspect/release a newer match's lease.
@@ -641,6 +726,11 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         tx.set(matchRef,next); return reply(next);
       }
       let updates: Data = {}, receipt: Data;
+      // duel-rules-10 (ruleLeave): only until FIGHT! appeared.
+      const givenBack = c.operation === 'cancel' && m.state === 'issued' && m.duel?.mode === FIGHT_REPLAY_MODE && keepsLeftFights()
+        ? keepFight((await read(firestore.doc(freeLeavesPath(uid)))).data(), 'arena', { seed: m.duel.seed }) : undefined;
+      const leave: LeaveRuling = c.operation === 'cancel' && m.state === 'active' && m.duel?.mode === FIGHT_REPLAY_MODE && c[LEFT_BEFORE_FIGHT_FIELD] === true && nowMs <= m.expiresAtMs
+        ? await ruleLeave(async path => (await read(firestore.doc(path))).data(), uid, 'arena', { rulesId: m.duel.rulesId, sinceMs: m.startedAtMs, fightStartedAtMs: m.fightStartedAtMs, draw: { seed: m.duel.seed } }, nowMs) : { free: false };
       let nextState: Match['state'];
       let duelOutcome: DuelReceipt | undefined, progression: HolobotProgressionEntry[] | undefined;
       let fightVerdict: FightReplayVerdict | undefined, mismatch: Record<string, unknown> | undefined;
@@ -651,8 +741,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         updates[field] = before + m.entryReceipt.amount;
         receipt = {matchId:m.matchId,outcome:'cancelled_before_start',refunded:true,refund:{method:m.entryReceipt.method,amount:m.entryReceipt.amount,balanceBefore:before,balanceAfter:updates[field]},settlement:null,closedAtMs:nowMs};
         nextState = nowMs > m.expiresAtMs ? 'expired' : 'cancelled';
-      } else if (c.operation === 'cancel' && m.state === 'active' && m.duel?.mode === FIGHT_REPLAY_MODE && c[LEFT_BEFORE_FIGHT_FIELD] === true
-        && nowMs <= m.expiresAtMs && leftBeforeFightInWindow(m.startedAtMs, nowMs)) {
+      } else if (leave.free) {
         // no-loss-before-fight (Pak 2026-11-11): a LIVE match left during its countdown, claimed within the window of its start (when
         // the fight is handed to the stage): cancelled with NO loss and the entry refunded in full, as a cancel before start. No
         // losses, no cap count, no daily-mission count, HP ledger untouched. Later than the window: the after-start forfeit loss below.
@@ -679,9 +768,9 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
           else {
             fightVerdict = fightPre.verdict!;
             // The rival input-log rule: a verified WIN sooner than ARENA_MIN_WIN_MS_LIVE after start changes nothing and may be
-            // resent after retryAfterMs; a loss is never too fast.
+            // resent after retryAfterMs; a loss is never too fast. duel-rules-10 has no shortest win (liveWinFloorMs).
             const sinceStart = nowMs - m.startedAtMs;
-            const winWaitMs = liveWinWaitMs(fightVerdict.receipt.endTick, sinceStart, ARENA_MIN_WIN_MS_LIVE);
+            const winWaitMs = liveWinWaitMs(fightVerdict.receipt.endTick, sinceStart, liveWinFloorMs(fightVerdict.receipt.rulesId, ARENA_MIN_WIN_MS_LIVE));
             if (fightVerdict.receipt.winner === 'player' && winWaitMs > 0) throw new ArenaError('too_fast', winWaitMs);
           }
         }
@@ -704,7 +793,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         const vitals = settleVitals(profile,issued,[{holobotId:m.entrant.holobotId,currentHealth:finalHealth}],nowMs);
         if (duelOutcome || fightVerdict) {
           const payoutsRef = parentRef.collection('ledger').doc('cpuPayouts');
-          const paid = paidToday((await read(payoutsRef)).data(), nowMs);
+          const dayRaw = (await read(payoutsRef)).data(), paid = paidToday(dayRaw, nowMs);
           const withheld = paid >= ARENA_CPU_DAILY_PAYOUT_CAP ? 'daily_cap' as const : undefined;
           const fightOpponent = fightVerdict?.receipt.opponentFinal[0];
           const won = duelOutcome ? duelOutcome.winner === 'player' : fightVerdict!.receipt.winner === 'player';
@@ -717,12 +806,13 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
           const perf = fightVerdict && won && m.rules.winBonusCap !== undefined ? livePerformanceFromReceipt(fightVerdict.receipt) : {perfectDefenses:0,combosCompleted:0};
           const firstWinRef = firestore.doc(`${FIRST_WIN_COLLECTION}/${uid}`);
           const firstWin = !!fightVerdict && won && withheld === undefined && firstWinAvailable((await read(firstWinRef)).data(), nowMs);
+          m = withDayQuote(m,won,withheld === undefined,dayRaw,nowMs);
           const result = rewards(profile,m,{...c,combosCompleted:perf.combosCompleted,perfectDefenses:perf.perfectDefenses},nowMs,won,withheld,firstWin);
-          updates = withRankHealingReward(profile, result.updates);
+          updates = {...withRankHealingReward(profile, result.updates),...duelLessonUpdates(profile, fightVerdict?.lessonBits)};
           progression = result.progression;
           receipt = {matchId:m.matchId,outcome:result.outcome,refunded:false,settlement:result.settlement,report:{playerFinalHealth:finalHealth,opponentFinalHealth,combosCompleted:perf.combosCompleted,perfectDefenses:perf.perfectDefenses,
             ...(duelOutcome ? {resolverWinner:duelOutcome.winner} : {fightWinner:fightVerdict!.receipt.winner})},closedAtMs:nowMs};
-          if (withheld === undefined) tx.set(payoutsRef,{schemaVersion:ARENA_CPU_PAYOUTS_SCHEMA,day:utcDay(nowMs),paidSettles:paid+1});
+          if (withheld === undefined) tx.set(payoutsRef,payoutsAfter(dayRaw,paid,m,won,nowMs));
           if (firstWin) tx.set(firstWinRef, firstWinRecord('arena', m.matchId, nowMs));
           // server-rulings-1 ruling 4, as on the rival host: a verified WIN carries its plausibility read; a flagged one is also listed
           // for admins. Never refuses, never withholds.
@@ -748,14 +838,15 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
             combosCompleted: Math.min(c.combosCompleted, m.rules.maxPerformanceEvents, Math.floor(elapsedMs / ARENA_MS_PER_COMBO)),
             perfectDefenses: Math.min(c.perfectDefenses, m.rules.maxPerformanceEvents, Math.floor(elapsedMs / ARENA_MS_PER_PERFECT_DEFENSE))};
           const payoutsRef = parentRef.collection('ledger').doc('cpuPayouts');
-          const paid = paidToday((await read(payoutsRef)).data(), nowMs);
+          const dayRaw = (await read(payoutsRef)).data(), paid = paidToday(dayRaw, nowMs);
           const withheld = elapsedMs < ARENA_MIN_SETTLE_MS_CPU ? 'under_floor' : paid >= ARENA_CPU_DAILY_PAYOUT_CAP ? 'daily_cap' : undefined;
+          m = withDayQuote(m,won,withheld === undefined,dayRaw,nowMs);
           const result = rewards(profile,m,reported,nowMs,undefined,withheld);
           updates = withRankHealingReward(profile, result.updates); // #72 rank-tier Kit, moved off the closed legacy settle.
           progression = result.progression;
           recordAccountRepair(firestore,tx,uid,'arenaMatchHost.settle',result.repairs,nowMs);
           receipt = {matchId:m.matchId,outcome:result.outcome,refunded:false,settlement:result.settlement,report:{playerFinalHealth:c.playerFinalHealth,opponentFinalHealth:c.opponentFinalHealth,combosCompleted:reported.combosCompleted,perfectDefenses:reported.perfectDefenses},closedAtMs:nowMs};
-          if (withheld === undefined) tx.set(payoutsRef,{schemaVersion:ARENA_CPU_PAYOUTS_SCHEMA,day:utcDay(nowMs),paidSettles:paid+1});
+          if (withheld === undefined) tx.set(payoutsRef,payoutsAfter(dayRaw,paid,m,won,nowMs));
           nextState = 'settled';
         } else {
           // forfeit-is-loss (Pak 2026-11-11): cancelling a LIVE match after start is a loss (countedAsLoss), inside its TTL and past it
@@ -774,6 +865,8 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
       match(next,m.matchId);
       tx.update(userRef,updates);
       tx.set(matchRef,next);
+      if (leave.record) tx.set(firestore.doc(leave.record.path),leave.record.data);
+      if (givenBack) tx.set(firestore.doc(freeLeavesPath(uid)),givenBack);
       tx.set(parentRef,{...parent,open:false,closedAtMs:nowMs});
       // early-progression-1: refunding the free starter entry gives the account its free entry back.
       if (receipt.outcome === 'cancelled_before_start' && m.entryReceipt.starterFree === true)
@@ -819,13 +912,22 @@ export function settleArenaBracketRecord(profile:Data, raw:unknown, opponent:Dat
   return {updates,match:next,repairs:result.repairs};
 }
 
-/** A bound bracket can be abandoned using host-observed HP, including after expiry. */
-export function cancelArenaBracketRecord(profile:Data,raw:unknown,playerFinalHealth:number,nowMs:number) {
+/** A bound bracket can be abandoned using host-observed HP, including after expiry. `healthSinceMs` (a cup fought live, which may be open for
+ * a day): when the Holobot got that HP, so that it heals from there as it would have outside; null = no bout yet, the ledger stays as it is. */
+export function cancelArenaBracketRecord(profile:Data,raw:unknown,playerFinalHealth:number,nowMs:number,healthSinceMs?:number|null) {
   const m=match(raw,(raw as Match).matchId);
   if (!m.bracket || m.state!=='active') return fail('not_admitted');
   const issued:Vitals={[m.entrant.holobotId]:{currentHealth:m.entrant.currentHealth,maxHealth:m.entrant.maxHealth}};
   const holobotVitals=settleVitals(profile,issued,[{holobotId:m.entrant.holobotId,currentHealth:playerFinalHealth}],nowMs);
   const next:Match={...m,state:nowMs>m.expiresAtMs?'expired':'cancelled',closedAtMs:nowMs,settlementReceipt:{matchId:m.matchId,outcome:'forfeit',refunded:false,
     settlement:null,report:{playerFinalHealth},closedAtMs:nowMs,finalVitals:{[m.entrant.holobotId]:holobotVitals[m.entrant.holobotId]}}};
-  match(next,m.matchId);return {updates:{holobotVitals:commitVitals(profile.holobotVitals,holobotVitals,nowMs)},match:next};
+  match(next,m.matchId);
+  if (healthSinceMs===null) return {updates:{},match:next};
+  const written=commitVitals(profile.holobotVitals,holobotVitals,nowMs), id=m.entrant.holobotId;
+  if (healthSinceMs!==undefined) {
+    const max=holobotVitals[id].maxHealth, currentHealth=Math.min(max,playerFinalHealth), row={currentHealth,maxHealth:max,...(currentHealth<max?{hpUpdatedAt:healthSinceMs}:{})};
+    const stored=(profile.holobotVitals as Record<string,VitalsRow>)[id]; // never above what the ledger has by now
+    written[id]=effectiveHealth(row,nowMs)<effectiveHealth(stored,nowMs) ? row : stored;
+  }
+  return {updates:{holobotVitals:written},match:next};
 }

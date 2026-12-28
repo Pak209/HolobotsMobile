@@ -4,6 +4,8 @@ import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { db } from "../admin";
 import { HOLOBOT_NAMES } from "../lib/economy";
 import { buildLegendaryAscensionRaw } from "../lib/mintingEconomy";
+import { requireShownValue } from "../lib/shownValue";
+import { openTap } from "../economy/tapReceipts";
 
 /**
  * Redeems one Legendary Blueprint (the 0.1% gacha easter egg): the chosen
@@ -35,17 +37,20 @@ export const redeemLegendaryBlueprint = onCall(
         throw new HttpsError("not-found", "User profile not found.");
       }
 
+      const tap = await openTap<{ holobotName: string; outcome: "minted" | "ascended" | "converted"; wildcards?: number }>(transaction, uid, request.data, `legendary:${holobotName}`);
+      if (tap.earlier) return tap.earlier;
+      requireShownValue((request.data as { expectedLeft?: unknown }).expectedLeft, snapshot.data()?.legendaryBlueprints);
       const result = buildLegendaryAscensionRaw(snapshot.data() ?? {}, holobotName);
       if (result.outcome === "refused") {
         throw new HttpsError("failed-precondition", "No Legendary Blueprint available.");
       }
 
       transaction.set(userRef, withRankHealingReward(snapshot.data() ?? {},result.updates), { merge: true });
-      return {
+      return tap.keep({
         holobotName,
         outcome: result.outcome,
         ...(result.outcome === "converted" ? { wildcards: result.wildcards } : {}),
-      };
+      });
     });
   },
 );

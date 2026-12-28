@@ -3,6 +3,8 @@ import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { db } from "../admin";
 import { HOLOBOT_NAMES } from "../lib/economy";
 import { buildWildcardAssignRaw } from "../lib/referrals";
+import { requireShownValue } from "../lib/shownValue";
+import { openTap } from "../economy/tapReceipts";
 
 /** Converts wildcard blueprints 1:1 into a chosen Holobot's blueprints. */
 export const assignWildcardBlueprints = onCall(
@@ -12,7 +14,7 @@ export const assignWildcardBlueprints = onCall(
       throw new HttpsError("unauthenticated", "You must be signed in to assign blueprints.");
     }
 
-    const data = (request.data ?? {}) as { holobotName?: unknown; amount?: unknown };
+    const data = (request.data ?? {}) as { holobotName?: unknown; amount?: unknown; expectedLeft?: unknown };
     const holobotName = String(data.holobotName ?? "").trim().toUpperCase();
     const amount = Math.floor(Number(data.amount));
 
@@ -31,13 +33,16 @@ export const assignWildcardBlueprints = onCall(
         throw new HttpsError("not-found", "User profile not found.");
       }
 
+      const tap = await openTap<{ holobotName: string; amount: number; remaining: number }>(transaction, uid, request.data, `wildcards:${holobotName}:${amount}`);
+      if (tap.earlier) return tap.earlier;
+      requireShownValue(data.expectedLeft, snapshot.data()?.wildcardBlueprints);
       const result = buildWildcardAssignRaw(snapshot.data() ?? {}, holobotName, amount);
       if (!result) {
         throw new HttpsError("failed-precondition", "Not enough wildcard blueprints.");
       }
 
       transaction.set(userRef, result.updates, { merge: true });
-      return { holobotName, amount, remaining: result.updates.wildcardBlueprints };
+      return tap.keep({ holobotName, amount, remaining: result.updates.wildcardBlueprints });
     });
   },
 );

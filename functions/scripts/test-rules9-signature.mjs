@@ -212,11 +212,11 @@ test('D: syncMove survives a write by every other writer of the holobots array',
 // ------------------------------------------------------------------ E the rules-9 ask in every live host
 test('E: the ask: duel-rules-9 is a live ask and implies -8 / -7 / -6; anything else is not', () => {
   assert.equal(R9.RULES_SCHEMA_9_ID, 'duel-rules-9');
-  assert.deepEqual([...R9.LIVE_FIGHT_RULES_ASKS], ['duel-rules-6', 'duel-rules-7', 'duel-rules-8', 'duel-rules-9']);
+  assert.deepEqual([...R9.LIVE_FIGHT_RULES_ASKS], ['duel-rules-6', 'duel-rules-7', 'duel-rules-8', 'duel-rules-9', 'duel-rules-10']);
   assert.deepEqual(R9.rulesAskFlags('duel-rules-9'), { rules9: true, rules8: true, rules7: true, rules6: true });
   assert.deepEqual(R9.rulesAskFlags('duel-rules-8'), { rules9: false, rules8: true, rules7: true, rules6: true });
   assert.deepEqual(R9.rulesAskFlags(undefined), { rules9: false, rules8: false, rules7: false, rules6: false });
-  for (const bad of ['duel-rules-5', 'duel-rules-10', '', 9, null]) assert.equal(R9.isLiveFightRulesAsk(bad), false, String(bad));
+  for (const bad of ['duel-rules-5', 'duel-rules-11', '', 9, null]) assert.equal(R9.isLiveFightRulesAsk(bad), false, String(bad));
   assert.deepEqual([9, 8, 7, 6, null].map(l => R9.rulesAskLevel(R9.rulesAskForLevel(l).rules9 ? 'duel-rules-9' : R9.rulesAskForLevel(l).rules8 ? 'duel-rules-8' : R9.rulesAskForLevel(l).rules7 ? 'duel-rules-7' : R9.rulesAskForLevel(l).rules6 ? 'duel-rules-6' : undefined)), [9, 8, 7, 6, null]);
   assert.equal(F.RULES_SCHEMA_9, 'duel-rules-9', 'the copied sim (rules9.ts)');
   assert.equal(R9.RULES_SCHEMA_9_ID, F.RULES_SCHEMA_9);
@@ -296,7 +296,7 @@ test('E: rival host: the rules-9 ask issues duel-rules-9; the player carries its
   assert.notEqual(nine.input.ghostSignatures, true);
   const plain = await issueRival(bot('ACE', 20, { liveMoves: ranks(1) }), 'duel-rules-9');
   assert.equal(plain.input.player[0].signatureMove, undefined, 'nothing bought: no move');
-  await assert.rejects(issueRival(sigBot('ACE', 20), 'duel-rules-10'), /invalid_request/);
+  await assert.rejects(issueRival(sigBot('ACE', 20), 'duel-rules-11'), /invalid_request/);
   // end to end: issue -> a smart player's log -> the rival settle verifies it with the rules-9 core + rules-9 CPU brain
   const { recordFightLog, smartPlayer, verifyFightReplay } = await import('./lib/fight-replay-helpers.mjs');
   const rdb = fakeDb({ now: T0 }), uid = 'r9_rival_settle';

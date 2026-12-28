@@ -1,5 +1,7 @@
 import { FieldPath, Firestore, QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import { ARENA_MATCH_SCHEMA, ArenaError, transactArenaMatch } from './arenaMatchStore';
+import { CUP_LIVE_SCHEMA, CupLiveError } from '../story/cupLive';
+import { transactCupLive } from '../story/cupLiveStore';
 import { transactTournamentBracket } from '../story/tournamentBracketStore';
 import { StoryError } from '../story/storyFlags';
 
@@ -12,6 +14,8 @@ import { StoryError } from '../story/storyFlags';
  *   - an expired cup never started (state 'issued', no bracket): the Arena cancel -> full refund, state 'expired';
  *   - an expired cup with a bound bracket the player is still alive in: the bracket cancel -> forfeit at the bracket's HP,
  *     fee kept, state 'expired', bracket cancelled;
+ * - an expired cup fought live (match.bracket.live): the player's own `resume`, which closes what ran out -> forfeit, fee kept; when its
+ *     live record cannot be read, the bracket cancel on the bracket record beside it;
  *   - anything else (an old active cup with no bracket, a done or lost bracket, malformed docs): counted, never touched.
  * Both close transactions re-read and re-check everything themselves, so a run racing the player (or another run) closes once.
  * No firebase-functions import here, so the unit tests can load it; the schedule lives in cupLeaseSweepHost.ts.
@@ -151,6 +155,20 @@ async function sweepOne(db: Firestore, snap: QueryDocumentSnapshot, nowMs: numbe
     // Non-cup expired leases keep today's behaviour (the player's own cancel, or the live sweep on the next issue): counted only.
     if (match.tournament === undefined) { n.expiredNonCup++; return; }
     n.expiredCups++;
+    if (match.state === 'active' && plain(match.bracket) && match.bracket.live === true) {
+      if (!whole(match.expiresAtMs) || nowMs <= match.expiresAtMs + graceMs) { n.skipped++; return; }
+      n.toForfeit++;
+      if (!writes) return;
+      try {
+        const r = await transactCupLive(db, uid, { schemaVersion: CUP_LIVE_SCHEMA, operation: 'resume', matchId: parent.matchId }, nowMs);
+        if (r.alreadyProcessed === true) n.alreadyClosed++; else n.forfeited++;
+      } catch (e) {
+        if (!(e instanceof CupLiveError)) throw e;
+        await transactTournamentBracket(db, uid, { schemaVersion: 'arena-bracket-1', operation: 'cancel', matchId: parent.matchId }, nowMs, { closeLive: true });
+        n.forfeited++;
+      }
+      return;
+    }
     const bracket = plain(match.bracket) ? (await db.doc(`arenaBrackets/${uid}/brackets/${parent.matchId}`).get()).data() : undefined;
     const action = cupLeaseAction(parent, match, bracket, nowMs, graceMs);
     if (action === null) { n.skipped++; return; }

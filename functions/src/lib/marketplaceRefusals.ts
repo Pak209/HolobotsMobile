@@ -5,6 +5,9 @@
  */
 import { HttpsError, type FunctionsErrorCode } from "firebase-functions/v2/https";
 
+import { WILDCARD_PACK_COOLDOWN_MS } from "./economy";
+import { DAILY_PACK_ITEM_NAME, packDayOpensAt, rankSkipOpensAt, rewards79Enabled } from "./rewards79";
+
 export type MarketplaceRejectionCode =
   | "not_enough_holos"
   | "unknown_item"
@@ -52,6 +55,20 @@ export const QUANTITY_REFUSALS = {
   sequenceConflict: { rejectionCode: "sequence_conflict", httpsCode: "failed-precondition", message: "That request id was already used for a different purchase." },
   accountUnavailable: { rejectionCode: "unavailable", httpsCode: "failed-precondition", message: "Account data is unavailable." },
 } as const satisfies Record<string, MarketplaceRefusal>;
+
+/** rewards-79: a Rank Skip or a wildcard pack that is not sold yet, with when it is; null = it is, or it has no such rule. */
+export function limitedItemRefusal(profile: Record<string, unknown>, itemName: string, nowMs: number, accountSinceMs?: number): { refusal: MarketplaceRefusal; extra: { availableAtMs: number } } | null {
+  if (!rewards79Enabled()) return null;
+  const closed = (message: string, availableAtMs: number) => (availableAtMs > 0 ? { refusal: { rejectionCode: "on_cooldown", httpsCode: "failed-precondition", message } as const, extra: { availableAtMs } } : null);
+  if (itemName === "Rank Skip") {
+    const { availableAtMs, young } = rankSkipOpensAt(profile, nowMs, accountSinceMs);
+    return closed(young ? "The Rank Skip opens on day 8 of your account." : "One Rank Skip every 7 days.", availableAtMs);
+  }
+  const opens = packDayOpensAt(profile, nowMs);
+  // The weekly pack inside its 7 days keeps its own refusal: it is not sold again tomorrow.
+  if (itemName === WILDCARD_PACK_ITEM_NAME && Number(profile.lastWildcardPackAt || 0) + WILDCARD_PACK_COOLDOWN_MS > Math.max(opens, nowMs)) return null;
+  return itemName === DAILY_PACK_ITEM_NAME || itemName === WILDCARD_PACK_ITEM_NAME ? closed("One wildcard pack a day. Come back tomorrow.", opens) : null;
+}
 
 /**
  * Why `buildItemPurchaseUpdatesRaw` returned null, in the callable's existing order: short of Holos

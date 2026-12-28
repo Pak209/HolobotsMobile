@@ -425,6 +425,7 @@ export function advanceRealtimeExpedition(profile:Record<string,unknown>,origina
     // issue falls back as on those hosts (the client reads the issued rulesId). No ask (Unity, older phones) = the exact issue as
     // before: no live, no tempo, hpScaleLights 19 pinned.
     // duel-rules-9 = the rules-8 ask + the pace and move blocks; each squad bot carries its owner's equipped Signature, the beast never
+    // a duel-rules-10 ask gets the duel-rules-9 issue here: a pending expedition fight has no end time, so it must stay readable for older code
     const {rules9,rules8,rules7,rules6}=rulesAskFlags(c.fightRules);
     const chase=process.env.HOLOCITY_FIGHT_CHASE==='1',attrs=process.env.HOLOCITY_FIGHT_ATTRS==='1';
     const issue=buildFightReplayIssue({battleId:fightId,seed:createHash('sha256').update(`${run.privateSeed}:realtime:${at.id}`).digest('hex'),

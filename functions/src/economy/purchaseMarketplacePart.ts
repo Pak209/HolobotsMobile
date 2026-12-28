@@ -9,6 +9,7 @@ import { CUP_NAMES, partLockedBehind, partTierOpen } from "../lib/cupRewards";
 import { PART_TIER_REFUSALS, refusalError, REFUSALS } from "../lib/marketplaceRefusals";
 import { readStoryFlags, StoryError } from "../story/storyFlags";
 import { onboardingAfterEvent } from "../lib/onboarding";
+import { openTap } from "./tapReceipts";
 
 type PurchasePartResponse = {
   holosTokens: number;
@@ -54,6 +55,9 @@ export const purchaseMarketplacePart = onCall(async (request): Promise<PurchaseP
       throw refusalError(REFUSALS.profileMissing);
     }
 
+    const tap = await openTap<PurchasePartResponse>(transaction, uid, request.data, `part:${partId}`);
+    if (tap.earlier) return tap.earlier;
+
     requirePartTierOpen(snapshot.data() ?? {}, getMarketplacePartOffer(partId)!.price);
     const result = buildPartPurchaseUpdatesRaw(snapshot.data() ?? {}, partId);
     if (!result) {
@@ -63,10 +67,10 @@ export const purchaseMarketplacePart = onCall(async (request): Promise<PurchaseP
     // onboarding-host-1 (#72.3–#72.5): the first vendor purchase completes the market beat.
     transaction.set(userRef, { ...result.updates, ...onboardingAfterEvent(snapshot.data() ?? {}, "vendor_purchase", Date.now()) }, { merge: true });
 
-    return {
+    return tap.keep({
       holosTokens: Number(result.updates.holosTokens),
       part: result.part,
       price: result.price,
-    };
+    });
   });
 });

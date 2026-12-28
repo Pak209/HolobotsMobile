@@ -4,6 +4,8 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { loadLegacyCallable } from '../../Documentation/QA/2026-10-12-r4-arena-host/fixtures/load-legacy-callables.mjs';
+import { pinFlags } from './lib/flag-env.mjs';
+pinFlags({ HOLOCITY_REWARDS_79: undefined }); // these state today's numbers; test-rewards79.mjs states the others
 const require = createRequire(import.meta.url);
 if (!/^127\.0\.0\.1:\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST || '') || !process.env.GCLOUD_PROJECT?.startsWith('demo-')) {
   throw new Error('Loopback demo Firestore emulator required; production is forbidden');

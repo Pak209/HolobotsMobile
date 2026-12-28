@@ -1,5 +1,7 @@
-import { CHASE_SIDE_FIELDS, FightCore, STATE_FIGHTER_FIELDS, STATE_FIGHTER_FIELDS_4, STATE_HEADER_FIELDS, STATE_SIDE_FIELDS } from './core';
-import { ATTR_KEYS, CHASE_KEYS, GUARD_KEYS, SIM_VERSION_4, SIM_VERSION_5, SIM_VERSION_6, SIM_VERSION_7, STAMINA_KEYS, TEMPO_KEYS } from './rules';
+import { CHASE_SIDE_FIELDS, FIGHTER_JUMP_FIELDS, FIGHTER_PACE_FIELDS, FIGHTER_SIG_FIELDS, FightCore, KO_FIGHTER_FIELDS, STATE_FIGHTER_FIELDS, STATE_FIGHTER_FIELDS_4, STATE_HEADER_FIELDS, STATE_SIDE_FIELDS } from './core';
+import {
+  ATTR_KEYS, CHASE_KEYS, GUARD_KEYS, JUMP_KEYS, KO_KEYS, KO_ROW_KEYS, PACE_KEYS, PHASE_KEYS, SIM_VERSION_4, SIM_VERSION_5, SIM_VERSION_6, SIM_VERSION_7, SIM_VERSION_8, SIM_VERSION_9, STAMINA_KEYS, TEMPO_KEYS,
+} from './rules';
 import { FightRules } from './rules';
 
 /**
@@ -31,8 +33,8 @@ export function decodeState(bytes: Uint8Array, rules: FightRules): Record<string
   for (const k of STATE_HEADER_FIELDS) out[k] = take();
   for (let s = 0; s < 2; s++) for (const k of STATE_SIDE_FIELDS) out[`side${s}.${k}`] = take();
   // duel-sim-4 (duel-rules-5): every member carries syncAcc / evadeRolls / retreatChain after its duel-sim-3 fields
-  // (duel-sim-5 / -6 / -7 carry them too: rules-6 / rules-7 / rules-8 are rules-5 + tails)
-  const sim4 = [SIM_VERSION_4, SIM_VERSION_5, SIM_VERSION_6, SIM_VERSION_7].includes(b.toString('ascii', 0, 10));
+  // (duel-sim-5 to -9 carry them too: rules-6 to rules-10 are rules-5 + tails)
+  const sim4 = [SIM_VERSION_4, SIM_VERSION_5, SIM_VERSION_6, SIM_VERSION_7, SIM_VERSION_8, SIM_VERSION_9].includes(b.toString('ascii', 0, 10));
   for (const f of rules.fighters) {
     for (const k of STATE_FIGHTER_FIELDS) out[`${f.id}.${k}`] = take();
     if (sim4) for (const k of STATE_FIGHTER_FIELDS_4) out[`${f.id}.${k}`] = take();
@@ -70,6 +72,19 @@ export function decodeState(bytes: Uint8Array, rules: FightRules): Record<string
     for (const k of STAMINA_KEYS) out[`stamina.${k}`] = take();
     for (const f of rules.fighters) out[`${f.id}.winded`] = take();
   }
+  // duel-rules-9 / -10 tails, in state order: an ASCII tag, that block's own numbers, then every member's fields (rules.fighters order)
+  const tail = (name: string, own: readonly string[], members: readonly string[]) => {
+    const t = `fight-${name}-1`;
+    if (b.length - at < t.length || b.toString('ascii', at, at + t.length) !== t) return;
+    at += t.length;
+    for (const k of own) out[`${name}.${k}`] = take();
+    for (const f of rules.fighters) for (const k of members) out[`${f.id}.${k}`] = take();
+  };
+  tail('pace', PACE_KEYS, FIGHTER_PACE_FIELDS);
+  tail('sig', [], FIGHTER_SIG_FIELDS);
+  tail('phase', [...PHASE_KEYS, 'phase', 'meter', 'hitTick', 'specials'], []);
+  tail('jump', JUMP_KEYS, FIGHTER_JUMP_FIELDS);
+  tail('ko', [...KO_KEYS, 'koBy'], [...KO_ROW_KEYS.map(k => `row.${k}`), ...KO_FIGHTER_FIELDS]);
   if (at !== b.length) out.trailingBytes = b.length - at;
   return out;
 }

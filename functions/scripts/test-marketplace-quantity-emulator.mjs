@@ -4,6 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { pinFlags } from './lib/flag-env.mjs';
+pinFlags({ HOLOCITY_REWARDS_79: undefined }); // these state today's numbers; test-rewards79.mjs states the others
 const require = createRequire(import.meta.url);
 if (!process.env.FIRESTORE_EMULATOR_HOST) throw new Error('Emulator required; never run against production');
 process.env.GCLOUD_PROJECT ||= 'demo-holobots-market-quantity-tests';

@@ -1,5 +1,6 @@
 // DECISIONS #47 vendor catalog + Buddy Unit purchase domain tests (pure module).
 import test from 'node:test';
+import { bothRewards } from './lib/both-rewards.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
@@ -10,15 +11,15 @@ const NOW = Date.UTC(2026, 9, 3, 12, 0, 0);
 const inv = (light = 0, medium = 0, heavy = 0) => ({ light, medium, heavy });
 const profile = (extra = {}) => ({ holosTokens: 1000, arenaPassses: 2, gachaTickets: 3, energyRefills: 1, expBoosters: 0, rankSkips: 0, wildcardBlueprints: 5, parts: [{ name: 'Combat Mask', slot: 'head' }, { name: 'Combat Mask', slot: 'head' }], buddyUnits: inv(1, 2, 0), ...extra });
 
-test('marketplace catalog: every item, booster and Buddy Unit at the economy / data-module price, with its purchase call', () => {
+bothRewards(test, 'marketplace catalog: every item, booster and Buddy Unit at the economy / data-module price, with its purchase call', (R79) => {
   const c = V.buildCatalog(profile(), 'marketplace', NOW);
   assert.equal(c.schemaVersion, 'vendor-3'); assert.equal(c.vendorId, 'marketplace'); assert.equal(c.holosTokens, 1000);
   const healing = c.listings.filter(l => l.details.healFraction);
   assert.deepEqual(healing.map(l=>[l.listingId,l.price,l.details.healFraction]), [['item.emergency_patch',100,'0.25'],['item.repair_kit',250,'0.5'],['item.full_restore',600,'1']]);
   const items = c.listings.filter(l => l.kind === 'item' && !l.details.healFraction);
-  assert.deepEqual(items.map(l => l.displayName), E.MARKETPLACE_ITEM_NAMES);
+  assert.deepEqual(items.map(l => l.displayName), [...E.MARKETPLACE_ITEM_NAMES, ...(R79 ? ['Daily Wildcard Blueprints'] : [])]);
   for (const l of items) { assert.equal(l.price, E.getMarketplacePrice(l.displayName)); assert.deepEqual(l.purchase, { callable: 'purchaseMarketplaceItem', request: { itemName: l.displayName } }); }
-  assert.deepEqual(items.map(l => l.price), [50, 100, 200, 750, 5000, 300]);
+  assert.deepEqual(items.map(l => l.price), R79 ? [50, 100, 200, 750, 4000, 300, 2500] : [50, 100, 200, 750, 5000, 300]);
   const boosters = c.listings.filter(l => l.kind === 'booster');
   assert.deepEqual(Object.fromEntries(boosters.map(l => [l.details.packId, l.price])), E.MARKETPLACE_BOOSTER_PRICES);
   for (const l of boosters) { assert.deepEqual(l.purchase, { callable: 'purchaseMarketplaceBooster', request: { packId: l.details.packId } }); assert.equal(l.details.bonusItem, E.BOOSTER_ITEM_AWARD_MAP[l.details.packId]); }
@@ -27,7 +28,7 @@ test('marketplace catalog: every item, booster and Buddy Unit at the economy / d
   assert.deepEqual(buddy[0].purchase, { callable: 'purchaseBuddyUnit', request: { tierId: 'buddy_medium', requestId: '<client-generated>' } });
   assert.deepEqual(B.BUDDY_UNIT_PRICES_HOLOS, { medium: 300, heavy: 1500 });
   assert.equal(c.listings.some(l => l.kind === 'part' || l.kind === 'clothing'), false);
-  assert.deepEqual(c.listings.map(l => [l.listingId, l.affordable]).filter(([, a]) => !a).map(([id]) => id), ['item.rank_skip', 'buddy.heavy']);
+  assert.deepEqual(c.listings.map(l => [l.listingId, l.affordable]).filter(([, a]) => !a).map(([id]) => id), R79 ? ['item.rank_skip', 'item.daily_wildcard_blueprints', 'buddy.heavy'] : ['item.rank_skip', 'buddy.heavy']);
   assert.equal(new Set(c.listings.map(l => l.listingId)).size, c.listings.length);
 });
 
@@ -39,11 +40,11 @@ test('workshop catalog (every part tier open): every MARKETPLACE_PART_CATALOG pa
   assert.deepEqual(c.inventory, { arenaPasses: 2, gachaTickets: 3, energyRefills: 1, expBoosters: 0, rankSkips: 0, wildcardBlueprints: 5, parts: 2, buddyUnits: inv(1, 2, 0) });
 });
 
-test('weekly Wildcard pack: unavailable with its reopen time inside the cooldown, available after; quantity 5', () => {
+bothRewards(test, 'weekly Wildcard pack: unavailable with its reopen time inside the cooldown, available after; quantity 5', (R79) => {
   const day = 86400000;
   const w = c => c.listings.find(l => l.listingId === 'item.wildcard_blueprints');
   const shut = w(V.buildCatalog(profile({ lastWildcardPackAt: NOW - 3 * day }), 'marketplace', NOW));
-  assert.equal(shut.available, false); assert.equal(shut.availableAtMs, NOW - 3 * day + E.WILDCARD_PACK_COOLDOWN_MS); assert.equal(shut.quantity, 5);
+  assert.equal(shut.available, false); assert.equal(shut.availableAtMs, NOW - 3 * day + E.WILDCARD_PACK_COOLDOWN_MS); assert.equal(shut.quantity, R79 ? 8 : 5);
   const open = w(V.buildCatalog(profile({ lastWildcardPackAt: NOW - 8 * day }), 'marketplace', NOW));
   assert.equal(open.available, true); assert.equal(open.availableAtMs, 0);
 });

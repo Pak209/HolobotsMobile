@@ -23,6 +23,9 @@ export const CITY_SPOT_COOLDOWN_MS = 30 * 60 * 1000;
 /** Odds (server data): affinity 0 → 1 via the Pilot Link signal; at affinity 1 a Light Unit's chance is 0.35 + 0.35. */
 export const CITY_SPOT_CHANCE_BY_AFFINITY: readonly number[] = [0, 0.35];
 
+/** The toy that lies with each city encounter. */
+export const CITY_TOY_ID = 'city_link_signal';
+
 export type CityWildSpot = { spotId: string; holobotId: string; unityDistrict: string; x: number; z: number; districtId: CityDistrictId };
 const row = (spotId: string, holobotId: string, unityDistrict: string, x: number, z: number): CityWildSpot => ({ spotId, holobotId, unityDistrict, x, z, districtId: cityDistrictAt(x, z) });
 
@@ -60,7 +63,7 @@ export function citySpotEncounter(spot: CityWildSpot, cycle: number): Encounter 
     encounterId: spotEncounterId(spot.spotId, cycle), holobotId: spot.holobotId, affinityTier: 0, affinityMax: 1, captureOpen: true,
     chanceByAffinity: [...CITY_SPOT_CHANCE_BY_AFFINITY], ended: false,
     items: [
-      { itemId: 'city_link_signal', kind: 'affinity_toy', displayName: 'Pilot Link signal', modelKey: 'pilot_link_signal', remaining: 1, useAllowed: true, affinityGain: 1 },
+      { itemId: CITY_TOY_ID, kind: 'affinity_toy', displayName: 'Pilot Link signal', modelKey: 'pilot_link_signal', remaining: 1, useAllowed: true, affinityGain: 1 },
       { itemId: 'city_buddy_unit', kind: 'buddy_unit', displayName: 'Buddy Unit', modelKey: 'buddy_unit', remaining: 1, useAllowed: true, affinityGain: 0 },
     ],
   };

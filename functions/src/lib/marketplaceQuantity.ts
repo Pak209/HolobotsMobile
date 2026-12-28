@@ -17,8 +17,9 @@
  *
  * Pure module: no Firestore or Admin SDK access, safe to import from tests.
  */
-import { getMarketplacePrice, MARKETPLACE_ITEM_NAMES, WILDCARD_PACK_AMOUNT, WILDCARD_PACK_COOLDOWN_MS } from "./economy";
-import { MarketplaceRefusal, QUANTITY_REFUSALS, REFUSALS, WILDCARD_PACK_ITEM_NAME } from "./marketplaceRefusals";
+import { getMarketplacePrice, MARKETPLACE_ITEM_NAMES, WILDCARD_PACK_COOLDOWN_MS, wildcardPackAmount } from "./economy";
+import { DAILY_PACK_BOUGHT_FIELD, DAILY_PACK_ITEM_NAME, RANK_SKIP_BOUGHT_FIELD, rewards79Enabled } from "./rewards79";
+import { limitedItemRefusal, MarketplaceRefusal, QUANTITY_REFUSALS, REFUSALS, WILDCARD_PACK_ITEM_NAME } from "./marketplaceRefusals";
 import { ITEM_INVENTORY_FIELD, PURCHASE_REQUEST_ID } from "./vendors";
 
 export const MARKETPLACE_PURCHASE_SCHEMA = "marketplace-item-purchase-1";
@@ -107,10 +108,12 @@ export function buildQuantityPurchase(
   profile: Record<string, unknown>,
   command: QuantityPurchaseCommand,
   nowMs: number,
+  accountSinceMs?: number,
 ): { updates: Record<string, unknown>; reply: QuantityPurchaseReply; receipt: QuantityPurchaseReceipt } {
   const { itemName, quantity, requestId } = command;
-  if (!MARKETPLACE_ITEM_NAMES.includes(itemName)) throw new QuantityPurchaseRefusal(REFUSALS.unknownItem);
-  const stackable = MARKETPLACE_STACKABLE_ITEM_NAMES.includes(itemName);
+  const rewards79 = rewards79Enabled(), daily = rewards79 && itemName === DAILY_PACK_ITEM_NAME, rankSkip = itemName === "Rank Skip";
+  if (!MARKETPLACE_ITEM_NAMES.includes(itemName) && !daily) throw new QuantityPurchaseRefusal(REFUSALS.unknownItem);
+  const stackable = MARKETPLACE_STACKABLE_ITEM_NAMES.includes(itemName) && !(rewards79 && rankSkip);
   if (!stackable && quantity > 1) throw new QuantityPurchaseRefusal(QUANTITY_REFUSALS.notStackable);
 
   const field = ITEM_INVENTORY_FIELD[itemName];
@@ -120,8 +123,11 @@ export function buildQuantityPurchase(
   const price = unitPrice * quantity;
   const updates: Record<string, unknown> = {};
   let ownedAfter: number;
+  const closed = limitedItemRefusal(profile, itemName, nowMs, accountSinceMs);
+  if (closed) throw new QuantityPurchaseRefusal(closed.refusal, closed.extra);
 
-  if (stackable) {
+  if (stackable || rankSkip) {
+    if (rewards79 && rankSkip) updates[RANK_SKIP_BOUGHT_FIELD] = nowMs;
     if (owned + quantity > MARKETPLACE_STACK_CAP) {
       throw new QuantityPurchaseRefusal(QUANTITY_REFUSALS.overCap, {
         cap: MARKETPLACE_STACK_CAP,
@@ -132,10 +138,10 @@ export function buildQuantityPurchase(
     ownedAfter = owned + quantity;
   } else {
     // The weekly Wildcard pack (quantity 1): the legacy cooldown and grant, read strictly.
-    if (nowMs - readAmount(profile.lastWildcardPackAt) < WILDCARD_PACK_COOLDOWN_MS) throw new QuantityPurchaseRefusal(REFUSALS.wildcardCooldown);
-    ownedAfter = owned + WILDCARD_PACK_AMOUNT;
+    if (!daily && nowMs - readAmount(profile.lastWildcardPackAt) < WILDCARD_PACK_COOLDOWN_MS) throw new QuantityPurchaseRefusal(REFUSALS.wildcardCooldown);
+    ownedAfter = owned + wildcardPackAmount();
     if (!Number.isSafeInteger(ownedAfter)) throw new QuantityPurchaseRefusal(QUANTITY_REFUSALS.accountUnavailable);
-    updates.lastWildcardPackAt = nowMs;
+    updates[daily ? DAILY_PACK_BOUGHT_FIELD : "lastWildcardPackAt"] = nowMs;
   }
 
   if (holos < price) throw new QuantityPurchaseRefusal(REFUSALS.notEnoughHolos, { price, holosTokens: holos, shortfall: price - holos });

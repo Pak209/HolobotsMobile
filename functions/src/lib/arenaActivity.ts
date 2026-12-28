@@ -18,6 +18,17 @@ export function arenaOpen(raw: unknown): boolean {
   if (r.schemaVersion !== 'arena-healing-1' || typeof r.matchId !== 'string' || !r.matchId || typeof r.open !== 'boolean') throw new ActivityError();
   return r.open;
 }
+/**
+ * What a refusal says when a cup fought live (cup-live-1) holds the lease: it stays open up to a day, so the app offers to go on with it or
+ * to give it up. Read from the lease alone (arenaMatchStore writes `cup` at the entry, cupLiveStore `started`); undefined for every other
+ * Arena match, whose refusals are unchanged. Never throws: arenaOpen decides.
+ */
+export type CupRefusal = { reason: 'cup_open'; cup: { matchId: string; tournamentId: string; started: boolean; expiresAtMs: number } };
+export function cupRefusal(raw: unknown): CupRefusal | undefined {
+  const r = raw as { open?: unknown; matchId?: unknown; expiresAtMs?: unknown; cup?: { tournamentId?: unknown; started?: unknown } } | null | undefined;
+  if (r?.open !== true || typeof r.matchId !== 'string' || typeof r.expiresAtMs !== 'number' || typeof r.cup?.tournamentId !== 'string') return undefined;
+  return { reason: 'cup_open', cup: { matchId: r.matchId, tournamentId: r.cup.tournamentId, started: r.cup.started === true, expiresAtMs: r.expiresAtMs } };
+}
 export function duelOpen(raw: unknown): boolean {
   if (raw === undefined) return false;
   const r = record(raw);

@@ -1,5 +1,5 @@
 import { expeditionOpen } from '../lib/arenaActivity';
-import {ActivityError,arenaOpen,duelOpen} from "../lib/arenaActivity";
+import {ActivityError,arenaOpen,cupRefusal,duelOpen} from "../lib/arenaActivity";
 import {DUEL_SWITCH_LOCKOUT_MS} from "../duels/duelHealingHost";
 import {readHoloZoneRuns,HoloZoneError} from "../lib/holoZoneRuns";
 import {readOpenBattles} from "../lib/rivalLadder";
@@ -27,8 +27,9 @@ export async function transactDesktopItems(firestore:Firestore,uid:string,raw:un
   const user=await read(userRef),state=await read(stateRef),receipt=receiptRef?await read(receiptRef):null;
   if(!user.exists)throw new ItemError("unavailable");
   if(receipt?.exists){const saved=receipt.data()!;if(saved.identity!==identity)throw new ItemError("sequence_conflict");return {...saved.reply,alreadyProcessed:true};}
+  const accountSinceMs=user.createTime?.toMillis();
   const favorite=typeof state.data()?.favoriteId==="string"?state.data()!.favoriteId:null;
-  if(c.operation==="read")return itemSnapshot(user.data()!,favorite,now);
+  if(c.operation==="read")return itemSnapshot(user.data()!,favorite,now,accountSinceMs);
   if(c.operation==='buy'&&healingItem(c.itemId!)){const zoneLease=await tx.get(firestore.doc(`holoZoneRuns/${uid}`));if(expeditionOpen(zoneLease.data()))throw new ItemError('between_battles_only');}
   let useProfile=user.data()!;
   let duel:FirebaseFirestore.DocumentSnapshot|undefined,zone:FirebaseFirestore.DocumentSnapshot|undefined;
@@ -36,7 +37,7 @@ export async function transactDesktopItems(firestore:Firestore,uid:string,raw:un
    // #78: the Arena parent is read in the repair transaction, before any stock/HP/receipt write.
     // Receipt replays above are read-only and remain available while another activity owns the lease.
     const arena=await read(firestore.doc(`arenaMatches/${uid}`));
-    try{if(arenaOpen(arena.data()))throw new ItemError("arena_no_heal");}
+    try{if(arenaOpen(arena.data()))throw new ItemError("arena_no_heal",cupRefusal(arena.data()));}
     catch(e){if(e instanceof ActivityError)throw new ItemError("unavailable");throw e;}
    
    duel=await read(firestore.doc(`duelHealingRuns/${uid}`));zone=await read(firestore.doc(`holoZoneRuns/${uid}`));
@@ -55,7 +56,7 @@ export async function transactDesktopItems(firestore:Firestore,uid:string,raw:un
     const event={requestId:c.requestId,itemId:c.itemId,holobotId:c.holobotId,before:d.vitals[c.holobotId].currentHealth,after:repaired.result.currentHealth,usedAtMs:now};
     // onboarding-host-1 (#72.3–#72.5): a healing-item use completes the repair beat.
     tx.update(userRef,{...stock,...onboardingAfterEvent(user.data()!,'repair',now)});tx.set(duel.ref,{...d,vitals,heals:[...d.heals,event],switchLockedUntilMs:now+DUEL_SWITCH_LOCKOUT_MS});
-    const reply={...itemSnapshot({...user.data()!,...stock},favorite,now),result:{...repaired.result,kind:"duel_repair",runId:d.runId,switchLockedUntilMs:now+DUEL_SWITCH_LOCKOUT_MS}};
+    const reply={...itemSnapshot({...user.data()!,...stock},favorite,now,accountSinceMs),result:{...repaired.result,kind:"duel_repair",runId:d.runId,switchLockedUntilMs:now+DUEL_SWITCH_LOCKOUT_MS}};
     tx.create(receiptRef!,{identity,reply,createdAtMs:now});return reply;
    }
    if(open.length)throw new ItemError("between_battles_only");
@@ -67,7 +68,7 @@ export async function transactDesktopItems(firestore:Firestore,uid:string,raw:un
    // auto-heal-1: the observed in-run HP is the bot's HP now (stamped now, so the repair adds to it, not to older regen).
    useProfile={...useProfile,holobotVitals:{...useProfile.holobotVitals,[c.holobotId!]:{...ledger,currentHealth:c.currentHealth,hpUpdatedAt:now}}};
   }else if(c.currentHealth!==undefined)throw new ItemError("invalid_request");
-  let i=0;const r=applyItemCommand(useProfile,favorite,c,now,()=>draws[i++%draws.length]);
+  let i=0;const r=applyItemCommand(useProfile,favorite,c,now,()=>draws[i++%draws.length],accountSinceMs);
   if(zone && r.updates.holobotVitals){
    const runs=readHoloZoneRuns(zone.data());const active=runs.filter(x=>x.settlement===null&&x.closedAtMs===null&&now<=x.expiresAtMs);
    if(active.some(x=>x.healthSchema!=="rival-health-1"||!x.issuedVitals||!x.squad.includes(c.holobotId!)))throw new ItemError("health_unavailable");

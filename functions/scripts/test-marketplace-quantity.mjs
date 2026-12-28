@@ -3,6 +3,8 @@
 // marketplace-item-purchase-1 schema + frozen fixture. Pure modules only; the Firestore lifecycle is
 // test-marketplace-quantity-emulator.mjs.
 import test from 'node:test';
+import { bothRewards } from './lib/both-rewards.mjs';
+import { withFlags } from './lib/flag-env.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -19,7 +21,7 @@ const def = name => ajv.getSchema(`${schema.$id}#/definitions/${name}`);
 const [vRequest, vReply, vDetails, vReceipt] = ['request', 'reply', 'refusalDetails', 'receipt'].map(def);
 const fixture = require('./fixtures/marketplace-item-purchase-1/cases.json');
 
-const NOW = Date.UTC(2026, 9, 20, 12, 0, 0);
+const NOW = Date.UTC(2026, 9, 20, 12, 0, 0), DAILY = 'Daily Wildcard Blueprints';
 const DAY = 86400000;
 const STACKABLES = ['Arena Pass', 'Gacha Ticket', 'Energy Refill', 'EXP Booster', 'Rank Skip'];
 const profile = (extra = {}) => ({ holosTokens: 1e6, arenaPassses: 0, gachaTickets: 0, energyRefills: 0, expBoosters: 0, rankSkips: 0, wildcardBlueprints: 0, ...extra });
@@ -32,26 +34,27 @@ const refusedWith = (fn, rejectionCode, extra) => assert.throws(fn, e => {
 });
 const buy = (p, c, now = NOW) => Q.buildQuantityPurchase(p, c, now);
 
-test('stackables are every marketplace single item but the weekly Wildcard pack; limits 1-99, cap 999; vendor-3 listings unchanged', () => {
+bothRewards(test, 'stackables are every marketplace single item but the weekly Wildcard pack; limits 1-99, cap 999; vendor-3 listings unchanged', (R79) => {
   assert.deepEqual([...Q.MARKETPLACE_STACKABLE_ITEM_NAMES], STACKABLES);
   assert.deepEqual([...Q.MARKETPLACE_STACKABLE_ITEM_NAMES, 'Wildcard Blueprints'], E.MARKETPLACE_ITEM_NAMES);
   assert.deepEqual([Q.MARKETPLACE_QUANTITY_MIN, Q.MARKETPLACE_QUANTITY_MAX, Q.MARKETPLACE_STACK_CAP], [1, 99, 999]);
   assert.equal(Q.MARKETPLACE_PURCHASE_SCHEMA, 'marketplace-item-purchase-1');
   assert.deepEqual(schema.definitions.stackableItemName.enum, STACKABLES, 'schema stackable enum = host set');
-  assert.deepEqual(schema.definitions.itemName.enum, E.MARKETPLACE_ITEM_NAMES, 'schema item enum = host set');
+  assert.deepEqual(schema.definitions.itemName.enum, [...E.MARKETPLACE_ITEM_NAMES, DAILY], 'schema item enum = host set, and the pack only rewards-79 sells');
   for (const name of E.MARKETPLACE_ITEM_NAMES) assert.ok(V.ITEM_INVENTORY_FIELD[name], name);
   // The vendor-3 catalog is not part of this change: same listing request, and `quantity` there is units per purchase.
   const items = V.buildCatalog(profile(), 'marketplace', NOW).listings.filter(l => l.purchase.callable === 'purchaseMarketplaceItem');
-  assert.deepEqual(items.map(l => [l.displayName, l.quantity]), [...STACKABLES.map(n => [n, 1]), ['Wildcard Blueprints', 5]]);
+  assert.deepEqual(items.map(l => [l.displayName, l.quantity]), [...STACKABLES.map(n => [n, 1]), ['Wildcard Blueprints', R79 ? 8 : 5], ...(R79 ? [[DAILY, 8]] : [])]);
   for (const l of items) assert.deepEqual(l.purchase.request, { itemName: l.displayName });
 });
 
-test('price x quantity: one update debits unitPrice x quantity and raises the counter by quantity (every stackable, 1 / 2 / 50 / 99)', () => {
+bothRewards(test, 'price x quantity: one update debits unitPrice x quantity and raises the counter by quantity (every stackable, 1 / 2 / 50 / 99)', (R79) => {
   for (const name of STACKABLES) for (const quantity of [1, 2, 50, 99]) {
-    const field = V.ITEM_INVENTORY_FIELD[name];
+    const field = V.ITEM_INVENTORY_FIELD[name], single = R79 && name === 'Rank Skip';
+    if (single && quantity > 1) { refusedWith(() => buy(profile(), cmd(name, quantity)), 'not_stackable'); continue; }
     const r = buy(profile({ [field]: 7 }), cmd(name, quantity));
     const unit = E.getMarketplacePrice(name);
-    assert.deepEqual(r.updates, { holosTokens: 1e6 - unit * quantity, [field]: 7 + quantity }, `${name} x${quantity}`);
+    assert.deepEqual(r.updates, { holosTokens: 1e6 - unit * quantity, [field]: 7 + quantity, ...(single ? { lastRankSkipAt: NOW } : {}) }, `${name} x${quantity}`);
     assert.deepEqual(r.reply, { schemaVersion: 'marketplace-item-purchase-1', requestId: 'r1', itemName: name, quantity, unitPrice: unit, price: unit * quantity, holosTokens: 1e6 - unit * quantity, owned: 7 + quantity, alreadyProcessed: false });
     assert.ok(vReply(r.reply), JSON.stringify(vReply.errors));
   }
@@ -59,35 +62,36 @@ test('price x quantity: one update debits unitPrice x quantity and raises the co
   assert.deepEqual(Object.keys(buy(profile(), cmd('Arena Pass', 40)).updates).sort(), ['arenaPassses', 'holosTokens']);
 });
 
-test('inventory cap: owned + quantity may reach 999 but never pass it; over_cap carries cap/owned/maxQuantity and comes before funds', () => {
+bothRewards(test, 'inventory cap: owned + quantity may reach 999 but never pass it; over_cap carries cap/owned/maxQuantity and comes before funds', (R79) => {
   assert.equal(buy(profile({ gachaTickets: 994 }), cmd('Gacha Ticket', 5)).reply.owned, 999);
   assert.equal(buy(profile({ gachaTickets: 900 }), cmd('Gacha Ticket', 99)).reply.owned, 999);
   refusedWith(() => buy(profile({ gachaTickets: 995 }), cmd('Gacha Ticket', 5)), 'over_cap', { cap: 999, owned: 995, maxQuantity: 4 });
   refusedWith(() => buy(profile({ gachaTickets: 999 }), cmd('Gacha Ticket', 1)), 'over_cap', { cap: 999, owned: 999, maxQuantity: 0 });
   // A counter already above the cap (grants from other sources are not capped) reads maxQuantity 0, never negative.
   refusedWith(() => buy(profile({ rankSkips: 1200 }), cmd('Rank Skip', 1)), 'over_cap', { cap: 999, owned: 1200, maxQuantity: 0 });
-  refusedWith(() => buy(profile({ rankSkips: 990, holosTokens: 0 }), cmd('Rank Skip', 10)), 'over_cap', { cap: 999, owned: 990, maxQuantity: 9 });
+  if (R79) refusedWith(() => buy(profile({ rankSkips: 990, holosTokens: 0 }), cmd('Rank Skip', 10)), 'not_stackable');
+  else refusedWith(() => buy(profile({ rankSkips: 990, holosTokens: 0 }), cmd('Rank Skip', 10)), 'over_cap', { cap: 999, owned: 990, maxQuantity: 9 });
 });
 
-test('not enough Holos: exact funds buy to 0; one Holo short refuses with the host price / balance / shortfall', () => {
-  const exact = buy(profile({ holosTokens: 15000 }), cmd('Rank Skip', 3));
+bothRewards(test, 'not enough Holos: exact funds buy to 0; one Holo short refuses with the host price / balance / shortfall', (R79) => {
+  const [n, price] = R79 ? [1, 4000] : [3, 15000], exact = buy(profile({ holosTokens: price }), cmd('Rank Skip', n));
   assert.equal(exact.reply.holosTokens, 0); assert.equal(exact.updates.holosTokens, 0);
-  refusedWith(() => buy(profile({ holosTokens: 14999 }), cmd('Rank Skip', 3)), 'not_enough_holos', { price: 15000, holosTokens: 14999, shortfall: 1 });
+  refusedWith(() => buy(profile({ holosTokens: price - 1 }), cmd('Rank Skip', n)), 'not_enough_holos', { price, holosTokens: price - 1, shortfall: 1 });
   refusedWith(() => buy({}, cmd('Arena Pass', 2)), 'not_enough_holos', { price: 100, holosTokens: 0, shortfall: 100 });
   // A balance that covers ONE unit but not the total is short (the legacy single-unit check would have passed).
   refusedWith(() => buy(profile({ holosTokens: 750 }), cmd('EXP Booster', 2)), 'not_enough_holos', { price: 1500, holosTokens: 750, shortfall: 750 });
 });
 
-test('Wildcard pack: quantity 1 is the legacy grant (5 units, cooldown stamp); 2-99 not_stackable; inside 7 days on_cooldown', () => {
-  const w = buy(profile({ wildcardBlueprints: 5, lastWildcardPackAt: NOW - 8 * DAY }), cmd('Wildcard Blueprints', 1));
-  assert.deepEqual(w.updates, { lastWildcardPackAt: NOW, holosTokens: 1e6 - 300, wildcardBlueprints: 10 });
-  assert.equal(w.reply.owned, 10); assert.equal(w.reply.price, 300);
-  assert.equal(buy(profile(), cmd('Wildcard Blueprints', 1)).reply.owned, 5, 'never bought = open');
+bothRewards(test, 'Wildcard pack: quantity 1 is the legacy grant (5 units, cooldown stamp); 2-99 not_stackable; inside 7 days on_cooldown', (R79) => {
+  const pack = R79 ? 8 : 5, w = buy(profile({ wildcardBlueprints: 5, lastWildcardPackAt: NOW - 8 * DAY }), cmd('Wildcard Blueprints', 1));
+  assert.deepEqual(w.updates, { lastWildcardPackAt: NOW, holosTokens: 1e6 - 300, wildcardBlueprints: 5 + pack });
+  assert.equal(w.reply.owned, 5 + pack); assert.equal(w.reply.price, 300);
+  assert.equal(buy(profile(), cmd('Wildcard Blueprints', 1)).reply.owned, pack, 'never bought = open');
   for (const quantity of [2, 5, 99]) refusedWith(() => buy(profile(), cmd('Wildcard Blueprints', quantity)), 'not_stackable');
   refusedWith(() => buy(profile({ lastWildcardPackAt: NOW - 3 * DAY }), cmd('Wildcard Blueprints', 1)), 'on_cooldown');
   refusedWith(() => buy(profile({ lastWildcardPackAt: NOW - 3 * DAY }), cmd('Wildcard Blueprints', 2)), 'not_stackable', undefined);
   // The cap is a stackable rule: a large blueprint count does not block the weekly pack.
-  assert.equal(buy(profile({ wildcardBlueprints: 5000 }), cmd('Wildcard Blueprints', 1)).reply.owned, 5005);
+  assert.equal(buy(profile({ wildcardBlueprints: 5000 }), cmd('Wildcard Blueprints', 1)).reply.owned, 5000 + pack);
 });
 
 test('request validation: exactly {itemName, quantity integer 1-99, requestId}; the quantity path is chosen by the key alone', () => {
@@ -144,7 +148,16 @@ test('legacy single purchase untouched: no `quantity` = old builder and refusal 
   assert.equal(R.refusalError(R.QUANTITY_REFUSALS.overCap, { rejectionCode: 7 }).details.rejectionCode, 'over_cap', 'extra numbers never replace the code');
 });
 
-test('frozen fixture: requests, replies, ledger entries and refusal details validate; host invariants hold; known-bads are rejected', () => {
+bothRewards(test, 'what the host answers now keeps the schema: a purchase of every item, and each refusal with its numbers', (R79) => {
+  for (const name of [...E.MARKETPLACE_ITEM_NAMES, ...(R79 ? [DAILY] : [])]) { const r = buy(profile(), cmd(name, 1)); assert.ok(vReply(r.reply), `${name} ${JSON.stringify(vReply.errors)}`); assert.ok(vReceipt(r.receipt), name); }
+  const details = (extra, name) => { try { buy(profile(extra), cmd(name, 1)); } catch (e) { return R.refusalError(e.refusal, e.extra).details; } return assert.fail(name); };
+  const shut = [details({ lastWildcardPackAt: NOW - 3 * DAY }, 'Wildcard Blueprints'), details({ holosTokens: 0 }, 'Rank Skip'), details({}, 'Mystery Box')];
+  if (R79) shut.push(details({ lastRankSkipAt: NOW - DAY }, 'Rank Skip'), details({ lastDailyWildcardPackAt: NOW }, DAILY), details({ lastDailyWildcardPackAt: NOW }, 'Wildcard Blueprints')); else assert.equal(details({}, DAILY).rejectionCode, 'unknown_item');
+  for (const d of shut) assert.ok(vDetails(d), JSON.stringify([d, vDetails.errors])); if (R79) assert.deepEqual(shut.slice(3).map((d) => d.availableAtMs), [NOW + 6 * DAY, NOW + DAY / 2, NOW + DAY / 2]);
+});
+
+// The fixture is a record of the numbers without rewards-79.
+test('frozen fixture: requests, replies, ledger entries and refusal details validate; host invariants hold; known-bads are rejected', () => withFlags({ HOLOCITY_REWARDS_79: undefined }, () => {
   assert.equal(fixture.schemaVersion, 'marketplace-item-purchase-1'); assert.equal(fixture.nowMs, NOW);
   assert.deepEqual(fixture.rules, { quantityMin: 1, quantityMax: 99, stackCap: 999, stackableItemNames: STACKABLES, ledgerEntryPath: 'vendorPurchases/{uid}/marketplaceItems/{requestId}' });
   const cases = Object.entries(fixture.cases);
@@ -181,7 +194,7 @@ test('frozen fixture: requests, replies, ledger entries and refusal details vali
     ['Wildcard x2', { itemName: 'Wildcard Blueprints', quantity: 2, requestId: 'r' }], ['client price', { itemName: 'Arena Pass', quantity: 2, requestId: 'r', price: 1 }],
     ['no requestId', { itemName: 'Arena Pass', quantity: 2 }], ['legacy shape', { itemName: 'Arena Pass' }],
   ]) assert.equal(vRequest(bad), false, label);
-});
+}));
 
 test('fixture is reproducible from the host code (regenerate on any ruling change)', async () => {
   const { execFileSync } = await import('node:child_process'), { mkdtempSync, rmSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { join } = await import('node:path');

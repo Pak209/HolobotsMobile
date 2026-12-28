@@ -3,7 +3,7 @@ import {Firestore} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
 import {db} from '../admin';
 import {readTravelSquad} from '../acquisition/captureOwnership';
-import {arenaOpen,duelOpen} from '../lib/healingGuards';
+import {arenaOpen,cupRefusal,duelOpen,healRefusalDetails} from '../lib/healingGuards';
 import {RepairError} from '../lib/repairItems';
 import {typedReason} from '../lib/typedReason';
 import {requireLivingVitals} from '../lib/rivalHealth';
@@ -55,7 +55,7 @@ export async function transactWorkshopHeal(firestore:Firestore,uid:string,raw:un
   const user=await read(userRef),receipt=await read(receiptRef);
   if(!user.exists)throw new RepairError('unavailable');if(receipt.exists)return {...receipt.data()!.reply,alreadyProcessed:true};
   const arena=await read(arenaRef),duel=await read(duelRef),rival=await read(rivalRef),zone=await read(zoneRef),daily=await read(dailyRef);
-  if(arenaOpen(arena.data()))throw new RepairError('arena_no_heal');
+  if(arenaOpen(arena.data()))throw new RepairError('arena_no_heal',cupRefusal(arena.data()));
   if(expeditionOpen(zone.data())||duelOpen(duel.data())||Object.keys(readOpenBattles(rival.data(),now)).length||readHoloZoneRuns(zone.data()).some(r=>r.settlement===null&&r.closedAtMs===null&&now<=r.expiresAtMs))throw new RepairError('battle_open');
   const profile=user.data()!;requireLivingVitals(profile,[],now);const squad=readTravelSquad(profile).holobotIds;if(!squad.length)throw new RepairError('no_squad');
   const combatants=buildPlayerCombatants(profile,squad);if(combatants.length!==squad.length)throw new RepairError('health_unavailable');
@@ -72,5 +72,5 @@ export const workshopHealHost=onCall(async request=>{
  if(!request.auth)throw new HttpsError('unauthenticated','Sign in to heal.');
  if(request.auth.token?.holoServer===true)throw new HttpsError('permission-denied','server_not_allowed');
  try{return isWorkshopStatusRequest(request.data)?await readWorkshopHealStatus(db,request.auth.uid):await transactWorkshopHeal(db,request.auth.uid,request.data);}
- catch(e){const reason=typedReason(e);if(reason===null)throw e;throw new HttpsError('failed-precondition',reason,{...(e instanceof WorkshopDailyError?e.detail:{}),rejectionCode:reason});}
+ catch(e){const reason=typedReason(e);if(reason===null)throw e;throw new HttpsError('failed-precondition',reason,{...(e instanceof WorkshopDailyError?e.detail:{}),...healRefusalDetails(e),rejectionCode:reason});}
 });

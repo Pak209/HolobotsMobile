@@ -113,3 +113,9 @@ export function pvpErrorCode(error: PvpError | RivalError): 'invalid-argument' |
   if (c === 'no_attempts_left' || c === 'list_expired' || c === 'too_many_open' || c === 'activity_conflict' || c === 'rival_cooldown' || c === 'squad_required') return 'failed-precondition';
   return 'unavailable';
 }
+/** Its details: the wait; or what a knocked out squad (ko-return-25), an open battle or an open live cup is refused with. */
+export function pvpErrorDetails(error: PvpError | RivalError): Record<string, unknown> {
+  if (!(error instanceof RivalError)) return { rejectionCode: error.code };
+  if (error.retryAfterMs !== undefined) return { rejectionCode: error.code, retryAfterMs: error.retryAfterMs };
+  return { ...(['holobot_ko', 'too_many_open', 'activity_conflict'].includes(error.code) ? error.detail ?? {} : {}), rejectionCode: error.code };
+}

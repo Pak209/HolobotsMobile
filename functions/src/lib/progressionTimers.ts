@@ -25,6 +25,7 @@
  *
  * Pure module: no firebase imports, safe to import from tests.
  */
+import { rewards79Enabled } from "./rewards79";
 import {
   getHolobotPowerScore,
   getQuestEconomy,
@@ -73,6 +74,8 @@ export type QuestTimer = {
   energyCost: number;
   startedAtMs: number;
   endsAtMs: number;
+  /** Started under rewards-79: it pays those numbers, whatever the switch says by then. */
+  rewards79?: true;
 };
 
 export type TrainingTimer = {
@@ -107,6 +110,8 @@ export type ClaimedRun = {
   claimedAtMs: number;
   /** Quests only: the outcome rolled at the claim (the replay receipt). */
   succeeded?: boolean;
+  /** Quests only: paid by the rewards-79 numbers. */
+  rewards79?: true;
 };
 
 export type ProgressionTimers = {
@@ -144,7 +149,7 @@ function questTimer(raw: unknown, id: string): QuestTimer {
     || typeof raw.questId !== "string" || !getQuestEconomy(raw.questId)
     || typeof raw.holobotName !== "string" || !raw.holobotName
     || !whole(raw.holobotPower) || raw.holobotPower > MAX_CLAIMED_HOLOBOT_POWER
-    || !whole(raw.energyCost) || !whole(raw.startedAtMs) || !whole(raw.endsAtMs)
+    || !whole(raw.energyCost) || !whole(raw.startedAtMs) || !whole(raw.endsAtMs) || (raw.rewards79 !== undefined && raw.rewards79 !== true)
     || raw.endsAtMs !== raw.startedAtMs + minutes(getQuestEconomy(raw.questId)!.durationMinutes)) return fail("unavailable");
   return raw as QuestTimer;
 }
@@ -194,6 +199,7 @@ function claimedRun(raw: unknown): ClaimedRun {
     || !(raw.kind === "quest" ? getQuestEconomy(raw.subject) : getTrainingCourseEconomy(raw.subject))
     || typeof raw.holobotName !== "string" || raw.holobotName !== raw.holobotName.trim().toUpperCase()
     || !whole(raw.startedAtMs) || !whole(raw.claimedAtMs)
+    || (raw.rewards79 !== undefined && (raw.rewards79 !== true || raw.kind !== "quest"))
     || (raw.kind === "quest" ? typeof raw.succeeded !== "boolean" : raw.succeeded !== undefined)) return fail("unavailable");
   return raw as ClaimedRun;
 }
@@ -264,14 +270,14 @@ export function buildQuestStart(profile: Data, raw: unknown, nowMs: number) {
     if (existing.questId !== c.questId || existing.holobotName.toUpperCase() !== c.holobotName.trim().toUpperCase()) return fail("request_conflict");
     return { alreadyProcessed: true, run: existing, updates: null };
   }
-  const quest = getQuestEconomy(c.questId!) ?? fail("unknown_quest");
+  const rewards79 = rewards79Enabled(), quest = getQuestEconomy(c.questId!, rewards79) ?? fail("unknown_quest");
   const holobot = ownedHolobot(profile, c.holobotName);
   const runs = Object.values(timers.quests);
   if (runs.some((r) => r.holobotName.toUpperCase() === holobot.name.toUpperCase())) return fail("holobot_busy");
   if (runs.length >= MAX_ACTIVE_QUESTS) return fail("quest_slots_full");
   const dailyEnergy = energy(profile, quest.energyCost);
   const holobotPower = Math.min(MAX_CLAIMED_HOLOBOT_POWER, Math.max(0, getHolobotPowerScore(holobot as { name: string })));
-  const run: QuestTimer = { runId, questId: quest.id, holobotName: holobot.name, holobotPower, energyCost: quest.energyCost, startedAtMs: nowMs, endsAtMs: nowMs + minutes(quest.durationMinutes) };
+  const run: QuestTimer = { runId, questId: quest.id, holobotName: holobot.name, holobotPower, energyCost: quest.energyCost, startedAtMs: nowMs, endsAtMs: nowMs + minutes(quest.durationMinutes), ...(rewards79 ? { rewards79 } : {}) };
   questTimer(run, runId);
   const rewardSystem = rewardSystemOf(profile);
   const display = { id: runId, questId: quest.id, holobotName: holobot.name, holobotPower, rewards: quest.rewards,
@@ -406,11 +412,11 @@ export function resolveQuestClaim(profile: Data, questRunId: string, nowMs: numb
     const { [questRunId]: _claimed, ...rest } = timers.quests;
     const nextTimers = { ...timers, quests: rest };
     return {
-      record: { id: run.runId, questId: run.questId, holobotName: run.holobotName, holobotPower: run.holobotPower },
+      record: { id: run.runId, questId: run.questId, holobotName: run.holobotName, holobotPower: run.holobotPower, ...(run.rewards79 ? { rewards79: true } : {}) },
       source: "host",
       timerUpdates: { [PROGRESSION_TIMERS_FIELD]: nextTimers },
       nextTimers,
-      claim: { kind: "quest", source: "host", runId: run.runId, subject: run.questId, holobotName: run.holobotName.trim().toUpperCase(), startedAtMs: run.startedAtMs },
+      claim: { kind: "quest", source: "host", runId: run.runId, subject: run.questId, holobotName: run.holobotName.trim().toUpperCase(), startedAtMs: run.startedAtMs, ...(run.rewards79 ? { rewards79: true } : {}) },
     };
   }
   const rewardSystem = rewardSystemOf(profile);

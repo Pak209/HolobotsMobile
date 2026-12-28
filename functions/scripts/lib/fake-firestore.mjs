@@ -38,6 +38,7 @@ export function fakeDb(clock = { now: 0 }) {
         async get(ref) { if (writes.length) throw new Error(`read after write: ${ref.path}`); return ref.kind === 'doc' ? snap(ref.path) : ref.run(); },
         set(ref, data) { writes.push(() => docs.set(ref.path, { data: structuredClone(data), createdAtMs: docs.get(ref.path)?.createdAtMs ?? clock.now })); },
         create(ref, data) { if (docs.has(ref.path)) throw new Error('exists'); writes.push(() => docs.set(ref.path, { data: structuredClone(data), createdAtMs: clock.now })); },
+        delete(ref) { writes.push(() => docs.delete(ref.path)); },
         update(ref, data) { if (!docs.has(ref.path)) throw new Error('missing'); writes.push(() => { const row = docs.get(ref.path); row.data = { ...row.data, ...structuredClone(data) }; }); },
       };
       const out = await fn(tx);

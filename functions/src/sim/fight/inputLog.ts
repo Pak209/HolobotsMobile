@@ -33,9 +33,9 @@ export type FightTickRecord = {
 export function idleRecord(): FightTickRecord {
   return { moveX: 0, moveZ: 0, guard: false, press: Press.None, stepX: 0, stepZ: 0, specialTier: 0, deploy: NO_PICK, target: NO_PICK };
 }
-/** duel-rules-9 test bed: the highest press code a log of this rules id may carry (Jump on duel-rules-9, else DoubleTap). */
+/** The highest press code a log of this rules id may carry (Jump on duel-rules-9 and duel-rules-10, else DoubleTap). */
 export function maxPressFor(rulesId: string | null | undefined): number {
-  return typeof rulesId === 'string' && (rulesId === 'duel-rules-9' || rulesId.startsWith('duel-rules-9:')) ? Press.Jump : Press.DoubleTap;
+  return typeof rulesId === 'string' && /^duel-rules-(?:9|10)(?::|$)/.test(rulesId) ? Press.Jump : Press.DoubleTap;
 }
 /** FightTickRecord.Check (maxPress: DoubleTap, or Jump for a duel-rules-9 test-bed log). */
 export function checkRecord(r: FightTickRecord, maxPress: number = Press.DoubleTap): void {

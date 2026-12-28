@@ -1,6 +1,7 @@
 // arena-match-1 resolver path (plan + send) and battle-progression-1. Runs on the in-memory Firestore double by default
 // (npm test) and on the Firestore emulator when FIRESTORE_EMULATOR_HOST + a demo- project are set.
 import test from 'node:test';
+import { bothRewards } from './lib/both-rewards.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fakeDb } from './lib/fake-firestore.mjs';
@@ -59,7 +60,7 @@ test('opt-in issue pins the fight and serves the public duel block; the seed is 
   assert.ok(Number.isSafeInteger(m.duel.input.seed)); assert.equal(m.duel.input.player[0].tier, 0);
 });
 
-test('settle resolves on the server: outcome, HP, rewards and receipt come from the resolver; a replay pays nothing', async () => {
+bothRewards(test, 'settle resolves on the server: outcome, HP, rewards and receipt come from the resolver; a replay pays nothing', async (R79) => {
   const uid = await setup(), i = await started(uid), m = await record(uid, i.matchId), before = await user(uid);
   const expected = R.resolveDuel({ ...m.duel.input, playerIntents: PLAN });
   assert.equal(expected.winner, 'player');
@@ -70,7 +71,7 @@ test('settle resolves on the server: outcome, HP, rewards and receipt come from 
   const after = await user(uid);
   assert.equal(after.holobotVitals.ace.currentHealth, expected.playerFinal[0].currentHealth, 'HP is the resolver\'s');
   assert.equal(after.holosTokens, before.holosTokens + m.rules.holos, 'payout unchanged');
-  assert.equal(after.blueprints.hare, m.rules.blueprints);
+  assert.deepEqual([m.rules.blueprints, after.blueprints.hare], R79 ? [1, 2] : [5, 5], 'quoted at the entry, paid for the first win of the day');
   assert.equal(s.match.settlementReceipt.settlement.exp, m.rules.exp, 'no client-reported performance bonus');
   assert.equal(s.progression[0].expGained, m.rules.exp);
   assert.equal((await db.doc(`arenaMatches/${uid}/ledger/cpuPayouts`).get()).data().paidSettles, 1, 'counts toward the daily cap');
