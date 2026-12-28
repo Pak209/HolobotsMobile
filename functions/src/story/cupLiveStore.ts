@@ -4,6 +4,7 @@
  * arenaBrackets/{uid}/live/{matchId} = the state; .../bouts/{battleId} = the fight block and, once settled, the receipt.
  * The match is closed only by the bracket's own two helpers: one pay, today's quote, the prize after it.
  */
+import { logUnreadableFight, unreadableFight } from '../lib/unreadableFight';
 import { randomBytes } from 'node:crypto';
 import { DocumentReference, Firestore } from 'firebase-admin/firestore';
 import { ArenaError, cancelArenaBracketRecord, readArenaMatchRecord, settleArenaBracketRecord } from '../arena/arenaMatchStore';
@@ -65,6 +66,21 @@ function closeMatch(profile: Data, m: Data, s: CupLiveState, nowMs: number): { u
   return settleArenaBracketRecord(profile, m, { ...rival.fighter, level: m.opponent.level, name: rival.holobotId.toUpperCase() }, end.playerHealth, end.opponentHealth, end.won, nowMs);
 }
 
+/** An open bout whose fight cannot be read any more (lib/unreadableFight) is given back, as one left before FIGHT!; the cup goes on. */
+async function releaseUnreadableBout(db: Firestore, liveRef: DocumentReference, nowMs: number): Promise<void> {
+  const pre = (await liveRef.get()).data(), battleId = pre?.open?.battleId;
+  if (typeof battleId !== 'string' || !battleId || !(nowMs <= pre!.expiresAtMs)) return;
+  const duel = (await liveRef.collection('bouts').doc(battleId).get()).data()?.duel;
+  if (!unreadableFight(duel)) return;
+  const done = await db.runTransaction(async tx => {
+    const s = readCupLive((await tx.get(liveRef)).data());
+    if (s.open?.battleId !== battleId) return false;
+    tx.set(liveRef, giveBackBout(s));
+    return true;
+  });
+  if (done) logUnreadableFight('cup', battleId, duel);
+}
+
 export async function transactCupLive(db: Firestore, uid: string, raw: unknown, nowMs = Date.now(), options: CupLiveOptions = {}) {
   const c = validateCupLiveCommand(raw);
   if (!Number.isSafeInteger(nowMs) || nowMs < 0) throw new CupLiveError('invalid_request');
@@ -73,6 +89,7 @@ export async function transactCupLive(db: Firestore, uid: string, raw: unknown, 
   const userRef = db.doc(`users/${uid}`), leaseRef = db.doc(`arenaMatches/${uid}`), matchRef = db.doc(`arenaMatches/${uid}/matches/${c.matchId}`);
   const liveRef = db.doc(`arenaBrackets/${uid}/live/${c.matchId}`), bracketRef = db.doc(`arenaBrackets/${uid}/brackets/${c.matchId}`), boutRef = (id: string) => liveRef.collection('bouts').doc(id);
   try {
+    await releaseUnreadableBout(db, liveRef, nowMs);
     const pre = await preVerify(liveRef, c);
     const out = await db.runTransaction(async tx => {
       const read = await firstRead(tx, [userRef, matchRef, leaseRef, liveRef]);

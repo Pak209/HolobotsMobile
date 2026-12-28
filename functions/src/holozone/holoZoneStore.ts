@@ -1,3 +1,4 @@
+import { logUnreadableFight, unreadableFight } from '../lib/unreadableFight';
 import { dailyWinsDoc, dailyWinsPath, rewards79Enabled, winsToday } from '../lib/rewards79';
 import { ActivityError, cupRefusal, expeditionOpen, leaseHolder } from '../lib/arenaActivity';
 import {withRankHealingReward} from "../lib/rankHealingReward";
@@ -103,20 +104,24 @@ const liveUnclosed = (r: HoloZoneRunRecord) => r.settlement === null && r.closed
  * request's own transaction, each live run left unplayed past its 2 h TTL is closed as the forfeit's loss: closedBy 'expired',
  * closedAtMs = its expiry, the zone cooldown from the expiry (so already over), nothing paid, HP as issued. Counted once: a closed run
  * is never swept again. Plain and plan-and-send runs are never touched (their expiry stays silent). One read when nothing is stale.
+ * A live run this server cannot read any more closes at once without a loss or a cooldown, whatever its age (lib/unreadableFight).
  */
 async function sweepExpiredLiveRuns(db: Firestore, uid: string, nowMs: number): Promise<void> {
   const runsRef = db.doc(`holoZoneRuns/${uid}`);
-  const stale = (runs: HoloZoneRunRecord[]) => runs.filter(r => liveUnclosed(r) && nowMs > r.expiresAtMs);
+  const dead = (r: HoloZoneRunRecord) => unreadableFight(r.duel);
+  const stale = (runs: HoloZoneRunRecord[]) => runs.filter(r => liveUnclosed(r) && (nowMs > r.expiresAtMs || dead(r)));
   try { if (!stale(readHoloZoneRuns((await runsRef.get()).data())).length) return; } catch { return; } // malformed: ruled by the request
-  await db.runTransaction(async tx => {
+  const lost = await db.runTransaction(async tx => {
     const ledger = (await tx.get(runsRef)).data();
     const runs = readHoloZoneRuns(ledger), expired = stale(runs);
-    if (!expired.length) return;
+    if (!expired.length) return [];
     let lastSettled = readHoloZoneLastSettled(ledger, runs);
-    for (const r of expired) lastSettled = holoZoneLastSettledAfterExpiry(lastSettled, r.zoneId, r.expiresAtMs, nowMs);
+    for (const r of expired) if (!dead(r)) lastSettled = holoZoneLastSettledAfterExpiry(lastSettled, r.zoneId, r.expiresAtMs, nowMs);
     const ids = new Set(expired.map(r => r.runId));
-    tx.set(runsRef, { ...ledger, schemaVersion: HOLOZONE_RECORD_SCHEMA, runs: runs.map(r => ids.has(r.runId) ? { ...r, closedAtMs: r.expiresAtMs, closedBy: 'expired' as const } : r), [HOLOZONE_LAST_SETTLED_FIELD]: lastSettled });
+    tx.set(runsRef, { ...ledger, schemaVersion: HOLOZONE_RECORD_SCHEMA, runs: runs.map(r => ids.has(r.runId) ? { ...r, closedAtMs: Math.min(nowMs, r.expiresAtMs), closedBy: dead(r) ? LEFT_BEFORE_FIGHT_CLOSED_BY : 'expired' as const } : r), [HOLOZONE_LAST_SETTLED_FIELD]: lastSettled });
+    return expired.filter(dead);
   });
+  for (const r of lost) logUnreadableFight('court', r.runId, r.duel);
 }
 export async function transactHoloZoneRun(db: Firestore, uid: string, raw: unknown, nowMs: number = Date.now(), newRunId: () => string = randomUUID, options: HoloZoneRunOptions = {}) {
   const command = validateHoloZoneCommand(raw);

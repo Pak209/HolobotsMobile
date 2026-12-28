@@ -32,6 +32,7 @@
  * State (server-only, default-denied by firestore.rules): wildDuels/{uid} {open, progress{holobotId:{failedWins,...}}},
  * wildDuels/{uid}/duels/{battleId}, wildDuels/{uid}/requests/{requestId}. The CPU brain and the sim are untouched.
  */
+import { logUnreadableFight, unreadableFight } from '../lib/unreadableFight';
 import { createHash, randomBytes } from 'node:crypto';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
@@ -178,22 +179,41 @@ function closeDuel(d: DuelDoc, closedBy: string, nowMs: number, extra: Data = {}
   return { ...d, state: 'closed', closedAtMs: nowMs, closedBy, ...(closedBy === LEFT_BEFORE_FIGHT_CLOSED_BY ? { unitReturned: true } : {}), ...extra };
 }
 
-/** Any open duel past its life closes as a loss ('expired') on the next touch. */
-async function sweepExpired(store: Firestore, uid: string, nowMs: number) {
+/** The Unit and the toy of a duel that never counted come back (its writes; `session` was read before). */
+function giveBack(store: Firestore, tx: Transaction, uid: string, d: DuelDoc, profile: Data, session: Session | undefined) {
+  const toySession = d.toyId ? withToy(session, d.encounterId, 1) : null;
+  if (toySession) tx.set(store.doc(`wildEncounterSessions/${uid}`), toySession);
+  const { units, updates } = readUnits(profile);
+  tx.update(store.doc(`users/${uid}`), { ...updates, [BUDDY_UNITS_FIELD]: { ...withTierDelta(units, d.tier, 1) } });
+}
+
+/** Any open duel past its life closes as a loss ('expired') on the next touch; one this server cannot read any more closes at once without
+ * one, whatever its age (lib/unreadableFight). A quote only looks for the second kind. */
+async function sweepOpenDuel(store: Firestore, uid: string, nowMs: number, onlyUnreadable = false) {
   const stateRef = store.doc(`wildDuels/${uid}`);
   let open: string | null;
   try { open = stateOf((await stateRef.get()).data()).open; } catch { return; }
   if (!open) return;
   const duelRef = store.doc(`wildDuels/${uid}/duels/${open}`);
   const pre = (await duelRef.get()).data();
-  if (!object(pre) || pre.state !== 'open' || !(nowMs > pre.expiresAtMs)) return;
-  await store.runTransaction(async tx => {
+  if (!object(pre) || pre.state !== 'open') return;
+  const lost = unreadableFight(pre.duel);
+  if (!lost && (onlyUnreadable || !(nowMs > pre.expiresAtMs))) return;
+  const done = await store.runTransaction(async tx => {
     const state = (await tx.get(stateRef)).data(), raw = (await tx.get(duelRef)).data();
     const s = stateOf(state);
-    if (s.open !== open || !object(raw) || raw.state !== 'open' || !(nowMs > raw.expiresAtMs)) return;
-    tx.set(duelRef, closeDuel(duelOf(raw, open!), 'expired', nowMs));
-    tx.set(stateRef, { ...state, open: null, closedAtMs: nowMs });
+    if (s.open !== open || !object(raw) || raw.state !== 'open' || (!lost && !(nowMs > raw.expiresAtMs))) return false;
+    const d = duelOf(raw, open!), closedAtMs = Math.min(nowMs, d.expiresAtMs);
+    if (lost) {
+      const user = await tx.get(store.doc(`users/${uid}`));
+      if (!user.exists) return false;
+      giveBack(store, tx, uid, d, user.data()!, (await tx.get(store.doc(`wildEncounterSessions/${uid}`))).data() as Session | undefined);
+    }
+    tx.set(duelRef, closeDuel(d, lost ? LEFT_BEFORE_FIGHT_CLOSED_BY : 'expired', nowMs));
+    tx.set(stateRef, { ...state, open: null, closedAtMs });
+    return true;
   });
+  if (lost && done) logUnreadableFight('wild', open, pre.duel);
 }
 
 type Pre = { verdict?: FightReplayVerdict; mismatch?: Record<string, unknown>; issue: FightReplayIssueWire };
@@ -221,9 +241,12 @@ export async function transactWildDuel(store: Firestore, uid: string, raw: unkno
   const c = validateWildDuelCommand(raw);
   if (!(options.enabled ?? wildDuelEnabled())) return fail('live_unavailable', undefined, { reason: 'wild_duel_off' });
   try {
-    if (c.operation === 'quote') return await quote(store, uid, c.spotId, nowMs);
+    if (c.operation === 'quote') {
+      await sweepOpenDuel(store, uid, nowMs, true);
+      return await quote(store, uid, c.spotId, nowMs);
+    }
     if (c.operation === FIGHT_STARTED_OPERATION) return await fightStarted(store, uid, c.battleId, nowMs);
-    await sweepExpired(store, uid, nowMs);
+    await sweepOpenDuel(store, uid, nowMs);
     if (c.operation === 'issue') return await issue(store, uid, c, nowMs, options);
     if (c.operation === 'forfeit') return await forfeit(store, uid, c, nowMs);
     return await settle(store, uid, c, nowMs, options);

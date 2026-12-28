@@ -1,3 +1,4 @@
+import { logUnreadableFight, unreadableFight } from '../lib/unreadableFight';
 import { dailyWinsDoc, dailyWinsPath, rewards79Enabled, winsToday } from '../lib/rewards79';
 import { battlefieldIssueMovement } from '../lib/battlefieldMovement';
 import { battleIqEnabled, cpuStartSync, fightLearningAfterSettle, manualReadinessStart, momentumAfterForfeit, readinessStartEnabled } from '../lib/readinessFight';
@@ -690,6 +691,11 @@ function expiredLedgerIds(ledgerData: Record<string, unknown> | undefined, nowMs
   return Object.entries(raw as Record<string, unknown>).filter(([id, at]) => RIVAL_BATTLE_ID.test(id) && typeof at === 'number' && Number.isFinite(at) && nowMs > at).map(([id]) => id);
 }
 
+/** Open-ledger entries still in their time, as tolerant. */
+function openLedgerIds(ledgerData: Record<string, unknown> | undefined, nowMs: number): string[] {
+  try { return Object.keys(readOpenBattles(ledgerData, nowMs)); } catch { return []; }
+}
+
 /**
  * forfeit-is-loss (Pak 2026-11-11: timing out is a loss). On every rival touch (status, issue, settle, forfeit) and before the
  * request's own transaction, each LIVE (input-log) battle still listed in the open-battle ledger but past its TTL, unsettled, is
@@ -697,34 +703,52 @@ function expiredLedgerIds(ledgerData: Record<string, unknown> | undefined, nowMs
  * expiry (already over); the lead's win streak reset under HOLOCITY_BATTLE_IQ; nothing paid; HP as issued. Counted once: the closure
  * is the battle's settlement and its ledger entry is dropped in the same transaction. The ledger keeps an expired entry until the
  * next rival write, and every rival write runs this first, so no expired live battle is skipped. Legacy and resolver battles are
- * never touched (their expiry stays silent). Costs one ledger read when nothing has expired.
+ * never touched (their expiry stays silent). Costs one ledger read when nothing is open; an open battle is read too, because one this
+ * server cannot read any more closes at once without a loss, whatever its age (lib/unreadableFight).
  */
 async function sweepExpiredLiveBattles(db: Firestore, uid: string, nowMs: number, battleIq: boolean): Promise<void> {
-  const ledgerRef = db.doc(`rivalBattles/${uid}`), userRef = db.doc(`users/${uid}`);
-  if (!expiredLedgerIds((await ledgerRef.get()).data(), nowMs).length) return;
-  await db.runTransaction(async tx => {
+  const ledgerRef = db.doc(`rivalBattles/${uid}`), userRef = db.doc(`users/${uid}`), runRef = db.doc(`duelHealingRuns/${uid}`);
+  const battleOf = (id: string) => db.doc(`rivalBattles/${uid}/battles/${id}`);
+  const pre = (await ledgerRef.get()).data();
+  const unread = (await Promise.all(openLedgerIds(pre, nowMs).map(async id => ({ id, record: (await battleOf(id).get()).data() as RivalBattleRecord | undefined }))))
+    .filter(x => x.record && !x.record.settlement && unreadableFight(x.record.duel)).map(x => x.id);
+  if (!unread.length && !expiredLedgerIds(pre, nowMs).length) return;
+  const lost = await db.runTransaction(async tx => {
     const ledgerData = (await tx.get(ledgerRef)).data();
-    const ids = expiredLedgerIds(ledgerData, nowMs);
-    if (!ids.length) return;
+    const ids = [...expiredLedgerIds(ledgerData, nowMs), ...openLedgerIds(ledgerData, nowMs).filter(id => unread.includes(id))];
+    if (!ids.length) return [];
     const user = await tx.get(userRef);
-    if (!user.exists) return;
+    if (!user.exists) return [];
     const stale: RivalBattleRecord[] = [];
     for (const id of ids) {
-      const record = (await tx.get(db.doc(`rivalBattles/${uid}/battles/${id}`))).data() as RivalBattleRecord | undefined;
-      if (record && record.battleId === id && !record.settlement && record.duel?.mode === 'input-log' && Number.isFinite(record.expiresAtMs) && nowMs > record.expiresAtMs) stale.push(record);
+      const record = (await tx.get(battleOf(id))).data() as RivalBattleRecord | undefined;
+      if (record && record.battleId === id && !record.settlement && record.duel?.mode === 'input-log' && Number.isFinite(record.expiresAtMs) && (nowMs > record.expiresAtMs || unread.includes(id))) stale.push(record);
     }
-    if (!stale.length) return;
+    if (!stale.length) return [];
+    const dead = stale.filter(r => unreadableFight(r.duel)), duelRun = dead.length ? (await tx.get(runRef)).data() : undefined;
     let profile = user.data()!, ledger = ledgerData;
     const userUpdates: Record<string, unknown> = {};
     for (const record of stale) {
-      const closed = closeRivalBattleNoPay(profile, record, record.battleId, record.expiresAtMs, 'expired');
-      const loss = forfeitLossWrites(profile, record, ledger, record.battleId, nowMs, battleIq, record.expiresAtMs);
-      Object.assign(userUpdates, closed.userUpdates, loss.userUpdates);
+      if (dead.includes(record)) {
+        // As left before FIGHT!: the slot is free, no loss, no cooldown, HP as issued; its healing run closes with the paid heals.
+        const closed = closeRivalBattleNoPay(profile, record, record.battleId, Math.min(nowMs, record.expiresAtMs), LEFT_BEFORE_FIGHT_CLOSED_BY);
+        const run = rivalSettleHp(duelRun, record.battleId) === 'r1' ? closeRunWrites(duelRun as DuelRunRecord, profile, nowMs, 'battle_closed') : undefined;
+        Object.assign(userUpdates, closed.userUpdates, run?.holobotVitals ? { holobotVitals: run.holobotVitals } : {});
+        ledger = { ...ledger, [RIVAL_OPEN_BATTLES_FIELD]: openBattlesAfterSettle(readOpenBattles(ledger, nowMs), record.battleId), [RIVAL_LAST_SETTLED_FIELD]: readRivalLastSettled(ledger) };
+        tx.update(battleOf(record.battleId), closed.battleUpdates);
+        if (run) tx.set(runRef, run.record);
+      } else {
+        const closed = closeRivalBattleNoPay(profile, record, record.battleId, record.expiresAtMs, 'expired');
+        const loss = forfeitLossWrites(profile, record, ledger, record.battleId, nowMs, battleIq, record.expiresAtMs);
+        Object.assign(userUpdates, closed.userUpdates, loss.userUpdates);
+        ledger = { ...ledger, ...loss.ledger };
+        tx.update(battleOf(record.battleId), closed.battleUpdates);
+      }
       profile = { ...profile, ...userUpdates };
-      ledger = { ...ledger, ...loss.ledger };
-      tx.update(db.doc(`rivalBattles/${uid}/battles/${record.battleId}`), closed.battleUpdates);
     }
     if (Object.keys(userUpdates).length) tx.update(userRef, userUpdates);
     tx.set(ledgerRef, { [RIVAL_OPEN_BATTLES_FIELD]: ledger![RIVAL_OPEN_BATTLES_FIELD], [RIVAL_LAST_SETTLED_FIELD]: ledger![RIVAL_LAST_SETTLED_FIELD] });
+    return dead;
   });
+  for (const r of lost) logUnreadableFight('rival', r.battleId, r.duel);
 }

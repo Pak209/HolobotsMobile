@@ -1,3 +1,4 @@
+import { logUnreadableFight, unreadableFight } from '../lib/unreadableFight';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Firestore } from 'firebase-admin/firestore';
 import { arenaOpen, cupRefusal, duelOpen, expeditionOpen } from '../lib/arenaActivity';
@@ -13,6 +14,20 @@ import { FightReplayError, verifyFightReplay } from '../sim/fight/replay';
 import { ExpeditionConfig, ExpeditionError, ZONE_EXTRACT_SCHEMA, ZONE_RUN_SCHEMA, ZONE_RUN_SCHEMA_V4, ZONE_RUN_SCHEMA_V5, ZONE_RUN_SCHEMA_V6, ZONE_REALTIME_FLAG, ZoneRunWire, advanceExpedition, advanceRealtimeExpedition, advanceReply, buyExpedition,
   configuredExpedition, dailyLayout, expeditionConfig, expeditionSupplies, issueExpedition, layoutView, readExpedition, runView, validateExpeditionCommand } from './expedition';
 
+/** A pending fight that cannot be read any more (lib/unreadableFight) is taken back: the beast waits as before, the energy returns, the run goes on. */
+async function releaseUnreadableFight(db:Firestore,uid:string){
+  const parent=db.doc(`holoZoneRuns/${uid}`),lease=(await parent.get()).data();
+  let runId:string;try{if(!expeditionOpen(lease))return;runId=lease!.expedition.runId;}catch{return;}
+  const runRef=parent.collection('expeditions').doc(runId),userRef=db.doc(`users/${uid}`),pending=(await runRef.get()).data()?.pendingFight;
+  if(!pending||!unreadableFight(pending.issue))return;
+  const done=await db.runTransaction(async tx=>{
+    const user=await tx.get(userRef),raw=(await tx.get(runRef)).data();if(!user.exists||!raw)return false;
+    const run=readExpedition(raw);if(run.state!=='open'||run.pendingFight?.fightId!==pending.fightId)return false;
+    run.energy=Math.min(run.config.energyCapacity,run.energy+run.config.fightEnergyCost);run.pendingFight=null;run.revision++;
+    tx.update(userRef,{expeditionSupplies:{...expeditionSupplies(user.data()!),energy:run.energy}});tx.set(runRef,run);return true;
+  });
+  if(done)logUnreadableFight('expedition',pending.fightId,pending.issue);
+}
 /** Exact-account server-only parent is also the activity lease observed by legacy hosts. */
 export async function transactExpedition(db:Firestore,uid:string,raw:unknown,now=Date.now(),options:{config?:ExpeditionConfig|null;newId?:()=>string;seed?:()=>number;signatures?:boolean}={}){
   // zone-run-5 signature pilot: HOLOCITY_ZONE_SIGNATURES flag, default off (tests may pin it).
@@ -29,6 +44,7 @@ export async function transactExpedition(db:Firestore,uid:string,raw:unknown,now
   const identity=JSON.stringify(Object.fromEntries(Object.entries(c).sort(([a],[b])=>a.localeCompare(b))));
   // zone-extract-1 requests keep the zone-run-3 view (that schema references zone-run-3's run).
   const wire:ZoneRunWire=c.schemaVersion===ZONE_RUN_SCHEMA_V6?ZONE_RUN_SCHEMA_V6:c.schemaVersion===ZONE_RUN_SCHEMA_V5?ZONE_RUN_SCHEMA_V5:c.schemaVersion===ZONE_RUN_SCHEMA_V4?ZONE_RUN_SCHEMA_V4:ZONE_RUN_SCHEMA;
+  if(c.schemaVersion===ZONE_RUN_SCHEMA_V6&&c.operation!=='layout')await releaseUnreadableFight(db,uid);
   // CPU replay is deliberately outside Firestore's retried transaction. The transaction checks the same immutable issue.
   let preverified:ReturnType<typeof verifyFightReplay> | undefined;
   if(c.operation==='fight_settle'){

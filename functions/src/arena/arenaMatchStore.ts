@@ -1,3 +1,4 @@
+import { logUnreadableFight, unreadableFight } from '../lib/unreadableFight';
 import { arenaFighterSnapshot } from '../lib/arenaFighterSnapshot';
 import { cupRefusal, expeditionOpen } from '../lib/arenaActivity';
 import { cupEntryAdmission, cupOpponentLevel, cupTierAllowed, tournamentIndex, tournamentLevel, ARENA_TOURNAMENT_SCHEMA } from '../story/arenaTournament';
@@ -239,10 +240,13 @@ function match(raw: unknown, id: string): Match {
   if (live) {
     // arena-live-1: the pinned input-log issue (structure + rules hash via the verifier's own reader), 1v1, bound to this match.
     if (raw.tournament !== undefined || raw.bracket !== undefined || typeof raw.duel.rulesId !== 'string' || !raw.duel.rulesId.endsWith(`:${id}`)) return fail('unavailable');
-    let issue: FightReplayIssueWire;
-    try { issue = readIssue(raw.duel).issue; } catch { return fail('unavailable'); }
-    if (issue.player.roster.length !== 1 || issue.cpu.roster.length !== 1 || !object(raw.entrant) || !object(raw.opponent)
-      || issue.player.roster[0].holobotId !== raw.entrant.holobotId || issue.cpu.roster[0].holobotId !== raw.opponent.holobotId) return fail('unavailable');
+    // Only an open match needs its fight; a finished one is read by its receipt, also when this server cannot read the fight any more.
+    if (raw.state === 'issued' || raw.state === 'active') {
+      let issue: FightReplayIssueWire;
+      try { issue = readIssue(raw.duel).issue; } catch { return fail('unavailable'); }
+      if (issue.player.roster.length !== 1 || issue.cpu.roster.length !== 1 || !object(raw.entrant) || !object(raw.opponent)
+        || issue.player.roster[0].holobotId !== raw.entrant.holobotId || issue.cpu.roster[0].holobotId !== raw.opponent.holobotId) return fail('unavailable');
+    }
   }
   if (raw.duelReceipt !== undefined && (!object(raw.duel) || raw.duel.mode !== 'resolver' || raw.state !== 'settled' || !object(raw.duelReceipt) || raw.duelReceipt.schemaVersion !== DUEL_RECEIPT_SCHEMA)) return fail('unavailable');
   if (raw.fightReceipt !== undefined && (!live || raw.state !== 'settled' || !object(raw.fightReceipt) || raw.fightReceipt.schemaVersion !== FIGHT_RECEIPT_SCHEMA
@@ -504,6 +508,33 @@ async function sweepExpiredLiveMatch(firestore: Firestore, uid: string, nowMs: n
   });
 }
 
+/** The account's open match, when its live fight cannot be read any more (lib/unreadableFight): closed as one left before FIGHT!, whatever its
+ * age. The entry is refunded in full (a free first entry comes back), no loss, no daily count, HP untouched. Before every request. */
+async function releaseUnreadableMatch(firestore: Firestore, uid: string, nowMs: number): Promise<void> {
+  const parentRef = firestore.doc(`arenaMatches/${uid}`), userRef = firestore.doc(`users/${uid}`);
+  const pre = (await parentRef.get()).data();
+  if (!object(pre) || pre.open !== true || typeof pre.matchId !== 'string' || !/^am_[a-f0-9]{32}$/.test(pre.matchId)) return;
+  const matchRef = parentRef.collection('matches').doc(pre.matchId);
+  const dead = (m: Data | undefined) => object(m) && (m.state === 'issued' || m.state === 'active') && unreadableFight(m.duel);
+  const seen = (await matchRef.get()).data();
+  if (!dead(seen)) return;
+  const done = await firestore.runTransaction(async tx => {
+    const user = await tx.get(userRef), parent = (await tx.get(parentRef)).data(), m = (await tx.get(matchRef)).data() as Match | undefined;
+    if (!user.exists || !dead(m) || !arenaOpen(parent) || parent!.matchId !== pre.matchId) return false;
+    const { method, amount, starterFree } = m!.entryReceipt, field = method === 'pass' ? 'arenaPassses' : 'holosTokens', before = counter(user.data()!, field);
+    const closedAtMs = Math.min(nowMs, m!.expiresAtMs), started = m!.state === 'active';
+    const next: Match = { ...m!, state: 'cancelled', closedAtMs, settlementReceipt: { matchId: m!.matchId, outcome: 'cancelled_before_start', refunded: true,
+      refund: { method, amount, balanceBefore: before, balanceAfter: before + amount }, settlement: null, closedAtMs, ...(started ? { leftBeforeFight: true } : {}) } };
+    match(next, m!.matchId);
+    tx.update(userRef, { [field]: before + amount });
+    tx.set(matchRef, next);
+    tx.set(parentRef, { ...parent, open: false, closedAtMs });
+    if (starterFree === true) tx.set(parentRef.collection('ledger').doc(ARENA_STARTER_ENTRY_DOC), { schemaVersion: ARENA_STARTER_ENTRY_SCHEMA, state: 'available', restoredFromMatchId: m!.matchId, restoredAtMs: nowMs });
+    return true;
+  });
+  if (done) logUnreadableFight('arena', pre.matchId, seen!.duel);
+}
+
 export async function transactArenaMatch(firestore: Firestore, uid: string, raw: unknown, nowMs = Date.now(), options: ArenaMatchOptions = {}) {
   const c = command(raw, options.cupLive ?? cupLiveEnabled());
   if (!whole(nowMs)) return fail('invalid_request');
@@ -519,6 +550,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
   const identity = c.operation === 'issue' ? createHash('sha256').update(JSON.stringify([c.tierId,c.paymentMethod,c.holobotId,c.opponentName,...(c.tournamentId === undefined ? [] : [c.tournamentId]),...(c.duelSchema === undefined ? [] : [{duelSchema:c.duelSchema}]),
     ...(c[FIGHT_INPUTS_CAPABILITY_FIELD] === undefined ? [] : [{duelInputs:c[FIGHT_INPUTS_CAPABILITY_FIELD]}]),...(c[FIGHT_RULES_CAPABILITY_FIELD] === undefined ? [] : [{fightRules:c[FIGHT_RULES_CAPABILITY_FIELD]}])])).digest('hex') : '';
   try {
+    await releaseUnreadableMatch(firestore, uid, nowMs);
     if (c.operation === 'issue' || c.operation === 'resume' || c.operation === 'settle') await sweepExpiredLiveMatch(firestore, uid, nowMs);
     if (c.operation === 'issue') await sweepDuelRun(firestore, uid, nowMs, { supersedeUnbound: true });   // duel-run-lease-1: R2 / R3
     const fightPre = await preVerifyArenaFight(firestore, uid, c);
