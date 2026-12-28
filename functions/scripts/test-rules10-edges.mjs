@@ -15,7 +15,7 @@ const play = (name, change = () => {}) => {
 };
 
 test('w01: GUARD tapped in one\'s own recovery does not end it', () => {
-  const f = play('w01'); assert.deepEqual(f.hits(0), [[6, 'Hit'], [21, 'Blocked']]); assert.equal(f.of(K.Rocked).length, 0);
+  const f = play('w01'); assert.deepEqual(f.hits(0), [[6, 'Hit'], [20, 'Blocked']]); assert.equal(f.of(K.Rocked).length, 0);
   // control: the number decides
   const old = play('w01', (v) => { v.rulesDoc9.tempo.cancelGuard = 1; const [jab, ...rest] = v.inputs[0]; v.inputs[0] = [jab, ...rest, ...rest]; });
   assert.notDeepEqual(old.hits(0).slice(0, 2), f.hits(0));
@@ -118,7 +118,7 @@ test('DOUBLE: the second hit is blocked by a guard still rising, like every stri
 test('the teaching beat waits while the pilot is rocked: the lesson is no knockout', () => {
   const v = edgeVector({ name: 'x', about: '', set: { gap: 3000 }, sides: [[], []] }), { rules, chase, attrs, tempo } = vectorRules(v);
   const thrown = (rocked) => {
-    const core = new F.FightCore(rules, v.seed, chase, attrs, tempo), brain = new F.KoCoreBrain({ ko: { finishBps: 0, guardBps: 0, slipBps: 0, pressBps: 0, breathTicks: 0 }, lesson: 1 }), view = new F.FightView(core, 1);
+    const core = new F.FightCore(rules, v.seed, chase, attrs, tempo), brain = new F.KoCoreBrain({ ko: { finishBps: 0, guardBps: 0, slipBps: 0, pressBps: 0, breathTicks: 0, closeBps: 0 }, lesson: 1 }), view = new F.FightView(core, 1);
     brain.begin(1, F.issuedProfile(F.brainProfile('wolf')), F.issuedSkill('Rookie'));
     core.tick = 200;
     if (rocked) { core.F[0].rockedUntil = 260; core.F[0].rockStart = 200; }
@@ -131,7 +131,7 @@ test('the teaching beat waits while the pilot is rocked: the lesson is no knocko
 test('the breath: at a rocked pilot the CPU starts no HEAVY and no SPECIAL before breathTicks; then it goes, and without a breath at once', () => {
   const v = edgeVector({ name: 'x', about: '', set: { gap: 1600 }, sides: [[], []] }), { rules, chase, attrs, tempo } = vectorRules(v);
   const first = (breathTicks, sync) => {
-    const core = new F.FightCore(rules, v.seed, chase, attrs, tempo), brain = new F.KoCoreBrain({ ko: { finishBps: 10000, guardBps: 0, slipBps: 0, pressBps: 0, breathTicks }, lesson: 0 }), view = new F.FightView(core, 1);
+    const core = new F.FightCore(rules, v.seed, chase, attrs, tempo), brain = new F.KoCoreBrain({ ko: { finishBps: 10000, guardBps: 0, slipBps: 0, pressBps: 0, breathTicks, closeBps: 0 }, lesson: 0 }), view = new F.FightView(core, 1);
     brain.begin(1, F.issuedProfile(F.brainProfile('wolf')), F.issuedSkill('Champion'));
     core.F[1].sync = sync; core.F[0].rockStart = 0; core.F[0].rockedUntil = 67;
     for (let t = 1; t < 67; t++) { core.step(F.idleInput(), brain.decide(view, core.rng[1])); if (core.F[1].action === F.Action.Telegraph) return [core.F[1].atkStart, F.MOVE_NAMES?.[core.F[1].atkMove] ?? core.F[1].atkMove]; }
@@ -140,6 +140,17 @@ test('the breath: at a rocked pilot the CPU starts no HEAVY and no SPECIAL befor
   for (const sync of [0, rules.specialFullSync]) {
     assert.equal(first(36, sync)[0], 36); assert.equal(first(30, sync)[0], 30); const at = first(0, sync); assert.ok(at[0] < 25, String(at)); assert.equal(at[1], first(36, sync)[1]);
   }
+});
+
+test('on its way in the CPU dashes; not when closeBps is 0 and not without breath', () => {
+  const dashes = (closeBps, sta1) => {
+    const v = edgeVector({ name: 'x', about: '', set: { gap: 6000, sta1 }, sides: [[], []] }), { rules, chase, attrs, tempo } = vectorRules(v);
+    const core = new F.FightCore(rules, v.seed, chase, attrs, tempo), brain = new F.KoCoreBrain({ ko: { finishBps: 0, guardBps: 0, slipBps: 0, pressBps: 0, breathTicks: 0, closeBps }, lesson: 0 }), view = new F.FightView(core, 1);
+    brain.begin(1, F.issuedProfile(F.brainProfile('kuma')), F.issuedSkill('Champion')); let toward = 0;
+    for (let t = 0; t < 12; t++) { const i = brain.decide(view, core.rng[1]); if (i.press === F.Press.Dash && i.stepX < 0) toward++; core.step(F.idleInput(), i); }
+    return toward;
+  };
+  const n = [dashes(10000, 1000), dashes(0, 1000), dashes(10000, 250)]; assert.ok(n[0] > 0 && n[1] === 0 && n[2] === 0, JSON.stringify(n));
 });
 
 test('the breath in whole fights: no slow strike starts inside it, whatever part of the CPU wants it; the finish still comes', () => {
@@ -168,7 +179,7 @@ test('the edge fights play with the numbers of a real issue', () => {
   const issue = buildFightReplayIssue({ battleId: 'x', seed: '00'.repeat(32), tier: 7, mentor: false, chase: true, attrs: true, tempo: true, live: true, guardHold: true, staminaWind: true, paceRules: true, knockout: true, player: [combatant('ace')], opponent: [combatant('wolf')] });
   const v = edgeVector(EDGES[0]), doc = { ...v.rulesDoc9, rules: { ...v.rulesDoc9.rules, ...v.issue10 } };
   for (const k of ['rules', 'chase', 'attrs', 'tempo', 'guard', 'stamina', 'pace', 'phase', 'jump']) assert.deepEqual(doc[k], issue.rules[k], k);
-  assert.deepEqual([doc.pace.dashCancelTick, doc.attrs.finisherTempoCutTicks, doc.rules.counterWindowTicks, doc.tempo.cancelGuard], [8, 0, 24, 0]);
+  assert.deepEqual([doc.pace.dashCancelTick, doc.attrs.finisherTempoCutTicks, doc.rules.counterWindowTicks, doc.tempo.cancelGuard, doc.phase.meterTarget, doc.rules.telegraphTicks], [8, 0, 24, 0, 4, 15]);
 });
 /** Two ACEs `gap` apart: `before` sets the core, `me` / `he` give a side's input at a tick (up to `end`). */
 const duel = (gap, end, before, me, he = () => ({})) => {
@@ -186,7 +197,7 @@ test('a guard that broke while rocked, then dash and HEAVY: he is free in time, 
 });
 test('getting up: nothing lands before he is free; from his first free tick a held guard answers, also after a roll', () => {
   const rise = (press, guard, roll) => duel(1400, 40, (c) => { c.F[1].action = F.Action.Knockdown; c.F[1].actionUntil = 1; }, at({ [press]: { press: Light } }), () => ({ guard, moveZ: roll ? 127 : 0 })).hits[0];
-  assert.deepEqual([rise(3, true), rise(4, true), rise(5, true), rise(5, false)], [[9, 'Whiffed'], [10, 'Whiffed'], [11, 'Blocked'], [11, 'Hit']]);
+  assert.deepEqual([rise(1, true), rise(2, true), rise(3, true), rise(3, false)], [[7, 'Whiffed'], [8, 'Whiffed'], [9, 'Blocked'], [9, 'Hit']]);
   assert.deepEqual([rise(6, true, true), rise(7, true, true)], [[12, 'Whiffed'], [13, 'Blocked']]);
 });
 test('a dive at a rocked rival comes down over 15 ticks, at any other over 8; a late guard parries it', () => {
@@ -204,7 +215,7 @@ test('JUMP while rocked is refused out loud, like every strike', () => {
 });
 test('w14 to w19: the same edges as whole fights', () => {
   assert.deepEqual(play('w14').hits(0), [[6, 'Hit'], [30, 'GuardBreak'], [54, 'Evaded']]); assert.equal(play('w14').of(K.Slip, 1).length, 1);
-  assert.deepEqual([play('w15').of(K.Launch).length, play('w15').hits(0)], [1, [[19, 'Hit'], [64, 'Whiffed']]]);
+  assert.deepEqual([play('w15').of(K.Launch).length, play('w15').hits(0)], [1, [[19, 'Hit'], [52, 'Whiffed']]]);
   assert.deepEqual([play('w16').hits(0), play('w16').out.koBy], [[[6, 'Hit'], [35, 'Hit']], 'finish']);
   assert.deepEqual(play('w17').hits(0), [[6, 'Blocked']]);
   assert.deepEqual([play('w18').of(K.Denied, 1).map((e) => [e.tick, e.value]), play('w18').of(K.Jump).length], [[[19, F.Deny.Rocked]], 0]);

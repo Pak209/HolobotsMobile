@@ -16,7 +16,7 @@ import type { FightProfile } from '../sim/fight/contracts';
 import { playerTraining, rivalScalePreset, scaledRivalStats, type FightStatLine } from '../lib/rivalScaling';
 import type { SignatureMoveRow } from '../lib/signatureMoves';
 import { issuedSignatureBlocks, RULES_9_SIM_READY, rules9HpScaleLights } from '../lib/rules9Issue';
-import { rules10Cpu, rules10Rows, RULES10_ATTRS, RULES10_GLOBALS, RULES10_PACE, RULES10_TEMPO } from '../lib/rules10Issue';
+import { rules10Cpu, rules10Profile, rules10Rows, RULES10_ATTRS, RULES10_GLOBALS, RULES10_PACE, RULES10_PHASE, RULES10_RUN_PM, RULES10_TEMPO } from '../lib/rules10Issue';
 
 /**
  * fight-host-1 issue side of rival-battle mode `input-log` (fight-flow brief C0, lane H1): turn the battle the ladder just
@@ -239,7 +239,10 @@ export function buildFightReplayIssue(input: {
     }
     if (input.hpScaleLights === undefined) rules.hpScaleLights = rivalScalePreset(rank).lights;
   }
-  if (issueKo) Object.assign(rules, RULES10_GLOBALS);
+  if (issueKo) {
+    Object.assign(rules, RULES10_GLOBALS);
+    for (const f of rules.fighters) f.runMmPerSec = Math.floor(f.runMmPerSec * RULES10_RUN_PM / 1000);
+  }
   else if (issuePace) rules.hpScaleLights = rules9HpScaleLights(rules.hpScaleLights, rank);
   try { validateRules(rules); } catch { return null; }
   if (!rules.fighters.some(f => f.side === 0 && f.hp > 0)) return null;
@@ -253,7 +256,7 @@ export function buildFightReplayIssue(input: {
     const moves = issuedSignatureBlocks({ rules, fighters: rules.fighters, player, opponent, ghostOwners: input.ghostSignatures === true });
     const sig = moves ? { moves } : null;
     if (sig) { try { validateSigRules(sig, rules.fighters.length); } catch { return null; } }
-    rules9 = { pace: { ...defaultPaceRules(), ...(issueKo ? RULES10_PACE : {}) }, phase: defaultPhaseRules(), jump: defaultJumpRules(), ...(sig ? { sig } : {}),
+    rules9 = { pace: { ...defaultPaceRules(), ...(issueKo ? RULES10_PACE : {}) }, phase: { ...defaultPhaseRules(), ...(issueKo ? RULES10_PHASE : {}) }, jump: defaultJumpRules(), ...(sig ? { sig } : {}),
       ...(issueKo ? { ko: defaultKoRules(rules10Rows([...player, ...opponent].map((c, i) => ({ side: rules.fighters[i].side, holobotId: c.holobotId })), rank, input.playerOpponent !== true)) } : {}) };
   }
   const tempo: FightTempoRules | null = issueTempo ? { ...defaultTempoRules(), ...(issueKo ? RULES10_TEMPO : {}), ...(issueGuard ? { guard: liveGuardRules() } : {}), ...(issueStamina ? { stamina: defaultStaminaRules() } : {}), ...(rules9 ?? {}) } : null;
@@ -266,7 +269,7 @@ export function buildFightReplayIssue(input: {
     seed: input.seed, playerSide: 0,
     player: { roster: player.map(c => ({ fighterId: c.holobotId, holobotId: c.holobotId })) },
     cpu: {
-      side: 1, rank: issuedSkill(rank), profile: input.staminaWind === true ? cpuIssueProfile(profileOf(lead)) : issuedProfile(brainProfile(profileOf(lead))),
+      side: 1, rank: issuedSkill(rank), profile: issueKo ? rules10Profile(cpuIssueProfile(profileOf(lead)), rank) : input.staminaWind === true ? cpuIssueProfile(profileOf(lead)) : issuedProfile(brainProfile(profileOf(lead))),
       roster: opponent.map(c => ({ fighterId: 'cpu-' + c.holobotId, holobotId: c.holobotId, profile: profileOf(c.holobotId) })),
       ...(issueKo ? rules10Cpu(rank, input.lessonBits ?? 0, input.playerOpponent !== true) : {}),
     },

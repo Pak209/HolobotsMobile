@@ -126,16 +126,16 @@ const built = (extra) => buildFightReplayIssue({ battleId: 'rb_x', seed: SEED, t
 
 test('the rows: style x the lesson column of the CPU rank; the CPU rates and the beat go with the rank', () => {
   const rows = (tier, extra) => built({ tier, knockout: true, ...extra }).rules.ko.rows.map((r) => F.KO_ROW_KEYS.map((k) => r[k]));
-  const ranks = [[0, 1400, 0, 250, 1, 1350, 712, 840, 1000], [2, 1300, 200, 400, 1, 1350, 760, 945, 1000], [4, 1300, 400, 600, 1, 1200, 997, 1050, 1100],
-    [5, 1250, 600, 800, 1, 1100, 1092, 1155, 1150], [7, 1000, 1000, 1000, 0, 1000, 1140, 1155, 1150], [9, 1000, 1000, 1000, 0, 1000, 1282, 1417, 1200]];
+  const ranks = [[0, 1400, 0, 250, 1, 1350, 712, 840, 1000], [2, 1300, 200, 400, 1, 1550, 760, 945, 1000], [4, 1300, 600, 840, 1, 1480, 997, 1050, 1100],
+    [5, 1250, 900, 1000, 1, 1420, 1092, 1155, 1150], [7, 1000, 1000, 1000, 0, 1200, 1140, 1155, 1150], [9, 1000, 1000, 1000, 0, 1150, 1282, 1134, 1200]];
   for (const [tier, chin, take, tank, proof, hp, cpuChin, cpuPower, cpuHp] of ranks)
     assert.deepEqual(rows(tier), [[chin, 1000, take, tank, proof, hp], [cpuChin, cpuPower, 1000, 1000, 0, cpuHp]], `tier ${tier}`);
   assert.deepEqual(rows(9, { mentor: true }), rows(0), 'the mentor fight is a first-rank fight');
-  const cpu = (tier, extra) => { const { ko, lesson } = built({ tier, knockout: true, ...extra }).cpu; return [ko.finishBps, ko.guardBps, ko.slipBps, ko.pressBps, lesson, ko.breathTicks]; };
-  assert.deepEqual([0, 2, 4, 5, 7, 9].map((t) => cpu(t)), [[1000, 4500, 300, 0, 1, 36], [2000, 5500, 800, 3000, 0, 36], [2500, 6500, 1500, 4500, 0, 30], [3000, 7500, 2200, 6000, 0, 15], [8500, 8500, 3000, 7500, 0, 15], [9500, 9000, 3800, 8500, 0, 0]]);
+  const cpu = (tier, extra) => { const { ko, lesson } = built({ tier, knockout: true, ...extra }).cpu; return [ko.finishBps, ko.guardBps, ko.slipBps, ko.pressBps, lesson, ko.breathTicks, ko.closeBps]; };
+  assert.deepEqual([0, 2, 4, 5, 7, 9].map((t) => cpu(t)), [[1000, 4500, 300, 0, 1, 36, 10000], [2000, 5500, 800, 3000, 0, 36, 10000], [2500, 6500, 1500, 4500, 0, 30, 10000], [3000, 7500, 2200, 6000, 0, 15, 10000], [8500, 8500, 3000, 7500, 0, 15, 10000], [9500, 9000, 3800, 8500, 0, 0, 10000]]);
   assert.equal(cpu(0, { lessonBits: 1 })[4], 0); assert.equal(cpu(0, { lessonBits: 6 })[4], 1);
   // squads: one row per Holobot, the lesson column the same for all of a side; an unknown style is neutral
-  assert.deepEqual(R10.rules10Rows([{ side: 0, holobotId: 'kuma' }, { side: 0, holobotId: 'hare' }, { side: 1, holobotId: 'cacheback' }], 'Champion').map((r) => [r.chinPm, r.powerPm, r.hpPm]), [[1560, 1100, 1200], [1105, 950, 1200], [1050, 1000, 1100]]);
+  assert.deepEqual(R10.rules10Rows([{ side: 0, holobotId: 'kuma' }, { side: 0, holobotId: 'hare' }, { side: 1, holobotId: 'cacheback' }], 'Champion').map((r) => [r.chinPm, r.powerPm, r.hpPm]), [[1560, 1100, 1480], [1105, 950, 1480], [1050, 1000, 1100]]);
   // another player's Holobot: style only, and no beat
   assert.deepEqual(rows(0, { playerOpponent: true }), [[1000, 1000, 1000, 1000, 0, 1000], [950, 1050, 1000, 1000, 0, 1000]]); assert.equal(cpu(0, { playerOpponent: true })[4], 0);
 });
@@ -154,13 +154,41 @@ test('health is one unit: no rank stretches it, the scaled rival keeps the train
   for (const tier of [0, 4, 9]) for (const rivalScale of [undefined, {}]) {
     const ten = built({ tier, knockout: true, ...(rivalScale ? { rivalScale } : {}) }), nine = built({ tier, ...(rivalScale ? { rivalScale } : {}) });
     assert.equal(ten.rules.rules.hpScaleLights, 12); assert.equal(nine.rules.rules.perfectGuardTicks, 5);
-    if (!rivalScale) assert.deepEqual(ten.rules.fighters, nine.rules.fighters);
+    if (!rivalScale) assert.deepEqual(ten.rules.fighters, nine.rules.fighters.map((f) => ({ ...f, runMmPerSec: Math.floor(f.runMmPerSec * 1.2) })));
   }
   const attack = (tier) => built({ tier, knockout: true, rivalScale: {} }).rules.fighters[1].attack;
   assert.equal(attack(9), attack(0));
   // without the pace blocks the ask falls back whole
   assert.equal(JSON.stringify(built({ knockout: true, paceRules: false })), JSON.stringify(built({ paceRules: false })));
   assert.equal(JSON.stringify(built({ knockout: true, live: false })), JSON.stringify(built({ live: false })));
+});
+
+test('the tempo: faster feet, breath and recoveries, the wind-ups of the slow strikes as before; an older issue is as before', () => {
+  const ten = built({ tier: 4, knockout: true }).rules, nine = built({ tier: 4 }).rules, of = (d) => [d.rules.regenOutPmPerSec, d.rules.regenEdgePmPerSec, d.rules.regenExchangePmPerSec, d.rules.regenClosePmPerSec, d.rules.regenDelayTicks,
+    d.rules.costLightPm, d.rules.costHeavyPm, d.rules.recoveryLightTicks, d.rules.recoveryHeavyTicks, d.rules.blockedRecoveryMinTicks, d.rules.knockbackMm, d.pace.launchTicks, d.pace.knockdownTicks, d.pace.getupTicks, d.phase.meterTarget, d.phase.fieldStallTicks];
+  assert.deepEqual(of(ten), [300, 220, 110, 90, 6, 75, 170, 7, 11, 15, 1500, 16, 12, 8, 4, 100000]);
+  assert.deepEqual(of(nine), [200, 80, 15, 10, 12, 80, 180, 8, 14, 18, 1000, 20, 18, 10, 12, 240]);
+  for (const d of [ten, nine]) assert.deepEqual([d.rules.telegraphTicks, d.tempo.lightTelegraphTicks], [15, 6]);
+});
+
+test('the drive: the CPU\'s own style, pushed by rank; an older issue carries the style as it is', () => {
+  const p = (tier, knockout) => { const { aggressionPmPerSec: a, chainMeanMilli: c, heavyRatioPm: h, engageMinStaminaPm: e, breakAtStaminaPm: b, burstInPm: i, guardRatePm: g } = built({ tier, ...(knockout ? { knockout } : {}) }).cpu.profile; return [a, c, h, e, b, i, g]; };
+  assert.deepEqual(p(0), [700, 3500, 250, 650, 300, 600, 450]); assert.deepEqual(p(9), p(0));
+  assert.deepEqual([0, 4, 7, 9].map((t) => p(t, true)), [[770, 3500, 250, 390, 250, 900, 382], [1000, 3850, 375, 390, 250, 900, 382], [1000, 4550, 175, 390, 250, 900, 382], [1000, 4550, 87, 390, 250, 900, 382]]);
+});
+
+test('FIELD and DUEL change with the strikes that land, about three times in a fight and never by the clock', () => {
+  let fights = 0, shifts = 0;
+  for (let k = 0; k < 24; k++) {
+    const issue = built({ tier: [2, 4, 5, 7][k % 4], knockout: true, seed: (k + 1).toString(16).padStart(2, '0').repeat(32) }), d = F.rulesDocFromJson(issue.rules), brain = () => new F.KoCoreBrain(F.koCpuFromIssue(issue.cpu));
+    const { core } = F.runFight(d.rules, issue.seed, { brain: brain(), profile: F.issuedProfile(F.brainProfile('ace')), skill: F.issuedSkill('Rare') }, { brain: brain(), profile: issue.cpu.profile, skill: issue.cpu.rank }, { recordEvents: true, chase: d.chase, attrs: d.attrs, tempo: d.tempo });
+    fights++;
+    for (const e of core.events) if (e.kind === F.EventKind.PhaseShift) {
+      shifts++; assert.ok(e.value < 2, 'by the clock');
+      assert.ok(core.events.some((c) => c.kind === F.EventKind.Contact && c.tick === e.tick && ['Hit', 'GuardBreak'].includes(F.OUTCOME_NAMES[c.outcome])), 'on the tick of a strike that lands');
+    }
+  }
+  assert.ok(shifts / fights > 2 && shifts / fights < 7, String(shifts / fights));
 });
 
 test('expedition: the duel-rules-10 ask gets exactly the duel-rules-9 issue, whatever the switch says, and that fight settles', () => withFlagsAsync({ ...ON, HOLOCITY_FIGHT_CHASE: '1', HOLOCITY_FIGHT_ATTRS: '1', HOLOCITY_ZONE_REALTIME: '1', HOLOCITY_FIGHT_REPLAY: '1', [Z.ZONE_REALTIME_FLAG]: '1' }, async () => {

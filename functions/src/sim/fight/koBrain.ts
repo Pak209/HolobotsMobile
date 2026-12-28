@@ -8,7 +8,8 @@
  *     the HEAVY;
  *  3. the teaching beat (a lesson fight): from tick KO_LESSON_FROM one plain HEAVY every KO_LESSON_GAP ticks until the rival opened a
  *     counter window in this fight, never at a rocked one (the lesson would be the knockout);
- *  4. the rival is winded (as perceived): one roll per spell; if it goes, it throws a HEAVY when free and in reach.
+ *  4. the rival is winded (as perceived): one roll per spell; if it goes, it throws a HEAVY when free and in reach;
+ *  5. out of reach of its LIGHT and on its way in, with breath: a ground dash at the rival instead of the walk (closeBps, each tick).
  * "Perceives" is the issued reaction lag. The rates are issued data (the issue's cpu.ko: basis points, the breath in ticks), so a server may change them
  * without a new brain. Integer only (dist / div), like every brain here.
  */
@@ -18,8 +19,8 @@ import { dist, div } from './math';
 import { PaceCoreBrain } from './paceBrain';
 
 /** The issued rates (basis points): finish a rocked rival; when rocked, guard / slip a wind-up; step in on a winded rival. Ticks:
- * the breath before the finish. */
-export const KO_LAYER_KEYS = ['finishBps', 'guardBps', 'slipBps', 'pressBps', 'breathTicks'] as const;
+ * the breath before the finish. closeBps: dash in instead of walking. */
+export const KO_LAYER_KEYS = ['finishBps', 'guardBps', 'slipBps', 'pressBps', 'breathTicks', 'closeBps'] as const;
 export type FightKoLayer = { [K in typeof KO_LAYER_KEYS[number]]: number };
 /** What a duel-rules-10 issue says about its CPU besides profile and rank. */
 export type FightKoCpu = { ko: FightKoLayer; lesson: number };
@@ -34,6 +35,8 @@ export function koCpuFromIssue(cpu: { ko?: unknown; lesson?: unknown }): FightKo
 export const KO_LESSON_FROM = 75, KO_LESSON_GAP = 120;
 /** Below this stamina the CPU starts no HEAVY of its own accord (per mille). */
 const HEAVY_MIN_STA = 300;
+/** Below this stamina it walks in and does not dash (per mille). */
+const CLOSE_MIN_STA = 400;
 
 /** The rules-9 brain weighs stamina against a full 1000: it is shown the share of the fighter's own tank. */
 function tankShare(v: FightFighterView): FightFighterView {
@@ -122,6 +125,11 @@ export class KoCoreBrain implements FightBrainDriver {
     if (seen.winded && !this.seenWinded) this.press = rolls(L.pressBps);
     this.seenWinded = seen.winded === true;
     if (seen.winded && this.press && free && !inp.guard && inp.press === Press.None && self.staminaPm >= HEAVY_MIN_STA && d > v.rules.closeRangeMm && d <= reach) inp.press = Press.Heavy;
+
+    // 5. out of reach and on its way in: a dash instead of the walk
+    const near = v.selfDef.reachLightMm + (v.selfDef.reachLightMm <= v.rules.closeKitReachMm ? v.rules.closeKitLungeMm : core.pace.lungeLightMm);
+    if (L.closeBps > 0 && free && !inp.guard && inp.press === Press.None && d > near && !self.winded && self.staminaPm >= CLOSE_MIN_STA && inp.moveX * ux + inp.moveZ * uz > 64 * 127
+      && now.action !== Action.Knockdown && rolls(L.closeBps)) { inp.press = Press.Dash; inp.stepX = axis(ux); inp.stepZ = axis(uz); if (inp.stepX === 0 && inp.stepZ === 0) inp.stepX = 1; }
     return wait();
   }
 }
