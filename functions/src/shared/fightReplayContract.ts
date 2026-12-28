@@ -58,8 +58,9 @@ export type DuelRules4Wire = Omit<DuelRules3Wire, 'schemaVersion'> & { schemaVer
 export type DuelRules5Wire = Omit<DuelRules4Wire, 'schemaVersion' | 'simVersion'> & { schemaVersion: 'duel-rules-5'; simVersion: 'duel-sim-4'; attrs: Record<string, number> };
 
 /** duel-rules-10 issues only: how often the CPU goes for the finish on a rocked rival, guards / slips a wind-up while rocked, and steps in on
- * a winded rival (basis points); breathTicks: how long after the rock it starts no HEAVY and no SPECIAL. Issued data: the client's CPU must read them from here. */
-export type FightKoCpuWire = { finishBps: number; guardBps: number; slipBps: number; pressBps: number; breathTicks: number };
+ * a winded rival (basis points); breathTicks: how long after the rock it starts no HEAVY and no SPECIAL; closeBps: on its
+ * way in it dashes instead of walking (basis points, each tick); habitBps: it expects the strike that has come again and again (basis points). Issued data: the client's CPU must read them from here. */
+export type FightKoCpuWire = { finishBps: number; guardBps: number; slipBps: number; pressBps: number; breathTicks: number; closeBps: number; habitBps: number };
 
 export type FightRosterSlotWire = { fighterId: string; holobotId: string };
 export type FightCpuRosterSlotWire = FightRosterSlotWire & { profile: string };

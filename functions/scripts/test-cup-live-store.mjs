@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fakeDb } from './lib/fake-firestore.mjs';
 import { pinFlags } from './lib/flag-env.mjs';
-import { F, recordFightLog } from './lib/fight-replay-helpers.mjs';
+import { F, recordFightLog, verifyFightReplay } from './lib/fight-replay-helpers.mjs';
 import { CONFIG } from './zone-expedition-fixtures.mjs';
 const require = createRequire(import.meta.url);
 const A = require('../lib/arena/arenaMatchStore.js');
@@ -280,7 +280,9 @@ const healed = (hp, max, ms) => Math.min(max, hp + Math.floor((max * ms) / (6 * 
 test('a cup eats no natural healing: given up, run out or left, the hours since the last bout count', async () => {
   const none = await hurtCup(); await none.call({ operation: 'give_up' }, 2 * HOUR); assert.equal(none.now(2 * HOUR), healed(none.hp, none.max, 2 * HOUR), 'no bout: since the entry');
   const day = await hurtCup(); await day.call({ operation: 'resume' }, 25 * HOUR); assert.equal(day.now(25 * HOUR), day.max);
-  const won = await hurtCup(), b = await won.bout(won.started.cup, HOUR), r = await won.call({ operation: 'settle', battleId: b.battleId, inputLog: rush(b.duel) }, HOUR + 60_000), after = r.cup.entrants[0].currentHealth;
+  // the cup draws its own seed: a cup whose first bout the script below wins
+  let won, b; do { won = await hurtCup(); b = await won.bout(won.started.cup, HOUR); } while (verifyFightReplay(b.duel, rush(b.duel), { battleId: b.battleId }).receipt.winner !== 'player');
+  const r = await won.call({ operation: 'settle', battleId: b.battleId, inputLog: rush(b.duel) }, HOUR + 60_000), after = r.cup.entrants[0].currentHealth;
   assert.ok(after < won.max); assert.equal((await won.bout(r.cup, 3 * HOUR)).duel.rules.fighters[0].hp, b.duel.rules.fighters[0].hp, 'in the cup only the rest between bouts');
   await won.call({ operation: 'leave', battleId: (await won.call({ operation: 'resume' }, 3 * HOUR + 1_000)).cup.open.battleId, leftBeforeFight: true }, 3 * HOUR + 2_000);
   await won.call({ operation: 'give_up' }, 4 * HOUR); assert.equal(won.now(4 * HOUR), healed(after, won.max, 3 * HOUR - 60_000)); assert.equal(won.now(5 * HOUR), healed(after, won.max, 4 * HOUR - 60_000), 'and goes on');

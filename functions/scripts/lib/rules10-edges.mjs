@@ -29,7 +29,7 @@ export const EDGES = [
   { name: 'w14-after-a-broken-guard', about: 'a guard breaks while rocked, then dash and HEAVY: he is free after six ticks and slips the HEAVY', set: { ...ROCK, sta1: 90 },
     sides: [[L, wait(14), H, wait(15), dash(127), wait(7), H], [wait(22), guard(10), wait(18), { press: Press.Step }]] },
   { name: 'w15-getting-up', about: 'launched by a counter HEAVY; the HEAVY that waits for him to get up passes through, he guards from his first free tick', set: { ...STAND, row1: { chinPm: 1200, hpPm: 1150 } },
-    sides: [[wait(4), H, wait(44), H], [wait(5), H, wait(15), guard(60)]] },
+    sides: [[wait(4), H, wait(32), H], [wait(5), H, wait(15), guard(60)]] },
   { name: 'w16-dive-at-a-rocked-rival', about: 'a dive at a rocked rival comes down over fifteen ticks', set: { ...ROCK, gap: 3000 }, sides: [[L, wait(14), { press: Press.Jump }, wait(4), H], []] },
   { name: 'w17-homing-dash-in-reach', about: 'a homing dash started in reach lands after six ticks', set: STAND, sides: [[{ press: Press.Dash }], [wait(2), guard(20)]] },
   { name: 'w18-jump-while-rocked', about: 'JUMP while rocked is refused', set: ROCK, sides: [[L], [wait(19), { press: Press.Jump }]] },
@@ -44,7 +44,8 @@ const run = (r) => (Array.isArray(r) ? [r[0], 0, 0, r[1], r[2], 0, 0, 0, 255, 25
 export function edgeVector({ name, about, set, sides }) {
   const v00 = readVector('v00-idle.json'), doc = structuredClone(v00.rulesDoc9), ace = doc.fighters[0];
   // the numbers a rules-10 issue sets (lib/rules10Issue), always the current ones
-  Object.assign(doc.rules, issued.RULES10_GLOBALS); Object.assign(doc.tempo, issued.RULES10_TEMPO); Object.assign(doc.pace, issued.RULES10_PACE); Object.assign(doc.attrs, issued.RULES10_ATTRS);
+  Object.assign(doc.rules, issued.RULES10_GLOBALS); Object.assign(doc.tempo, issued.RULES10_TEMPO); Object.assign(doc.pace, issued.RULES10_PACE); Object.assign(doc.phase, issued.RULES10_PHASE);
+  ace.runMmPerSec = Math.floor(ace.runMmPerSec * issued.RULES10_RUN_PM / 1000); Object.assign(doc.attrs, issued.RULES10_ATTRS);
   const half = Math.trunc(set.gap / 2), xs = set.at ?? [-half, set.gap - half];
   const fighter = (id, side, extra = {}) => ({ ...ace, id, side, startXMm: xs[side], ...extra });
   doc.fighters = [
