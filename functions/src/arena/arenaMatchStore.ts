@@ -34,7 +34,7 @@ import { recordAccountRepair, RepairChange } from '../lib/accountRepairAudit';
 import { FIGHT_ATTRS_FLAG, FIGHT_CHASE_FLAG, FIGHT_INPUTS_CAPABILITY_FIELD, FIGHT_INPUTS_SCHEMA, FIGHT_LOG_FIELD, FIGHT_RECEIPT_FIELD, FIGHT_RECEIPT_SCHEMA, FIGHT_REPLAY_FLAG, FIGHT_REPLAY_MODE, FightReplayIssueWire } from '../shared/fightReplayContract';
 import { FightReplayError, FightReplayVerdict, readIssue, verifyFightReplay } from '../sim/fight/replay';
 import { isLiveFightRulesAsk, rulesAskFlags } from '../lib/rules9Issue';
-import { duelLessonUpdates, liveWinFloorMs, rules10Granted, rules10Input } from '../lib/rules10Issue';
+import { duelLessonUpdates, liveWinFloorMs, rules10Granted, rules10Input, rules10Refusal } from '../lib/rules10Issue';
 import { RULES_SCHEMA_10 } from '../sim/fight/rules';
 import { equippedSignatureFor } from '../lib/signatureMoves';
 import { buildFightReplayIssue, inputLogCombatant } from '../rival/fightReplayIssue';
@@ -550,6 +550,11 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
   const identity = c.operation === 'issue' ? createHash('sha256').update(JSON.stringify([c.tierId,c.paymentMethod,c.holobotId,c.opponentName,...(c.tournamentId === undefined ? [] : [c.tournamentId]),...(c.duelSchema === undefined ? [] : [{duelSchema:c.duelSchema}]),
     ...(c[FIGHT_INPUTS_CAPABILITY_FIELD] === undefined ? [] : [{duelInputs:c[FIGHT_INPUTS_CAPABILITY_FIELD]}]),...(c[FIGHT_RULES_CAPABILITY_FIELD] === undefined ? [] : [{fightRules:c[FIGHT_RULES_CAPABILITY_FIELD]}])])).digest('hex') : '';
   try {
+    // A duel-rules-10 ask gets that duel or this refusal, before the fee or anything else (rules10Refusal; a cup asks in command()). Only a request
+    // that is stored already is answered with its match.
+    const tenRefused = c.operation === 'issue' && c.tournamentId === undefined
+      ? rules10Refusal(c[FIGHT_RULES_CAPABILITY_FIELD], { live: arenaFightReplay && c[FIGHT_INPUTS_CAPABILITY_FIELD] === FIGHT_INPUTS_SCHEMA, chase: fightChase, attrs: fightAttrs }) : null;
+    if (tenRefused && !(await parentRef.collection('requests').doc(c.requestId).get()).exists) throw new ArenaError('live_unavailable', undefined, tenRefused);
     await releaseUnreadableMatch(firestore, uid, nowMs);
     if (c.operation === 'issue' || c.operation === 'resume' || c.operation === 'settle') await sweepExpiredLiveMatch(firestore, uid, nowMs);
     if (c.operation === 'issue') await sweepDuelRun(firestore, uid, nowMs, { supersedeUnbound: true });   // duel-run-lease-1: R2 / R3
@@ -641,7 +646,7 @@ export async function transactArenaMatch(firestore: Firestore, uid: string, raw:
         }
         // rival-live-only (Pak 2026-11-11), the rival host's rule: a live-only client (duel-inputs-2 + the duel-rules-6 ask, no
         // duelSchema) that cannot get an input-log match is refused here, before the fee, the match, the request row or the lease.
-        if (!tournament && !resolverDuel && c[FIGHT_INPUTS_CAPABILITY_FIELD] === FIGHT_INPUTS_SCHEMA && rules6Asked && c.duelSchema === undefined)
+        if (!tournament && !resolverDuel && c[FIGHT_INPUTS_CAPABILITY_FIELD] === FIGHT_INPUTS_SCHEMA && rules6Asked && (c.duelSchema === undefined || c[FIGHT_RULES_CAPABILITY_FIELD] === RULES_SCHEMA_10))
           throw new ArenaError('live_unavailable', undefined, arenaFightReplay ? 'lineup_unsupported' : 'replay_off');
         if (!resolverDuel && c.duelSchema === DUEL_RECEIPT_SCHEMA) {
           if (Math.floor(hp) <= 0) return fail('holobot_ko');

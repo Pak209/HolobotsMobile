@@ -300,7 +300,7 @@ export function validateHoloZoneCommand(raw: unknown): HoloZoneCommand {
     // guard-hold-1: rules-7 = rules-6 + guard; stamina-wind-1: rules-8 = rules-7 + stamina; duel-rules-9 = rules-8 + pace + move blocks
     const declared = c[FIGHT_INPUTS_CAPABILITY_FIELD] === FIGHT_INPUTS_SCHEMA, { rules9, rules8, rules7, rules6 } = rulesAskFlags(c.fightRules);
     const courtFighter = isCityCourtZone(c.zoneId) && typeof c.holobotId === "string" && HOLOZONE_FIELDED_ID.test(c.holobotId);
-    const liveOnly = declared && rules6 && c.duelSchema === undefined;
+    const liveOnly = declared && rules6 && (c.duelSchema === undefined || c.fightRules === RULES_SCHEMA_10);
     if (liveOnly && !courtFighter) throw new HoloZoneError("invalid_request");
     const live: { live?: { rules6: boolean; liveOnly: boolean; rules7?: boolean; rules8?: boolean; rules9?: boolean; rules10?: boolean } } = declared && courtFighter ? { live: { rules6, liveOnly, ...(rules7 ? { rules7 } : {}), ...(rules8 ? { rules8 } : {}), ...(rules9 ? { rules9 } : {}), ...(c.fightRules === RULES_SCHEMA_10 ? { rules10: true } : {}) } } : {};
     // Plan-and-send opt-in: Guild Court only, naming the one Holobot that fights. A request cannot pick anything else.

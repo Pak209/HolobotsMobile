@@ -40,7 +40,8 @@ import { db } from '../admin';
 import { FIGHT_ATTRS_FLAG, FIGHT_CHASE_FLAG, FIGHT_INPUTS_CAPABILITY_FIELD, FIGHT_INPUTS_SCHEMA, FIGHT_LOG_FIELD, FIGHT_RECEIPT_FIELD, FIGHT_REPLAY_FLAG, FIGHT_REPLAY_MODE, FightReceiptWire, FightReplayIssueWire } from '../shared/fightReplayContract';
 import { FightReplayError, FightReplayVerdict, verifyFightReplay } from '../sim/fight/replay';
 import { isLiveFightRulesAsk, rulesAskForLevel, rulesAskLevel, type RulesAskLevel } from '../lib/rules9Issue';
-import { duelLessonUpdates, liveWinFloorMs, rules10Enabled, rules10Input } from '../lib/rules10Issue';
+import { RULES_SCHEMA_10 } from '../sim/fight/rules';
+import { duelLessonUpdates, liveWinFloorMs, rules10Enabled, rules10Input, rules10Refusal } from '../lib/rules10Issue';
 import { equippedSignatureFor } from '../lib/signatureMoves';
 import { buildFightReplayIssue, inputLogCombatant } from '../rival/fightReplayIssue';
 import { FIGHT_PLAUSIBILITY_COLLECTION, FIGHT_RULES_CAPABILITY_FIELD } from '../rival/rivalBattleStore';
@@ -246,6 +247,11 @@ export async function transactWildDuel(store: Firestore, uid: string, raw: unkno
       return await quote(store, uid, c.spotId, nowMs);
     }
     if (c.operation === FIGHT_STARTED_OPERATION) return await fightStarted(store, uid, c.battleId, nowMs);
+    if (c.operation === 'issue' && c.rules === 10) {
+      // A duel-rules-10 ask gets that duel or this refusal: no Unit, no toy, no spot (rules10Refusal). A request that is stored already is answered.
+      const refused = rules10Refusal(RULES_SCHEMA_10, { live: true, chase: options.fightChase ?? process.env[FIGHT_CHASE_FLAG] === '1', attrs: options.fightAttrs ?? process.env[FIGHT_ATTRS_FLAG] === '1' });
+      if (refused && !(await store.doc(`wildDuels/${uid}/requests/${c.requestId}`).get()).exists) return fail('live_unavailable', undefined, { reason: refused });
+    }
     await sweepOpenDuel(store, uid, nowMs);
     if (c.operation === 'issue') return await issue(store, uid, c, nowMs, options);
     if (c.operation === 'forfeit') return await forfeit(store, uid, c, nowMs);

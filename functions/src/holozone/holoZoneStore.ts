@@ -5,7 +5,8 @@ import {withRankHealingReward} from "../lib/rankHealingReward";
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Firestore } from 'firebase-admin/firestore';
 import { readTravelSquad } from '../acquisition/captureOwnership';
-import { duelLessonUpdates, liveWinFloorMs, rules10Enabled } from '../lib/rules10Issue';
+import { RULES_SCHEMA_10 } from '../sim/fight/rules';
+import { duelLessonUpdates, liveWinFloorMs, rules10Enabled, rules10Refusal } from '../lib/rules10Issue';
 import { closeCourtRunNoPay, CourtLivePre, courtSettleCommand, isCityCourtZone, HOLOZONE_COOLDOWN_MS, HOLOZONE_LAST_SETTLED_FIELD, HOLOZONE_MIN_XP_MS, HOLOZONE_RECORD_SCHEMA, holoZoneLastSettledAfterExpiry, holoZoneLastSettledAfterSettle, HoloZoneRunRecord, readHoloZoneLastSettled, requireHoloZoneOffCooldown, HoloZoneError, holoZoneStatus, issueHoloZoneRun, readHoloZoneRuns, settleHoloZoneRun, validateHoloZoneCommand } from '../lib/holoZoneRuns';
 import { holoZonesArcBuiltFor, readStoryFlags, StoryError } from '../story/storyFlags';
 import { holoZoneIssueReplyForVersion, holoZoneSettleReplyForVersion, holoZoneStatusReplyForVersion } from '../lib/holoZoneWire';
@@ -136,6 +137,9 @@ export async function transactHoloZoneRun(db: Firestore, uid: string, raw: unkno
   const live = command.operation === 'issue' && command.live && courtFightReplay ? command.live : undefined;
   // court-live-only (the rival / Arena rule, Pak 2026-11-11): a live-only client that cannot get a live fight is refused before
   // anything is read or written (no run, no superseded run, no HP ledger write, no cooldown).
+  // A duel-rules-10 ask gets that duel or this refusal (rules10Refusal).
+  const tenRefused = command.operation === 'issue' && command.live?.rules10 ? rules10Refusal(RULES_SCHEMA_10, { live: courtFightReplay, chase: fightChase, attrs: fightAttrs }) : null;
+  if (tenRefused) throw new HoloZoneError('live_unavailable', undefined, { reason: tenRefused });
   if (command.operation === 'issue' && command.live?.liveOnly && !live) throw new HoloZoneError('live_unavailable', undefined, { reason: 'replay_off' });
   await sweepExpiredLiveRuns(db, uid, nowMs);
   if (command.operation === 'issue') await sweepDuelRun(db, uid, nowMs, { supersedeUnbound: true });   // duel-run-lease-1: R2 / R3

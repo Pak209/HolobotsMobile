@@ -30,7 +30,7 @@ import { applyPartBoosts, equippedPartBoosts, ledgerHealthAfterFight } from '../
 import { closeRivalBattleNoPay, RIVAL_SCHEMA_V3, RivalLiveSettle } from '../lib/rivalLadder';
 import { FIRST_WIN_COLLECTION, firstWinAvailable, firstWinRecord, livePerformanceFromReceipt } from '../lib/liveWinRewards';
 import { isLiveFightRulesAsk, rulesAskFlags } from '../lib/rules9Issue';
-import { CALM_FIRST_DUEL_ASK, duelLessonUpdates, liveWinFloorMs, rules10Enabled, rules10Granted, rules10Input } from '../lib/rules10Issue';
+import { CALM_FIRST_DUEL_ASK, duelLessonUpdates, liveWinFloorMs, rules10Enabled, rules10Granted, rules10Input, rules10Refusal } from '../lib/rules10Issue';
 import { RULES_SCHEMA_10 } from '../sim/fight/rules';
 import { equippedSignatureFor, type SignatureMoveRow } from '../lib/signatureMoves';
 import { FIGHT_STARTED_OPERATION, fightMarkReply, freeLeavesPath, keepsLeftFights, LEFT_BEFORE_FIGHT_CLOSED_BY, readLeftBeforeFight, ruleLeave, takeKeptFight, takesFightMark, type LeaveRuling } from '../lib/leftBeforeFight';
@@ -180,7 +180,7 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
   // stamina-wind-1: 'duel-rules-8' = the duel-rules-7 ask + the stamina block
   // duel-rules-9 (lib/rules9Issue): 'duel-rules-9' = the duel-rules-8 ask + the pace and move blocks (issued as rules-8 until the
   // rules-9 sim is copied: the fallback)
-  // duel-rules-10 (lib/rules10Issue): 'duel-rules-10' = the duel-rules-9 ask + the ko block while HOLOCITY_RULES_10 is on; off = the -9 issue
+  // duel-rules-10 (lib/rules10Issue): 'duel-rules-10' = the duel-rules-9 ask + the ko block while HOLOCITY_RULES_10 is on; off = refused below (rules10Refusal)
   if (rulesAsked !== undefined && !isLiveFightRulesAsk(rulesAsked)) throw new RivalError('invalid_request');
   const { rules9: rules9Asked, rules8: rules8Asked, rules7: rules7Asked, rules6: rules6Asked } = rulesAskFlags(rulesAsked);
   const allowLegacySettlement = options.allowLegacySettlement ?? process.env.HOLOCITY_RIVAL_ALLOW_LEGACY_DIDWIN !== '0';
@@ -199,7 +199,11 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
   // treats any non-live reply as a failure, so an issue this host cannot make input-log is refused before anything is written: no
   // battle, no open-ledger slot, no vitals snapshot (otherwise the orphan blocks the retry with too_many_open for up to the 2 h TTL).
   // Requests that send duelSchema, or duelInputs alone (Unity's FightFlow, the pvp-daily request), keep today's fallback unchanged.
-  const liveOnly = command.operation === 'issue' && capability === FIGHT_INPUTS_SCHEMA && rules6Asked && (resolverAsked === undefined || calmAsked);
+  // A duel-rules-10 ask gets that duel or this refusal, whatever stands beside it (rules10Refusal).
+  const tenAsked = command.operation === 'issue' && rulesAsked === RULES_SCHEMA_10;
+  const tenRefused = tenAsked ? rules10Refusal(rulesAsked, { live: inputLogIssue, chase: fightChase, attrs: fightAttrs }) : null;
+  if (tenRefused) throw new RivalError('live_unavailable', undefined, { reason: tenRefused });
+  const liveOnly = command.operation === 'issue' && capability === FIGHT_INPUTS_SCHEMA && rules6Asked && (resolverAsked === undefined || tenAsked);
   if (liveOnly && !inputLogIssue) throw new RivalError('live_unavailable', undefined, { reason: 'replay_off' });
   const healthEnabled=!legacyMode || inputLogIssue || (raw as {healthSchema?:unknown})?.healthSchema===RIVAL_HEALTH_SCHEMA;
   const userRef = db.doc(`users/${uid}`);
@@ -304,7 +308,7 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
           cpuStartSync: cpuStartSync(fightRankForTier(r.battle.tier)), readinessStart: starts } : {})}) : null;
       // rival-live-only: a lineup the fight core cannot express would drop to resolver/legacy; a live-only client gets the refusal
       // instead (thrown inside the transaction, so every buffered write above is discarded).
-      if (calmAsked && fightIssue && !isRules10Id(fightIssue.rulesId)) throw new RivalError('live_unavailable', undefined, { reason: 'replay_off' });
+      if (tenAsked && fightIssue && !isRules10Id(fightIssue.rulesId)) throw new RivalError('live_unavailable', undefined, { reason: 'replay_off' });
       if (liveOnly && !fightIssue) throw new RivalError('live_unavailable', undefined, { reason: 'lineup_unsupported' });
       if (fightIssue) { r.battle.duel = fightIssue; if (pvpReplay === 'dry_run' && r.battle.source === PVP_ASYNC_SOURCE) r.battle.replayGate = 'dry_run'; }
       else if (legacyMode) r.battle.duel = {mode:'legacy'};

@@ -28,10 +28,9 @@ test('the ask: known to every host, it includes the older asks; the switch is on
 });
 
 for (const [name, open] of Object.entries(HOSTS)) {
-  test(`${name}: switch off = exactly the duel-rules-9 issue; an older ask never gets duel-rules-10`, async () => {
+  test(`${name}: switch off = no duel-rules-10 and no older one in its place (test-rules10-ask.mjs); an older ask never gets duel-rules-10`, async () => {
     const same = (w) => JSON.stringify(w.duel).replaceAll(w.id, 'ID');
-    const nine = await withFlagsAsync(OFF, () => open('duel-rules-9'));
-    assert.equal(same(await withFlagsAsync(OFF, () => open('duel-rules-10'))), same(nine));
+    await withFlagsAsync(OFF, () => assert.rejects(open('duel-rules-10'), code('live_unavailable')));
     for (const ask of ['duel-rules-9', 'duel-rules-8', 'duel-rules-7', 'duel-rules-6']) {
       const [off, on] = [await withFlagsAsync(OFF, () => open(ask)), await withFlagsAsync(ON, () => open(ask))];
       assert.equal(id(on.duel), ask); assert.equal(same(on), same(off), `${ask} does not see the switch`);

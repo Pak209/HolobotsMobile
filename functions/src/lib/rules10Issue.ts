@@ -23,6 +23,17 @@ export function rules10Enabled(env: Record<string, string | undefined> = process
 export function rules10Granted(ask: unknown, env: Record<string, string | undefined> = process.env): boolean {
   return ask === RULES_SCHEMA_10 && rules10Enabled(env);
 }
+/**
+ * Why an issue that asks for duel-rules-10 cannot have it: the app gets that duel or the refusal `live_unavailable` with this reason, never an
+ * older live duel or a second choice named beside the ask. Null = it can, or the ask is another one. `live` = this host issues input-log
+ * fights now and the request declares them; chase + attrs = the blocks below duel-rules-10. A host asks it before it reads into or writes
+ * anything, so today's request on the same press finds the account as it was. An expedition does not: its fights stay on duel-rules-9.
+ */
+export type Rules10Refusal = "rules_10_off" | "replay_off";
+export function rules10Refusal(ask: unknown, host: { live: boolean; chase: boolean; attrs: boolean }, env: Record<string, string | undefined> = process.env): Rules10Refusal | null {
+  if (ask !== RULES_SCHEMA_10) return null;
+  return !rules10Enabled(env) ? "rules_10_off" : host.live && host.chase && host.attrs ? null : "replay_off";
+}
 
 /** The ask for a pilot's first duel as a live one (the rival host's issue only): duel-rules-10 against the calm partner
  * (sim/fight/calmPartner.ts) while that duel is still before him, else the ordinary duel-rules-10 issue. An unknown ask to every other host, and
