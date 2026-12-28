@@ -1061,7 +1061,7 @@
     "guardBps": 8500,
     "slipBps": 3000,
     "pressBps": 7500,
-    "breathTicks": 0
+    "breathTicks": 15
    },
    "lesson": 0
   },
