@@ -1,11 +1,14 @@
 import { Firestore } from 'firebase-admin/firestore';
 import { commitVitals, effectiveVitals, VitalsRow } from '../lib/autoHeal';
+import { RIVAL_LAST_SETTLED_FIELD } from '../lib/rivalLadder';
+import { FIGHT_REPLAY_MODE } from '../shared/fightReplayContract';
 /**
  * duel-run-lease-1 (owner ruling 1, 2026-12-02): a duel-healing-1 run (duelHealingRuns/{uid}) no longer holds the account's activity
  * lease for good. Besides its own settle (duelHealingHost, unchanged) it closes:
  *  - R1 `battle_closed`: the rival battle it is bound to closes (settle, replay_mismatch, forfeit, left_before_fight), in that
  *    rival transaction (rivalBattleStore);
  *  - R2 `lapsed`: DUEL_RUN_LEASE_MS after its issue (not sliding), by the pre-transaction sweep at every guarded entry;
+ *    or, by the run's own settle, when that battle is an input-log one (besideVerifiedFight: the client's HP is not written);
  *  - R3 `superseded`: an activity issue finds it open and UNBOUND (rivalBattleId === null), by the same sweep.
  * Only a well-formed run (wellFormedRun) is ever closed or gets heal deltas; a minimal or malformed record keeps today's
  * fail-closed refusal (duelOpen stays strict inside every transaction). Whoever closes the run writes the squad's HP once:
@@ -181,6 +184,27 @@ export function cappedReceiptHeals<V extends Row>(run: unknown, settled: Record<
     out[id] = { ...row, currentHealth: Math.max(row.currentHealth, Math.min(row.maxHealth, clean(row.currentHealth + delta), ends[id] ?? Infinity)) };
   }
   return out;
+}
+/** A run issued this soon after a fight closed still belongs to it: its issue was on the way. */
+export const FIGHT_JUST_CLOSED_MS = 10_000;
+/**
+ * Whether the server itself writes the HP of the fight this run stands beside, so that the run's own settle must not (it closes with
+ * the paid heals only): the run is bound to an input-log rival battle; or it is bound to none, and a wild duel is open, or a wild duel,
+ * an Arena match or a rival battle closed after the run's issue or just before it. False for every other run: the presented HP lands.
+ * Read before the settle's transaction, without locks: those fights' settles hold these docs while they wait for users/{uid}, the mode of
+ * a battle never changes, and a wild duel is either still open here or has left its closing time.
+ */
+export async function besideVerifiedFight(db: Firestore, uid: string): Promise<{ runId: string; beside: boolean } | null> {
+  const run = (await db.doc(`duelHealingRuns/${uid}`).get()).data();
+  if (!wellFormedRun(run)) return null;
+  const read = async (path: string) => { const v = (await db.doc(path).get()).data(); return plainObject(v) ? v : {}; };
+  if (typeof run.rivalBattleId === 'string') {
+    const { duel } = await read(`rivalBattles/${uid}/battles/${run.rivalBattleId}`);
+    return { runId: run.runId, beside: plainObject(duel) && duel.mode === FIGHT_REPLAY_MODE };
+  }
+  const [wild, arena, rival] = await Promise.all([read(`wildDuels/${uid}`), read(`arenaMatches/${uid}`), read(`rivalBattles/${uid}`)]);
+  const settled = rival[RIVAL_LAST_SETTLED_FIELD], closed = [wild.closedAtMs, arena.closedAtMs, ...(plainObject(settled) ? Object.values(settled) : [])];
+  return { runId: run.runId, beside: typeof wild.open === 'string' || closed.some(at => finite(at) && at >= run.issuedAtMs - FIGHT_JUST_CLOSED_MS) };
 }
 /** R2 / R3: why the sweep closes this record now, or null (not well-formed, not lapsed, and not a supersedable unbound run). */
 export function sweepReason(raw: unknown, nowMs: number, supersedeUnbound: boolean): DuelRunClosedBy | null {

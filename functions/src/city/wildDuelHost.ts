@@ -192,7 +192,7 @@ async function sweepExpired(store: Firestore, uid: string, nowMs: number) {
     const s = stateOf(state);
     if (s.open !== open || !object(raw) || raw.state !== 'open' || !(nowMs > raw.expiresAtMs)) return;
     tx.set(duelRef, closeDuel(duelOf(raw, open!), 'expired', nowMs));
-    tx.set(stateRef, { ...state, open: null });
+    tx.set(stateRef, { ...state, open: null, closedAtMs: nowMs });
   });
 }
 
@@ -405,7 +405,7 @@ async function forfeit(store: Firestore, uid: string, c: Extract<WildDuelCommand
     }
     if (leave.record) tx.set(store.doc(leave.record.path), leave.record.data);
     tx.set(duelRef, closed);
-    if (st.open === d.battleId) tx.set(stateRef, { ...stateRaw, open: null });
+    if (st.open === d.battleId) tx.set(stateRef, { ...stateRaw, open: null, closedAtMs: nowMs });
     return closedReply(closed, false);
   });
 }
@@ -427,7 +427,7 @@ async function settle(store: Firestore, uid: string, c: Extract<WildDuelCommand,
     const stateRaw = (await tx.get(stateRef)).data(), st = stateOf(stateRaw);
     if (pre.mismatch) {
       tx.set(duelRef, closeDuel(d, 'replay_mismatch', nowMs, { replayRejection: pre.mismatch }));
-      if (st.open === d.battleId) tx.set(stateRef, { ...stateRaw, open: null });
+      if (st.open === d.battleId) tx.set(stateRef, { ...stateRaw, open: null, closedAtMs: nowMs });
       return { [THROW_AFTER_COMMIT]: new WildDuelError('replay_mismatch', undefined, pre.mismatch) };
     }
     const verdict = pre.verdict!, receipt: FightReceiptWire = verdict.receipt, won = receipt.winner === 'player';
@@ -501,7 +501,7 @@ async function settle(store: Firestore, uid: string, c: Extract<WildDuelCommand,
     tx.update(userRef, userUpdates);
     tx.set(duelRef, settled);
     if (firstWin) tx.set(firstWinRef, firstWinRecord('wild', d.battleId, nowMs));
-    tx.set(stateRef, { schemaVersion: WILD_DUEL_STATE_SCHEMA, ...(object(stateRaw) ? stateRaw : {}), progress, open: st.open === d.battleId ? null : st.open });
+    tx.set(stateRef, { schemaVersion: WILD_DUEL_STATE_SCHEMA, ...(object(stateRaw) ? stateRaw : {}), progress, ...(st.open === d.battleId ? { open: null, closedAtMs: nowMs } : { open: st.open }) });
     if (sessionWrite) tx.set(sessionRef, sessionWrite);
     if (receiptWrite) tx.create(store.doc(`wildEncounterSessions/${uid}/receipts/${WILD_DUEL_RECEIPT_PREFIX}${d.battleId}`), receiptWrite);
     if (won && verdict.plausibility.flagged) tx.set(store.doc(`${FIGHT_PLAUSIBILITY_COLLECTION}/${uid}_${d.battleId}`), { uid, battleId: d.battleId, source: 'wild_duel', flaggedAtMs: nowMs,

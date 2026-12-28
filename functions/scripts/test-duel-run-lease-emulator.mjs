@@ -289,6 +289,16 @@ test('E12 capped: the run lapses before the live settle lands; the settle\'s own
   assert.equal(late.alreadyProcessed, true); settleReplyValid(late);
 });
 
+test('E17 live, the run settles first with HP of another scale: the ledger keeps its rows, then the replay rows and the bench heal land, as when the rival settles first', async () => {
+  const now = Date.now(), { uid, issue, run, delta, kumaAfter, issuedAt } = await liveDuelWithBenchHeal(now), at = issuedAt + 30_000, stored = (await get(uid)).holobotVitals;
+  const s = await duel(uid, { operation: 'settle', runId: run.runId, health: [59.136, 0, 0].map((currentHealth, i) => ({ holobotId: ['shadow', 'ace', 'kuma'][i], currentHealth })) }, at - 60);
+  settleReplyValid(s); assert.equal(s.alreadyProcessed, false);
+  let p = await get(uid); for (const id of ['shadow', 'ace']) assert.deepEqual(p.holobotVitals[id], stored[id], id);
+  const settled = await rival(uid, { operation: 'settle', battleId: issue.battleId, inputLog: liveLog(issue.duel) }, at, LIVE); assert.ok(settled.fightReceipt?.verified);
+  p = await get(uid); assertLiveSettleHp(p, (await db.doc(`rivalBattles/${uid}/battles/${issue.battleId}`).get()).data(), settled.fightReceipt, stored, at, hp(p, 'kuma'));
+  assert.ok(Math.abs(hp(p, 'kuma') - Math.min(run.vitals.kuma.maxHealth, run.vitals.kuma.currentHealth + delta)) < 0.1 && kumaAfter > run.vitals.kuma.currentHealth, 'KUMA keeps the paid heal');
+});
+
 // ---------------------------------------------------------------- E13 R1 after the mentor-loss restore (the mentor-loss exception)
 
 /**
@@ -535,8 +545,8 @@ test('E15 live forfeit and run settle together, run settle first: both land, no 
   assert.ok(riv.ms < LOCK_FREE_MS && heal.ms < LOCK_FREE_MS, `forfeit ${riv.ms} ms, run ${heal.ms} ms`);
   assert.equal(riv.r.closedBy, 'forfeit');
   const p = await get(uid), doc = await runDoc(uid);
-  for (const id of ['shadow', 'ace', 'kuma']) assert.equal(hp(p, id), presented[id], id + ': the presented damage (run settle first)');
-  assert.deepEqual([doc.open, doc.closedBy], [false, undefined]);
+  for (const id of ['shadow', 'ace']) assert.equal(hp(p, id), run.vitals[id].currentHealth, id + ': HP as issued, as when the forfeit lands first (E2)');
+  assert.ok(Math.abs(hp(p, 'kuma') - kumaAfter) < 0.1, 'the paid heal'); assert.deepEqual([doc.open, doc.closedBy], [false, 'battle_closed']);
 });
 
 // ---------------------------------------------------------------- E5 / E6 R3 supersede

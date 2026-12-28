@@ -11,7 +11,7 @@ import {healthRows,Vitals} from '../lib/rivalHealth';
 import {commitVitals,effectiveVitals} from '../lib/autoHeal';
 import {buildPlayerCombatants,readOpenBattles} from '../lib/rivalLadder';
 import {readHoloZoneRuns} from '../lib/holoZoneRuns';
-import {DUEL_RUN_LEASE_MS,DUEL_RUN_LEASE_SCHEMA,sweepDuelRun} from './duelRunLease';
+import {besideVerifiedFight,closeRunWrites,DUEL_RUN_LEASE_MS,DUEL_RUN_LEASE_SCHEMA,healDeltas,sweepDuelRun,wellFormedRun} from './duelRunLease';
 export const DUEL_SWITCH_LOCKOUT_MS=3000;
 export {DUEL_RUN_LEASE_MS};
 /** The run's rival-battle binding and its lease fields (duel-run-lease-1) are host-internal: replies keep the duel-healing-1 wire shape (no new field). */
@@ -43,6 +43,7 @@ export async function transactDuelHealing(firestore:Firestore,uid:string,raw:unk
  if(c.leaseSchema!==undefined&&(c.operation!=='issue'||c.leaseSchema!==DUEL_RUN_LEASE_SCHEMA))throw new RepairError('invalid_request');
  // R2 / R3 before the transaction (never before settle: a run's own settle still lands while the record is open).
  if(c.operation!=='settle')await sweepDuelRun(firestore,uid,now,{supersedeUnbound:c.operation==='issue'});
+ const fight=c.operation==='settle'?await besideVerifiedFight(firestore,uid):null;
  const freshId=randomUUID(),userRef=firestore.doc(`users/${uid}`),ref=firestore.doc(`duelHealingRuns/${uid}`);
  return firestore.runTransaction(async tx=>{
   // One first read for all three docs. The rival settle also reads and writes users/{uid} and this run, so a run read
@@ -75,6 +76,11 @@ export async function transactDuelHealing(firestore:Firestore,uid:string,raw:unk
   }
   if(c.fielded!==undefined)throw new RepairError('invalid_request');const rows=healthRows(c.health);if(!rows)throw new RepairError('invalid_request');
   if(c.operation==='settle'&&(rows.length!==r.squad.length||r.squad.some((id:string)=>!rows.some(row=>row.holobotId===id))))throw new RepairError('invalid_request');
+  // A fight the server replays writes its own HP: this run closes with its paid heals only, whatever the client shows.
+  if(c.operation==='settle'&&fight?.beside&&fight.runId===r.runId&&wellFormedRun(r)){
+   const {record,holobotVitals}=closeRunWrites(r,profile,now,'battle_closed',undefined,healDeltas(r),false);
+   if(holobotVitals)tx.update(userRef,{holobotVitals});tx.set(ref,record);return record.settlement;
+  }
   const vitals={...r.vitals} as Vitals;
   for(const row of rows){const v=vitals[row.holobotId];if(!r.squad.includes(row.holobotId)||!Object.hasOwn(vitals,row.holobotId)||!v||row.currentHealth>v.currentHealth)throw new RepairError('invalid_request');vitals[row.holobotId]={...v,currentHealth:row.currentHealth};}
   if(c.operation==='observe'){tx.set(ref,{...r,vitals});return {schemaVersion:'duel-healing-1',runId:r.runId,vitals};}
