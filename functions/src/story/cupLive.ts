@@ -22,6 +22,7 @@ import { liveWinWaitMs } from '../lib/liveWinClock';
 import { ledgerHealthAfterFight } from '../lib/partStats';
 import { BATTLE_PROGRESSION_SCHEMA } from '../lib/battleProgression';
 import { CUP_PRIZE_SCHEMA } from '../lib/cupRewards';
+import { RIVAL_BATTLE_TTL_MS } from '../lib/rivalLadder';
 import { rules10Enabled } from '../lib/rules10Issue';
 import { FIGHT_LOG_FIELD, FIGHT_REPLAY_FLAG, FightReceiptWire } from '../shared/fightReplayContract';
 import { TournamentId, tournamentIndex } from './arenaTournament';
@@ -39,8 +40,9 @@ export const CUP_LIVE_RANK_TIER: Readonly<Record<TournamentId, number>> = Object
 /** The part of their full health that comes back between two bouts, never above what they entered the cup with: the player, and every citizen still in. */
 export const CUP_LIVE_REST: Readonly<{ player: number; rival: number }> = Object.freeze({ player: 0.5, rival: 0.5 });
 
-/** One bout, from the host's issue to its last accepted settle. A fight is at most 180 s (rules maxTicks 5400 at 30 ticks a second). */
-export const CUP_LIVE_BOUT_TTL_MS = 10 * 60_000;
+/** One bout, from the host's issue to its last accepted settle: as long as a rival fight waits for its result, so a phone that is offline
+ * after a fight can still send it. After FIGHT! it is lost then; before, it comes again (cupLiveStore). */
+export const CUP_LIVE_BOUT_TTL_MS = RIVAL_BATTLE_TTL_MS;
 /** The whole paid entry, from the payment: a day, so a player who leaves can come back in the evening. The automatic cup has 30 min. The
  * entry holds the account's Arena lease as long; giving the cup up frees it at any time. */
 export const CUP_LIVE_ENTRY_TTL_MS = 24 * 60 * 60_000;
@@ -67,8 +69,9 @@ export class CupLiveError extends Error {
   constructor(readonly code: CupLiveErrorCode, readonly retryAfterMs?: number, readonly detail?: Record<string, unknown>) { super(code); this.name = 'CupLiveError'; }
 }
 
-/** The player's Holobot on the HP ledger's own scale (the match's entrant), not the fight's scale. `entryHealth` = as it entered the cup. */
-export type CupLivePlayer = { holobotId: string; level: number; maxHealth: number; currentHealth: number; entryHealth: number };
+/** The player's Holobot on the HP ledger's own scale (the match's entrant), not the fight's scale. `entryHealth` = as it entered the cup;
+ * `healthSinceMs` = when its last bout ended (null: none yet), from where the hours count for natural healing once the cup is closed. */
+export type CupLivePlayer = { holobotId: string; level: number; maxHealth: number; currentHealth: number; entryHealth: number; healthSinceMs: number | null };
 /** One citizen. `fighter` is the resolver fighter pinned at start; `currentHealth` is on that fighter's scale. */
 export type CupLiveCitizen = { entrantId: string; pilotName: string; holobotId: string; fighter: DuelFighterStats; currentHealth: number };
 /** One bout that is over. `how`: resolver = two citizens, played by the host; live = the player's verified fight; forfeit = the
@@ -202,7 +205,7 @@ function rest(s: CupLiveState): void {
 // ---- Start ----
 
 export type CupLiveStart = { matchId: string; tournamentId: TournamentId; seed: number; fightSeed: string; nowMs: number; expiresAtMs: number;
-  player: Omit<CupLivePlayer, 'entryHealth'>; citizens: readonly Omit<CupLiveCitizen, 'currentHealth'>[]; order: readonly string[] };
+  player: Omit<CupLivePlayer, 'entryHealth' | 'healthSinceMs'>; citizens: readonly Omit<CupLiveCitizen, 'currentHealth'>[]; order: readonly string[] };
 /** The bound live cup. When the player has a bye in the play-in, the play-in is resolved here, so the player's first step is a fight. */
 export function createCupLive(i: CupLiveStart): CupLiveState {
   try { tournamentIndex(i.tournamentId); } catch { throw new CupLiveError('unavailable'); }
@@ -220,7 +223,7 @@ export function createCupLive(i: CupLiveStart): CupLiveState {
     citizens.push({ ...structuredClone(c), currentHealth });
   }
   const s: CupLiveState = { schemaVersion: CUP_LIVE_SCHEMA, matchId: i.matchId, tournamentId: i.tournamentId, seed: i.seed, fightSeed: i.fightSeed, startedAtMs: i.nowMs,
-    expiresAtMs: i.expiresAtMs, phase: 'ready', endedBy: null, endedAtMs: null, round: 0, player: { ...p, entryHealth: p.currentHealth }, citizens, remaining: [...i.order], rows: [],
+    expiresAtMs: i.expiresAtMs, phase: 'ready', endedBy: null, endedAtMs: null, round: 0, player: { ...p, entryHealth: p.currentHealth, healthSinceMs: null }, citizens, remaining: [...i.order], rows: [],
     open: null, freeLeaves: [] };
   if (drawOf(s.remaining).pairs.some(x => holds(x, CUP_LIVE_PLAYER_ID))) return s;
   const next = closeRound(s, null);
@@ -318,7 +321,7 @@ export function settleCupBout(s: CupLiveState, battleId: string, result: CupBout
     winnerId: result.won ? CUP_LIVE_PLAYER_ID : open.opponentId, how: 'live', leftHealth: left ? result.playerHealth : result.opponentHealth,
     rightHealth: left ? result.opponentHealth : result.playerHealth, battleId };
   const state = closeRound(s, row);
-  state.open = null; state.phase = 'ready';
+  state.open = null; state.phase = 'ready'; state.player.healthSinceMs = nowMs;
   if (!result.won) end(state, 'lost', 'bout_lost', nowMs);
   else if (state.remaining.length === 1) end(state, 'won', 'final_won', nowMs);
   else rest(state);
@@ -336,6 +339,7 @@ function loseOpenBout(s: CupLiveState, endedBy: CupLiveEnd, nowMs: number): CupL
   const p = drawOf(s.remaining).pairs.find(x => holds(x, CUP_LIVE_PLAYER_ID))!, left = p.leftId === CUP_LIVE_PLAYER_ID;
   state.rows.push({ rowId: rowIdOf(open.round, p), round: open.round, leftId: p.leftId, rightId: p.rightId, winnerId: open.opponentId, how: 'forfeit',
     leftHealth: left ? open.playerHealth : open.opponentHealth, rightHealth: left ? open.opponentHealth : open.playerHealth, battleId: open.battleId });
+  state.player.healthSinceMs = open.issuedAtMs; // nobody saw it end
   end(state, nowMs > s.expiresAtMs ? 'expired' : 'forfeited', endedBy, nowMs);
   return state;
 }
@@ -398,10 +402,10 @@ export function expireCupLive(s: CupLiveState, nowMs: number): CupLiveState {
 
 /** Which existing helper of arenaMatchStore closes the paid match. settle = settleArenaBracketRecord (win or loss, today's quote,
  * paid once); cancel = cancelArenaBracketRecord (forfeit, nothing paid, no refund). Null while the cup runs. */
-export type CupLiveClose = { helper: 'settle'; won: boolean; playerHealth: number; opponentId: string; opponentHealth: number } | { helper: 'cancel'; playerHealth: number };
+export type CupLiveClose = { helper: 'settle'; won: boolean; playerHealth: number; opponentId: string; opponentHealth: number } | { helper: 'cancel'; playerHealth: number; healthSinceMs: number | null };
 export function cupLiveClose(s: CupLiveState): CupLiveClose | null {
   if (!over(s)) return null;
-  if (s.phase !== 'won' && s.phase !== 'lost') return { helper: 'cancel', playerHealth: s.player.currentHealth };
+  if (s.phase !== 'won' && s.phase !== 'lost') return { helper: 'cancel', playerHealth: s.player.currentHealth, healthSinceMs: s.player.healthSinceMs };
   const last = [...s.rows].reverse().find(r => r.how === 'live');
   if (!last) throw new CupLiveError('unavailable');
   const left = last.leftId === CUP_LIVE_PLAYER_ID;
@@ -437,7 +441,7 @@ export function readCupLive(raw: unknown): CupLiveState {
   const phases: readonly string[] = ['ready', 'bout_open', 'won', 'lost', 'forfeited', 'expired'];
   if (typeof s.matchId !== 'string' || !MATCH_ID.test(s.matchId) || !whole(s.seed) || typeof s.fightSeed !== 'string' || !HASH.test(s.fightSeed) || !phases.includes(s.phase) || !whole(s.round) || s.round > 4
     || !whole(s.startedAtMs) || !whole(s.expiresAtMs) || !object(s.player) || !finite(s.player.maxHealth) || !finite(s.player.currentHealth)
-    || s.player.currentHealth < 0 || !finite(s.player.entryHealth) || s.player.currentHealth > s.player.entryHealth || s.player.entryHealth > s.player.maxHealth || !Array.isArray(s.citizens) || s.citizens.length !== 8
+    || s.player.currentHealth < 0 || !finite(s.player.entryHealth) || s.player.currentHealth > s.player.entryHealth || s.player.entryHealth > s.player.maxHealth || (s.player.healthSinceMs !== null && !whole(s.player.healthSinceMs)) || !Array.isArray(s.citizens) || s.citizens.length !== 8
     || !Array.isArray(s.remaining) || s.remaining.length !== CUP_LIVE_SURVIVORS[s.round] || !Array.isArray(s.rows) || !Array.isArray(s.freeLeaves)) throw bad();
   try { tournamentIndex(s.tournamentId); } catch { throw bad(); }
   const ids = new Set([CUP_LIVE_PLAYER_ID, ...s.citizens.map(c => c?.entrantId)]);

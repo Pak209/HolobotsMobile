@@ -21,13 +21,14 @@ import { firstRead } from '../lib/txFirstRead';
 import { FIGHT_PLAUSIBILITY_COLLECTION } from '../rival/rivalBattleStore';
 import { FIGHT_ATTRS_FLAG, FIGHT_CHASE_FLAG, FIGHT_RECEIPT_FIELD, FIGHT_REPLAY_FLAG, FightReplayIssueWire } from '../shared/fightReplayContract';
 import { FightReplayError, FightReplayVerdict, verifyFightReplay } from '../sim/fight/replay';
-import { ARENA_BRACKET_SCHEMA } from './arenaBracket';
+import { ARENA_BRACKET_SCHEMA, createArenaBracket } from './arenaBracket';
 import { gatheringRoster } from './arenaGathering';
 import { ARENA_TOURNAMENT_SCHEMA, tournamentAdmission } from './arenaTournament';
 import { createCupLive, CUP_LIVE_PLAYER_ID, CUP_LIVE_RANK_TIER, CUP_LIVE_SCHEMA, CupBoutResult, cupBoutResult, cupBoutSeed, cupLiveClose, CupLiveCommand, cupLiveEnabled, CupLiveError, cupLiveOrder,
   CupLiveOpenBout, CupLiveState, cupLiveView, expireCupLive, giveBackBout, giveUpCup, leaveCupBout, markCupBout, nextCupBout, openCupBout, readCupLive, settleCupBout, validateCupLiveCommand } from './cupLive';
 import { cupBoutDuel } from './cupLiveIssue';
 import { readStoryFlags, StoryError, storyFlagsForReply } from './storyFlags';
+import { bracketEntrants } from './tournamentBracketStore';
 import { transactTournamentResult } from './tournamentResultStore';
 
 type Data = Record<string, any>;
@@ -59,7 +60,7 @@ function citizens(uid: string, m: Data) {
 
 function closeMatch(profile: Data, m: Data, s: CupLiveState, nowMs: number): { updates: Data; match: Data; repairs: readonly RepairChange[] } {
   const end = cupLiveClose(s)!;
-  if (end.helper === 'cancel') return { ...cancelArenaBracketRecord(profile, m, end.playerHealth, nowMs), repairs: [] };
+  if (end.helper === 'cancel') return { ...cancelArenaBracketRecord(profile, m, end.playerHealth, nowMs, end.healthSinceMs), repairs: [] };
   const rival = s.citizens.find(x => x.entrantId === end.opponentId)!;
   return settleArenaBracketRecord(profile, m, { ...rival.fighter, level: m.opponent.level, name: rival.holobotId.toUpperCase() }, end.playerHealth, end.opponentHealth, end.won, nowMs);
 }
@@ -70,7 +71,7 @@ export async function transactCupLive(db: Firestore, uid: string, raw: unknown, 
   // Made once, outside the retries. No request carries a seed or an id.
   const seed = randomBytes(4).readUInt32BE(0), fightSeed = randomBytes(32).toString('hex'), newBattleId = `cb_${randomBytes(16).toString('hex')}`;
   const userRef = db.doc(`users/${uid}`), leaseRef = db.doc(`arenaMatches/${uid}`), matchRef = db.doc(`arenaMatches/${uid}/matches/${c.matchId}`);
-  const liveRef = db.doc(`arenaBrackets/${uid}/live/${c.matchId}`), boutRef = (id: string) => liveRef.collection('bouts').doc(id);
+  const liveRef = db.doc(`arenaBrackets/${uid}/live/${c.matchId}`), bracketRef = db.doc(`arenaBrackets/${uid}/brackets/${c.matchId}`), boutRef = (id: string) => liveRef.collection('bouts').doc(id);
   try {
     const pre = await preVerify(liveRef, c);
     const out = await db.runTransaction(async tx => {
@@ -99,6 +100,8 @@ export async function transactCupLive(db: Firestore, uid: string, raw: unknown, 
         const bound = { ...m, state: 'active', startedAtMs: nowMs, bracket: { schemaVersion: ARENA_BRACKET_SCHEMA, matchId: m.matchId, boundAtMs: nowMs, live: true } };
         readArenaMatchRecord(bound, m.matchId);
         tx.set(matchRef, bound); tx.create(liveRef, s); tx.set(leaseRef, { ...lease, cup: { tournamentId: s.tournamentId, started: true } });
+        // Code from before live cups knows only this record: with it an open cup can be ended there too (its sweep, its own calls).
+        tx.set(bracketRef, { schemaVersion: ARENA_BRACKET_SCHEMA, bracket: createArenaBracket(m.matchId, s.tournamentId, seed, bracketEntrants(uid, m, seed)), cancelled: false });
         return answer(s, bound, false);
       }
 
@@ -165,12 +168,13 @@ export async function transactCupLive(db: Firestore, uid: string, raw: unknown, 
         return { state: r.state, refuse, reply: { schemaVersion: CUP_LIVE_SCHEMA, matchId: m.matchId, battleId: c.battleId, ...r.reply } as Data };
       } else if (c.operation === 'give_up') { const r = giveUpCup(s, nowMs); next = r.state; already = r.alreadyProcessed; }
 
+      if (c.operation === 'resume') already = !ranOut;
       let match: Data = m;
       if (cupLiveClose(next) && !wasOver) {
         if (m.state !== 'active' || !holds) throw new CupLiveError('unavailable');
         const closed = closeMatch(profile, m, next, nowMs);
         match = closed.match; Object.assign(updates, closed.updates);
-        tx.set(matchRef, match); tx.set(leaseRef, { ...lease, open: false, closedAtMs: nowMs });
+        tx.set(matchRef, match); tx.set(leaseRef, { ...lease, open: false, closedAtMs: nowMs }); tx.delete(bracketRef);
         recordAccountRepair(db, tx, uid, 'tournamentBracketHost.cupLive', closed.repairs, nowMs);
       }
       if (Object.keys(updates).length) tx.update(userRef, updates);

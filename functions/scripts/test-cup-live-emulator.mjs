@@ -32,6 +32,7 @@ test('a live cup from the entry to the prize, each step sent twice at once', asy
   assert.equal(cup.phase, 'won');
   const u = await user(); assert.deepEqual([u.wins, u.storyFlags.tournamentsWon, u.holosTokens], [1, 1, 1000 - 50 + 100 + 750]);
   assert.equal((await db.doc(`arenaMatches/${uid}`).get()).data().open, false);
+  assert.equal((await db.doc(`arenaBrackets/${uid}/brackets/${matchId}`).get()).exists, false, 'the record for older code goes with the cup');
   await deleteUserData(db, uid);
-  for (const path of [`arenaBrackets/${uid}/live`, `arenaBrackets/${uid}/live/${matchId}/bouts`, `rivalBattles/${uid}/ledger`]) assert.equal((await db.collection(path).get()).size, 0, path);
+  for (const path of [`arenaBrackets/${uid}/brackets`, `arenaBrackets/${uid}/live`, `arenaBrackets/${uid}/live/${matchId}/bouts`, `rivalBattles/${uid}/ledger`]) assert.equal((await db.collection(path).get()).size, 0, path);
 });

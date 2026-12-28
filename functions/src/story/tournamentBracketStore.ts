@@ -1,7 +1,7 @@
 import { arenaFighterSnapshot } from '../lib/arenaFighterSnapshot';
 import { createHash, randomBytes } from 'node:crypto';
 import { Firestore } from 'firebase-admin/firestore';
-import { ArenaError, readArenaMatchRecord, settleArenaBracketRecord, cancelArenaBracketRecord } from '../arena/arenaMatchStore';
+import { ARENA_MATCH_TTL_MS, ArenaError, readArenaMatchRecord, settleArenaBracketRecord, cancelArenaBracketRecord } from '../arena/arenaMatchStore';
 import { ARENA_TIERS } from '../lib/arenaEconomy';
 import { ActivityError, arenaOpen } from '../lib/arenaActivity';
 import { duelFighterFromCombatant } from '../lib/duelResolver';
@@ -30,7 +30,7 @@ function command(raw:unknown):Command {
     || (c.operation==='advance' && (!Number.isSafeInteger(c.expectedRound) || c.expectedRound!<0 || c.expectedRound!>4))) throw new StoryError('invalid_request');
   return c;
 }
-function entrants(uid:string,m:Data,seed:number):BracketEntrant[] {
+export function bracketEntrants(uid:string,m:Data,seed:number):BracketEntrant[] {
   const tier=ARENA_TIERS.findIndex(t=>t.id===m.tierId);
   const player:BracketEntrant={entrantId:'player',pilotName:'You',holobotId:m.entrant.holobotId,isPlayer:true,
     fighter:duelFighterFromCombatant({...applyPartBoosts(m.entrant as {maxHealth:number;attack:number;defense:number},m.partBoosts ?? EMPTY_PART_BOOSTS),tier} as Parameters<typeof duelFighterFromCombatant>[0])};
@@ -52,7 +52,7 @@ export const arenaBracketReply=(bracket:ArenaBracket,cancelled:boolean,alreadyPr
     fighter:{...entrant.fighter,...arenaFighterSnapshot(entrant.fighter,entrant.fighter.tier)}}))},cancelled});
 
 /** Match admission is the existing paid Arena issue; no new prices or client outcomes. */
-export async function transactTournamentBracket(db:Firestore,uid:string,raw:unknown,nowMs=Date.now(),options:{createSeed?:()=>number}={}) {
+export async function transactTournamentBracket(db:Firestore,uid:string,raw:unknown,nowMs=Date.now(),options:{createSeed?:()=>number;closeLive?:boolean}={}) {
   const c=command(raw);
   if (!Number.isSafeInteger(nowMs) || nowMs<0) throw new StoryError('invalid_request');
   // Generated once outside Firestore retries, never disclosed until start commits.
@@ -68,14 +68,20 @@ export async function transactTournamentBracket(db:Firestore,uid:string,raw:unkn
       if (!matchSnap.exists) throw new StoryError('not_admitted');
       const profile=userSnap.data()!,m=readArenaMatchRecord(matchSnap.data(),c.matchId),lease=leaseSnap.data();
       if (!m.tournament) throw new StoryError('not_admitted');
+      // cup-live-1: a cup fought live is not played here. Its bracket record only lies ready for code that does not know live cups
+      // (cupLiveStore); the sweep may close it that way (closeLive) when the live record cannot be read.
+      if (m.bracket?.live===true && !(options.closeLive===true && c.operation==='cancel')) throw new StoryError('not_admitted');
       if (c.operation==='start' && !bracketSnap.exists) {
         if (m.state!=='issued' || m.bracket || !readStoryFlags(profile.storyFlags).arenaGatheringSeen) throw new StoryError('not_admitted');
         tournamentAdmission(profile.storyFlags,m.tournament.tournamentId,m.entrant.level);
         if (!arenaOpen(lease) || lease?.matchId!==m.matchId) throw new StoryError('not_admitted');
         if (nowMs>m.expiresAtMs) throw new StoryError('match_expired');
-        const bracket=createArenaBracket(m.matchId,m.tournament.tournamentId,newSeed,entrants(uid,m,newSeed));
-        const bound={...m,state:'active',startedAtMs:nowMs,bracket:{schemaVersion:ARENA_BRACKET_SCHEMA,matchId:m.matchId,boundAtMs:nowMs}};
+        const bracket=createArenaBracket(m.matchId,m.tournament.tournamentId,newSeed,bracketEntrants(uid,m,newSeed));
+        // An entry paid for a live cup becomes the automatic cup here, with that cup's half hour; its lease no longer names a live cup.
+        const expiresAtMs=m.cupLive ? Math.min(m.expiresAtMs,nowMs+ARENA_MATCH_TTL_MS) : m.expiresAtMs;
+        const bound={...m,expiresAtMs,state:'active',startedAtMs:nowMs,bracket:{schemaVersion:ARENA_BRACKET_SCHEMA,matchId:m.matchId,boundAtMs:nowMs}};
         readArenaMatchRecord(bound,m.matchId);
+        if (m.cupLive) { const {cup:_cup,...rest}=lease!;void _cup;tx.set(leaseRef,{...rest,expiresAtMs}); }
         tx.set(matchRef,bound);tx.create(bracketRef,{schemaVersion:ARENA_BRACKET_SCHEMA,bracket,cancelled:false});
         return arenaBracketReply(bracket,false);
       }

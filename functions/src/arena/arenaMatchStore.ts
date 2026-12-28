@@ -21,7 +21,7 @@ import { BATTLE_COMBO_BONUS, BATTLE_PERFECT_DEFENSE_BONUS, BATTLE_LOSS_EXP_FRACT
 import { buildPlayerCombatants, playerCombatant, readOpenBattles, RivalError } from '../lib/rivalLadder';
 import { readHoloZoneRuns, HoloZoneError } from '../lib/holoZoneRuns';
 import { HealthError, requireLivingVitals, settleVitals, Vitals } from '../lib/rivalHealth';
-import { commitVitals, effectiveVitals } from '../lib/autoHeal';
+import { commitVitals, effectiveHealth, effectiveVitals, type VitalsRow } from '../lib/autoHeal';
 import { applyHolobotExperience, calculateExperience, HOLOBOT_BASE_STATS, normalizeUserHolobot } from '../lib/progression';
 import { holobotProgressionRow } from '../lib/battleProgression';
 import { DUEL_MAX_ROUNDS, DUEL_RECEIPT_SCHEMA, DuelReceipt, duelFighterFromCombatant, resolveDuel, validateDuelIntents } from '../lib/duelResolver';
@@ -857,13 +857,22 @@ export function settleArenaBracketRecord(profile:Data, raw:unknown, opponent:Dat
   return {updates,match:next,repairs:result.repairs};
 }
 
-/** A bound bracket can be abandoned using host-observed HP, including after expiry. */
-export function cancelArenaBracketRecord(profile:Data,raw:unknown,playerFinalHealth:number,nowMs:number) {
+/** A bound bracket can be abandoned using host-observed HP, including after expiry. `healthSinceMs` (a cup fought live, which may be open for
+ * a day): when the Holobot got that HP, so that it heals from there as it would have outside; null = no bout yet, the ledger stays as it is. */
+export function cancelArenaBracketRecord(profile:Data,raw:unknown,playerFinalHealth:number,nowMs:number,healthSinceMs?:number|null) {
   const m=match(raw,(raw as Match).matchId);
   if (!m.bracket || m.state!=='active') return fail('not_admitted');
   const issued:Vitals={[m.entrant.holobotId]:{currentHealth:m.entrant.currentHealth,maxHealth:m.entrant.maxHealth}};
   const holobotVitals=settleVitals(profile,issued,[{holobotId:m.entrant.holobotId,currentHealth:playerFinalHealth}],nowMs);
   const next:Match={...m,state:nowMs>m.expiresAtMs?'expired':'cancelled',closedAtMs:nowMs,settlementReceipt:{matchId:m.matchId,outcome:'forfeit',refunded:false,
     settlement:null,report:{playerFinalHealth},closedAtMs:nowMs,finalVitals:{[m.entrant.holobotId]:holobotVitals[m.entrant.holobotId]}}};
-  match(next,m.matchId);return {updates:{holobotVitals:commitVitals(profile.holobotVitals,holobotVitals,nowMs)},match:next};
+  match(next,m.matchId);
+  if (healthSinceMs===null) return {updates:{},match:next};
+  const written=commitVitals(profile.holobotVitals,holobotVitals,nowMs), id=m.entrant.holobotId;
+  if (healthSinceMs!==undefined) {
+    const max=holobotVitals[id].maxHealth, currentHealth=Math.min(max,playerFinalHealth), row={currentHealth,maxHealth:max,...(currentHealth<max?{hpUpdatedAt:healthSinceMs}:{})};
+    const stored=(profile.holobotVitals as Record<string,VitalsRow>)[id]; // never above what the ledger has by now
+    written[id]=effectiveHealth(row,nowMs)<effectiveHealth(stored,nowMs) ? row : stored;
+  }
+  return {updates:{holobotVitals:written},match:next};
 }

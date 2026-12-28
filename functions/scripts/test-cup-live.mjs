@@ -165,7 +165,7 @@ test('settle: a win before the fight could have been played is too fast; there i
 test('a log the replay rejects loses the cup: HP as issued, closed by the no-pay helper', () => {
   const s = ok(settle(open(start(), 1), 1, { kind: 'mismatch' }, T0 + MIN));
   assert.deepEqual([s.phase, s.endedBy, s.player.currentHealth, s.rows.at(-1).how, s.rows.at(-1).winnerId], ['forfeited', 'replay_mismatch', 120, 'forfeit', 'citizen_0']);
-  assert.deepEqual(C.cupLiveClose(s), { helper: 'cancel', playerHealth: 120 });
+  assert.deepEqual(C.cupLiveClose(s), { helper: 'cancel', playerHealth: 120, healthSinceMs: T0 });
 });
 
 test('a free leave gives the bout back as often as the ruling allows, and the same fight comes again; any other leave ends the cup', () => {

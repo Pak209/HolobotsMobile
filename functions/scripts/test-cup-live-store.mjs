@@ -170,7 +170,7 @@ test('a bout that ran out unmarked: a late result is refused and nothing is writ
   await assert.rejects(w.call({ operation: 'settle', battleId: b.battleId, inputLog: rush(b.duel) }, late), code('unknown_bout')); assert.equal(dump(w.db), before);
   await assert.rejects(w.call({ operation: 'leave', battleId: b.battleId }, late), code('bout_expired')); assert.equal(w.lease().open, false);
   const v = await cup(); let c = v.started.cup;
-  for (let n = 1; n <= 4; n++) { await v.bout(c, n * HOUR); c = (await v.call({ operation: 'resume' }, n * HOUR + HOUR / 2)).cup; assert.equal(c.phase, n <= 3 ? 'ready' : 'forfeited'); }
+  for (let n = 1; n <= 4; n++) { const at = (n - 1) * 2.3 * HOUR + 10_000; await v.bout(c, at); c = (await v.call({ operation: 'resume' }, at + 2.1 * HOUR)).cup; assert.equal(c.phase, n <= 3 ? 'ready' : 'forfeited'); }
 });
 
 test('the sweep closes a live cup nobody came back to, and leaves one that still has time', async () => {
@@ -244,4 +244,70 @@ test('the refusals reach the app with the cup in their details', async () => {
   assert.deepEqual(healRefusalDetails(new RepairError('over_cap', { cap: 9 })), { rejectionCode: 'over_cap' });
   assert.deepEqual(pvpErrorDetails(new RivalError('activity_conflict', undefined, detail)), { ...detail, rejectionCode: 'activity_conflict' });
   assert.deepEqual(expeditionRejection(new ExpeditionError('activity_conflict', detail)).details, { rejectionCode: 'activity_conflict', ...detail });
+});
+
+test('a marked bout won out of reach waits two hours for its result, like a rival fight', async () => {
+  assert.equal(C.CUP_LIVE_BOUT_TTL_MS, require('../lib/lib/rivalLadder.js').RIVAL_BATTLE_TTL_MS);
+  for (const [ms, counts] of [[11 * 60_000, true], [2 * HOUR, true], [2 * HOUR + 1, false]]) {
+    const w = await cup(), b = await w.bout(w.started.cup, 10_000); await w.call({ operation: 'fight_started', battleId: b.battleId }, 14_000);
+    const sent = w.call({ operation: 'settle', battleId: b.battleId, inputLog: rush(b.duel) }, 10_000 + ms);
+    if (counts) assert.equal((await sent).cup.phase, 'ready'); else { await assert.rejects(sent, code('bout_expired')); assert.equal(w.lease().open, false); }
+  }
+});
+
+test('a live-paid entry started as the automatic cup is that cup: no refusal names it, and it runs out after half an hour', async () => {
+  const a = account(), { matchId } = await a.issue(LIVE, FIGHT), at = T0 + 5 * HOUR, old = (operation, t, extra) => BR.transactTournamentBracket(a.db, a.uid, { schemaVersion: 'arena-bracket-1', operation, matchId, ...extra }, t);
+  assert.equal(a.lease().cup.started, false); await old('start', at);
+  assert.equal('cup' in a.lease(), false);
+  await assert.rejects(a.issue({ requestId: 'req_second_1', tournamentId: undefined }, {}, at + 1_000), code('activity_conflict', (e) => e.detail === undefined));
+  assert.deepEqual([a.lease().expiresAtMs, a.db.read(`arenaMatches/${a.uid}/matches/${matchId}`).expiresAtMs], [at + A.ARENA_MATCH_TTL_MS, at + A.ARENA_MATCH_TTL_MS]);
+  assert.equal((await old('advance', at + 60_000, { expectedRound: 0 })).bracket.round, 1); await old('cancel', at + 120_000).catch(() => {}); assert.equal(a.lease().open, false);
+  // near the end of the day the entry's own end holds; an entry paid for the automatic cup keeps its lease as it was written
+  const b = account(), late = await b.issue(LIVE, FIGHT), end = b.lease().expiresAtMs; await BR.transactTournamentBracket(b.db, b.uid, { schemaVersion: 'arena-bracket-1', operation: 'start', matchId: late.matchId }, end - 60_000); assert.equal(b.lease().expiresAtMs, end);
+  const c = account(), plain = await c.issue({}, FIGHT), before = c.lease(); await BR.transactTournamentBracket(c.db, c.uid, { schemaVersion: 'arena-bracket-1', operation: 'start', matchId: plain.matchId }, T0 + 1_000); assert.deepEqual(c.lease(), before);
+});
+
+const { effectiveHealth } = require('../lib/lib/autoHeal.js');
+async function hurtCup(share = 0.3) { // walks in hurt
+  const a = account(); await a.issue({ requestId: 'req_probe' }, FIGHT); const max = a.db.read(`arenaMatches/${a.uid}/matches/${a.lease().matchId}`).entrant.maxHealth;
+  const w = account(), hp = Math.floor(max * share); w.db.put(`users/${w.uid}`, { ...w.user(), holobotVitals: { ace: { currentHealth: hp, maxHealth: max, hpUpdatedAt: T0 } } });
+  const { matchId } = await w.issue(LIVE, FIGHT), call = (c, ms) => S.transactCupLive(w.db, w.uid, { schemaVersion: 'cup-live-1', matchId, ...c }, T0 + ms, FIGHT); let n = 0;
+  return { ...w, max, hp, matchId, call, started: await call({ operation: 'start' }, 1_000), bout: (c, ms) => call({ operation: 'bout', requestId: `req_bout_${++n}`, expectedRound: c.round }, ms),
+    now: (ms) => effectiveHealth(w.user().holobotVitals.ace, T0 + ms) };
+}
+const healed = (hp, max, ms) => Math.min(max, hp + Math.floor((max * ms) / (6 * HOUR)));
+
+test('a cup eats no natural healing: given up, run out or left, the hours since the last bout count', async () => {
+  const none = await hurtCup(); await none.call({ operation: 'give_up' }, 2 * HOUR); assert.equal(none.now(2 * HOUR), healed(none.hp, none.max, 2 * HOUR), 'no bout: since the entry');
+  const day = await hurtCup(); await day.call({ operation: 'resume' }, 25 * HOUR); assert.equal(day.now(25 * HOUR), day.max);
+  const won = await hurtCup(), b = await won.bout(won.started.cup, HOUR), r = await won.call({ operation: 'settle', battleId: b.battleId, inputLog: rush(b.duel) }, HOUR + 60_000), after = r.cup.entrants[0].currentHealth;
+  assert.ok(after < won.max); assert.equal((await won.bout(r.cup, 3 * HOUR)).duel.rules.fighters[0].hp, b.duel.rules.fighters[0].hp, 'in the cup only the rest between bouts');
+  await won.call({ operation: 'leave', battleId: (await won.call({ operation: 'resume' }, 3 * HOUR + 1_000)).cup.open.battleId, leftBeforeFight: true }, 3 * HOUR + 2_000);
+  await won.call({ operation: 'give_up' }, 4 * HOUR); assert.equal(won.now(4 * HOUR), healed(after, won.max, 3 * HOUR - 60_000)); assert.equal(won.now(5 * HOUR), healed(after, won.max, 4 * HOUR - 60_000), 'and goes on');
+  const m = won.db.read(`arenaMatches/${won.uid}/matches/${won.matchId}`); assert.equal(m.settlementReceipt.report.playerFinalHealth, after, 'the record keeps the health of the cup');
+  const lost = await hurtCup(), open = await lost.bout(lost.started.cup, HOUR); await lost.call({ operation: 'fight_started', battleId: open.battleId }, HOUR + 4_000);
+  await lost.call({ operation: 'leave', battleId: open.battleId }, 2 * HOUR); assert.equal(lost.now(2 * HOUR), healed(lost.hp, lost.max, HOUR), 'a bout that was left: since it was opened');
+});
+
+test('a started live cup can be closed by code that does not know it: the old bracket lies beside it, and goes with it', async () => {
+  const { cupLeaseAction, CUP_LEASE_SWEEP_GRACE_MS } = require('../lib/arena/cupLeaseSweep.js'), w = await cup(), beside = () => w.db.read(`arenaBrackets/${w.uid}/brackets/${w.matchId}`);
+  assert.equal(cupLeaseAction(w.lease(), w.match(), beside(), w.lease().expiresAtMs + CUP_LEASE_SWEEP_GRACE_MS + 1), 'forfeit');
+  const before = dump(w.db), old = (operation, extra) => BR.transactTournamentBracket(w.db, w.uid, { schemaVersion: 'arena-bracket-1', operation, matchId: w.matchId, ...extra }, T0 + 60_000);
+  for (const [operation, extra] of [['start'], ['resume'], ['advance', { expectedRound: 0 }], ['cancel']]) await assert.rejects(old(operation, extra), code('not_admitted'), operation);
+  assert.equal(dump(w.db), before, 'here the old calls cannot touch it');
+  await w.call({ operation: 'give_up' }, 90_000); assert.equal(beside(), undefined);
+});
+
+test('the sweep closes a live cup whose own record cannot be read, and counts a close once', async () => {
+  const { sweepExpiredCupLeases } = require('../lib/arena/cupLeaseSweep.js'), end = C.CUP_LIVE_ENTRY_TTL_MS + HOUR;
+  const run = (w, seen) => { const page = { docs: [{ id: w.uid, data: () => w.db.read(`arenaMatches/${w.uid}`) }] }, query = { where: () => query, orderBy: () => query, limit: () => query, get: async () => page };
+    const doc = (path) => (seen && path.endsWith(`matches/${w.matchId}`) ? { ...w.db.doc(path), get: async () => ({ exists: true, data: () => seen }) } : w.db.doc(path));
+    return sweepExpiredCupLeases({ doc, runTransaction: w.db.runTransaction, collection: () => query }, T0 + end, { clock: () => 0, writes: true }); };
+  for (const damage of ['changed', 'gone']) {
+    const w = await cup(), path = `arenaBrackets/${w.uid}/live/${w.matchId}`;
+    if (damage === 'gone') w.db.docs.delete(path); else w.db.put(path, { ...w.db.read(path), schemaVersion: 'cup-live-9' });
+    const n = await run(w); assert.deepEqual([n.forfeited, n.failed, w.lease().open, w.match().state], [1, 0, false, 'expired'], damage);
+  }
+  const w = await cup(), lease = w.lease(), seen = w.match(); await w.call({ operation: 'resume' }, end - 1); w.db.put(`arenaMatches/${w.uid}`, lease);
+  const n = await run(w, seen); assert.deepEqual([n.forfeited, n.alreadyClosed], [0, 1]);
 });
