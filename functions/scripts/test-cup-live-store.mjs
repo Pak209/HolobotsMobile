@@ -311,3 +311,20 @@ test('the sweep closes a live cup whose own record cannot be read, and counts a 
   const w = await cup(), lease = w.lease(), seen = w.match(); await w.call({ operation: 'resume' }, end - 1); w.db.put(`arenaMatches/${w.uid}`, lease);
   const n = await run(w, seen); assert.deepEqual([n.forfeited, n.alreadyClosed], [0, 1]);
 });
+
+test('a commit whose answer got lost: the database client runs the transaction again; the answer is whole and nothing counts twice', async () => {
+  const play = async (again) => {
+    const a = account(), { matchId } = await a.issue(LIVE, FIGHT), db = { ...a.db, runTransaction: async (fn) => { const r = await a.db.runTransaction(fn); return again ? a.db.runTransaction(fn) : r; } };
+    const seen = [], call = async (c, ms) => { const r = await S.transactCupLive(db, a.uid, { schemaVersion: 'cup-live-1', matchId, ...c }, T0 + ms, FIGHT); seen.push([c.operation, Object.keys(r).sort(), r.alreadyProcessed, r.free, r.started, !!r.duel, r.settlement ? [r.settlement.exp, r.settlement.holos, r.settlement.syncPoints, r.settlement.blueprints?.amount] : null, r.cupPrize?.holos, r.storyFlags?.tournamentsWon]); return r; };
+    let { cup: c } = await call({ operation: 'start' }, 1_000), ms = 10_000, n = 0;
+    const bout = () => call({ operation: 'bout', requestId: `req_bout_${++n}`, expectedRound: c.round }, ms);
+    const left = await bout(); await call({ operation: 'leave', battleId: left.battleId, leftBeforeFight: true }, ms + 1_000);
+    while (c.phase === 'ready') { const b = await bout(); await call({ operation: 'fight_started', battleId: b.battleId }, ms + 4_000);
+      c = (await call({ operation: 'settle', battleId: b.battleId, inputLog: rush(b.duel), prizeSchema: 'cup-prize-1', progressionSchema: 'battle-progression-1' }, ms + 60_000)).cup; ms += 120_000; }
+    const { wins, losses, holosTokens, storyFlags } = a.user(); return { seen, end: [c.phase, wins, losses, holosTokens, storyFlags.tournamentsWon, a.lease().open], leaves: a.db.read(`rivalBattles/${a.uid}/ledger/freeLeaves`).days };
+  };
+  const once = await play(false), twice = await play(true);
+  assert.deepEqual(twice.end, once.end); assert.deepEqual(twice.leaves, once.leaves);
+  for (const x of [once, twice]) for (const s of x.seen) { assert.ok(s[2] === (x === twice), `${s[0]}: says it was done before`); s[2] = null; }
+  const perKind = (x) => Object.fromEntries(x.seen.map((s) => [s[0], s])); assert.deepEqual(perKind(twice), perKind(once));
+});
