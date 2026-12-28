@@ -6,6 +6,7 @@
 // Schemas/fixtures/marketplace-item-purchase-1.fixture.json. The emulator test replays every case through Firestore.
 import { createRequire } from 'node:module';
 import { writeFileSync } from 'node:fs';
+delete process.env.HOLOCITY_REWARDS_79; // the fixture is a record of the numbers without rewards-79 (read at call time)
 const require = createRequire(import.meta.url);
 const Q = require('../lib/lib/marketplaceQuantity.js');
 const { refusalError } = require('../lib/lib/marketplaceRefusals.js');

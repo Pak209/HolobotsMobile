@@ -4,6 +4,7 @@
 // host-minted battle id), +20 per failed win for that wild Holobot, ownership through projectCapture, the spot's rest and the
 // capture receipt the old flow's readers use, idempotency, and the old Link path left exactly as it was.
 import test from 'node:test';
+import { bothRewards } from './lib/both-rewards.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fakeDb } from './lib/fake-firestore.mjs';
@@ -60,16 +61,16 @@ function idsRolling(min, max, n = 1) {
   return out;
 }
 
-test('chance table: Light 25 / Medium 45 / Heavy 100, +20 per failed win, the 4th win always joins', () => {
+bothRewards(test, 'chance table: Light 25 / Medium 45 / Heavy 100, +20 per failed win, the 4th win always joins', (R79) => {
   assert.deepEqual(W.WILD_DUEL_BASE_CHANCE, { light: 0.25, medium: 0.45, heavy: 1 });
-  assert.deepEqual([0, 1, 2, 3, 9].map(f => W.wildDuelChance01('light', f)), [0.25, 0.45, 0.65, 1, 1]);
-  assert.deepEqual([0, 1, 2, 3].map(f => W.wildDuelChance01('medium', f)), [0.45, 0.65, 0.85, 1]);
+  assert.deepEqual([0, 1, 2, 3, 9].map(f => W.wildDuelChance01('light', f)), R79 ? [0.25, 1, 1, 1, 1] : [0.25, 0.45, 0.65, 1, 1]);
+  assert.deepEqual([0, 1, 2, 3].map(f => W.wildDuelChance01('medium', f)), R79 ? [0.45, 1, 1, 1] : [0.45, 0.65, 0.85, 1]);
   assert.deepEqual([0, 1, 2, 3].map(f => W.wildDuelChance01('heavy', f)), [1, 1, 1, 1]);
-  assert.deepEqual(W.wildDuelChances(1), { light: 0.45, medium: 0.65, heavy: 1 });
+  assert.deepEqual(W.wildDuelChances(1), R79 ? { light: 1, medium: 1, heavy: 1 } : { light: 0.45, medium: 0.65, heavy: 1 });
   // the counter only climbs on a failed win and resets on a join; a roll of 0.99 still joins on the 4th win
-  assert.deepEqual(W.wildDuelWinOutcome('light', 0, 0.3), { chance01: 0.25, joined: false, failedWinsAfter: 1, nextChance01: 0.45 });
+  assert.deepEqual(W.wildDuelWinOutcome('light', 0, 0.3), { chance01: 0.25, joined: false, failedWinsAfter: 1, nextChance01: R79 ? 1 : 0.45 });
   assert.deepEqual(W.wildDuelWinOutcome('light', 3, 0.999), { chance01: 1, joined: true, failedWinsAfter: 0, nextChance01: 0.25 });
-  assert.equal(W.readFailedWins({ kuma: { failedWins: 2 } }, 'kuma'), 2);
+  assert.equal(W.readFailedWins({ kuma: { failedWins: 2 } }, 'kuma'), R79 ? 1 : 2, 'never more than the sure win needs');
   assert.equal(W.readFailedWins({ kuma: { failedWins: -1 } }, 'kuma'), 0);
   assert.equal(W.readFailedWins(null, 'kuma'), 0);
   // the roll: deterministic per (secret, Holobot, battle id), in [0, 1), different per battle
@@ -188,20 +189,20 @@ test('a verified WIN with a roll under the chance: the wild Holobot joins (new L
   assert.equal(dump(w.db), before);
 });
 
-test('failed wins climb +20 for THAT Holobot and the 4th win always joins (Light); a join of an owned Holobot pays blueprints', async () => {
-  const w = await world({ bots: [strong(), weak('KUMA')], units: { light: 4, medium: 0, heavy: 0 } });
+bothRewards(test, 'failed wins climb +20 for THAT Holobot and the 4th win always joins (Light); a join of an owned Holobot pays blueprints', async (R79) => {
+  const w = await world({ bots: [strong(), weak('KUMA')], units: { light: R79 ? 2 : 4, medium: 0, heavy: 0 } }), wins = R79 ? 2 : 4;
   // three wins whose rolls beat the chance each time (0.25, 0.45, 0.65), then a roll of ~0.99 on the 4th
   const ids = [...idsRolling(0.25, 1, 1), ...idsRolling(0.45, 1, 2).slice(1), ...idsRolling(0.65, 1, 3).slice(2), ...idsRolling(0.97, 1, 4).slice(3)];
   assert.equal(new Set(ids).size, 4);
   w.useIds(ids);
-  const expectChance = [0.25, 0.45, 0.65, 1];
+  const expectChance = R79 ? [0.25, 1] : [0.25, 0.45, 0.65, 1];
   let now = T0;
-  for (let n = 0; n < 4; n++) {
+  for (let n = 0; n < wins; n++) {
     const i = await w.issue('light', now);
     assert.equal(i.chance01, expectChance[n], `quote on fight ${n + 1}`);
     const s = await w.settle(i.battleId, winLog(i.duel), now + 25_000);
     assert.equal(s.chance01, expectChance[n]);
-    if (n < 3) {
+    if (n < wins - 1) {
       assert.deepEqual([s.joined, s.failedWins, s.nextChance01], [false, n + 1, expectChance[n + 1]], `fight ${n + 1}`);
       assert.equal(w.state().progress.kuma.failedWins, n + 1);
       // a quote at any spot of that species shows the stored bonus
@@ -216,7 +217,7 @@ test('failed wins climb +20 for THAT Holobot and the 4th win always joins (Light
   assert.deepEqual(w.user().buddyUnits, { light: 0, medium: 0, heavy: 0 });
 });
 
-test('Heavy always joins on a win; a LOSS spends the Unit, never rolls and leaves the counter; a loss is never too fast', async () => {
+bothRewards(test, 'Heavy always joins on a win; a LOSS spends the Unit, never rolls and leaves the counter; a loss is never too fast', async (R79) => {
   const h = await world();
   h.useIds(idsRolling(0.999, 1));
   const hi = await h.issue('heavy');
@@ -225,10 +226,10 @@ test('Heavy always joins on a win; a LOSS spends the Unit, never rolls and leave
   const w = await world({ bots: [weak()] });
   w.db.put(`wildDuels/${w.uid}`, { schemaVersion: 'wild-duel-state-1', open: null, progress: { kuma: { failedWins: 2, lastBattleId: 'x', updatedAtMs: T0 } } });
   const i = await w.issue('medium');
-  assert.equal(i.chance01, 0.85);
+  assert.equal(i.chance01, R79 ? 1 : 0.85);
   const s = await w.settle(i.battleId, idleLog(i.duel), T0 + 2_000);
   assert.notEqual(s.winner, 'player');
-  assert.deepEqual([s.joined, s.rolled, s.failedWins], [false, false, 2]);
+  assert.deepEqual([s.joined, s.rolled, s.failedWins], [false, false, R79 ? 1 : 2]);
   assert.equal(w.user().buddyUnits.medium, 1, 'spent');
   assert.equal(w.state().progress.kuma.failedWins, 2);
   assert.equal(w.db.read(`wildDuels/${w.uid}/duels/${i.battleId}`).result.roll, undefined);

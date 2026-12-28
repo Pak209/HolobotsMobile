@@ -1,6 +1,7 @@
 // One toy before a wild duel: 10 points more that the wild Holobot joins on a win. Spent with the Unit, given back with it. Optional: a
 // request without it, and every answer to it, is what it was.
 import test from 'node:test';
+import { bothRewards } from './lib/both-rewards.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { withFlagsAsync } from './lib/flag-env.mjs';
@@ -17,19 +18,19 @@ async function wild(units = { light: 3, medium: 1, heavy: 1 }) {
 }
 const ten = (f) => () => withFlagsAsync({ HOLOCITY_RULES_10: '1' }, f);
 
-test('the chance: 10 points on top of the Unit and the earlier wins, never above certain; the next win is counted without it', () => {
+bothRewards(test, 'the chance: 10 points on top of the Unit and the earlier wins, never above certain; the next win is counted without it', (R79) => {
   assert.equal(W.WILD_TOY_BONUS, 0.1);
-  assert.deepEqual([W.wildDuelChance01('light', 0, true), W.wildDuelChance01('medium', 1, true), W.wildDuelChance01('heavy', 0, true)], [0.35, 0.75, 1]);
+  assert.deepEqual([W.wildDuelChance01('light', 0, true), W.wildDuelChance01('medium', 1, true), W.wildDuelChance01('heavy', 0, true)], [0.35, R79 ? 1 : 0.75, 1]);
   assert.deepEqual([W.wildDuelWinOutcome('light', 0, 0.3, true).joined, W.wildDuelWinOutcome('light', 0, 0.3).joined], [true, false]);
-  const o = W.wildDuelWinOutcome('light', 0, 0.9, true); assert.deepEqual([o.chance01, o.joined, o.nextChance01], [0.35, false, 0.45]);
+  const o = W.wildDuelWinOutcome('light', 0, 0.9, true); assert.deepEqual([o.chance01, o.joined, o.nextChance01], [0.35, false, R79 ? 1 : 0.45]);
 });
 
-test('the toy is offered, spent when the duel is issued and said in each answer', ten(async () => {
+bothRewards(test, 'the toy is offered, spent when the duel is issued and said in each answer', (R79) => ten(async () => {
   const w = await wild(); assert.deepEqual((await w.quote(T0)).toy, { itemId: TOY, displayName: 'Pilot Link signal', remaining: 1, bonus01: 0.1 });
   const i = await w.issue(T0 + 1_000, { toyId: TOY }); assert.deepEqual([i.toy, i.chance01, w.toys()], [{ itemId: TOY, bonus01: 0.1 }, 0.35, 0]); assert.equal((await w.quote(T0 + 1_500)).toy.remaining, 0);
   const r = await w.win(i, T0 + 100_000); assert.deepEqual([r.winner, r.chance01, r.toySpent], ['player', 0.35, true]); assert.equal(w.toys(), 0);
-  if (!r.joined) await assert.rejects(w.issue(T0 + 110_000, { toyId: TOY }), code('no_toy'));
-}));
+  if (!r.joined) await assert.rejects(w.issue(T0 + 110_000, { toyId: TOY }), code(R79 ? 'toy_not_needed' : 'no_toy'));
+})());
 
 test('left before FIGHT!: the toy comes back with the Unit, once; after it, both are gone', ten(async () => {
   const w = await wild(), i = await w.issue(T0 + 1_000, { toyId: TOY }), units = () => w.user().buddyUnits.light; assert.deepEqual([units(), w.toys()], [2, 0]);
@@ -59,4 +60,4 @@ test('rewards-79: the second won duel always catches, and then no toy is taken',
   const w = await wild(); w.db.put(`wildDuels/${w.uid}`, { schemaVersion: 'wild-duel-state-1', progress: { kuma: { failedWins: 1, lastBattleId: 'x', updatedAtMs: 1 } }, open: null }); await assert.rejects(w.issue(T0 + 1_000, { toyId: TOY }), code('toy_not_needed'));
   const r = await w.win(await w.issue(T0 + 2_000), T0 + 100_000); assert.deepEqual([r.joined, r.chance01], [true, 1]);
 }));
-test('off: three wins that did not catch before a certain one', () => { assert.deepEqual([W.wildDuelChance01('light', 1), W.wildDuelChance01('light', 2), W.wildDuelChance01('light', 3)], [0.45, 0.65, 1]); });
+bothRewards(test, 'the sure win: the fourth, or the second', (R79) => { assert.deepEqual([W.wildDuelChance01('light', 1), W.wildDuelChance01('light', 2), W.wildDuelChance01('light', 3)], R79 ? [1, 1, 1] : [0.45, 0.65, 1]); });

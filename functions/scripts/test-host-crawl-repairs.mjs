@@ -1,6 +1,7 @@
 // host-crawl-fixes-1 pure tests: holobot progression self-heal (RC7), tolerant story-flag display read, economy-field
 // sanitizer (firestore.rules economyFieldsSane) incl. field-list parity with the rules file.
 import test from 'node:test';
+import { bothRewards } from './lib/both-rewards.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -19,7 +20,7 @@ test('holobot repair: canonical records are untouched (no changes, same values)'
   }
 });
 
-test('holobot repair: legacy derived fields heal from level; level / experience never change; nothing is raised', () => {
+bothRewards(test, 'holobot repair: legacy derived fields heal from level; level / experience never change; nothing is raised', (R79) => {
   const cases = [
     [{ name: 'KUMA', level: 1, experience: 150, nextLevelExp: 100 }, { nextLevelExp: 200 }],
     [{ name: 'ACE', level: 4, experience: 1700, nextLevelExp: 1600 }, { nextLevelExp: 1800 }],
@@ -33,11 +34,12 @@ test('holobot repair: legacy derived fields heal from level; level / experience 
     [{ name: 'ACE', level: 4, experience: 0, boostedAttributes: { attack: '3', speed: null, defense: 2 } }, { boostedAttributes: { attack: 3, defense: 2 } }],
   ];
   for (const [bot, healed] of cases) {
-    const r = repairHolobotProgression(bot);
+    // rewards-79 adds the EXP the level starts with (level 4: 1,000) where there is less.
+    const r = repairHolobotProgression(bot), gift = R79 && bot.level > 1 && bot.experience < 1000 ? { experience: 1000 } : {};
     assert.equal(r.ok, true, JSON.stringify(bot));
-    assert.deepEqual(r.holobot, { ...bot, ...healed }, JSON.stringify(bot));
-    assert.equal(r.holobot.level, bot.level); assert.equal(r.holobot.experience, bot.experience);
-    assert.equal(r.changes.length, Object.keys(healed).length);
+    assert.deepEqual(r.holobot, { ...bot, ...healed, ...gift }, JSON.stringify(bot));
+    assert.equal(r.holobot.level, bot.level); assert.equal(r.holobot.experience, gift.experience ?? bot.experience);
+    assert.equal(r.changes.length, Object.keys(healed).length + Object.keys(gift).length);
     if (typeof bot.attributePoints === 'number') assert.ok(r.holobot.attributePoints <= bot.attributePoints);
   }
 });

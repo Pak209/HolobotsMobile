@@ -1,6 +1,7 @@
 // Arena issue after a closed cup, and a bot whose stored nextLevelExp is stale. Runs on the in-memory Firestore double by
 // default (npm test) and on the Firestore emulator when FIRESTORE_EMULATOR_HOST + a demo- project are set.
 import test from 'node:test';
+import { bothRewards } from './lib/both-rewards.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fakeDb } from './lib/fake-firestore.mjs';
@@ -93,7 +94,7 @@ test('a stale nextLevelExp no longer refuses the entry, after a cup or not, on b
   assert.equal(i.match.entrant.level, 12);
 });
 
-test('settling repairs the stale threshold and grants no free level (it would otherwise jump at 400 EXP)', async () => {
+bothRewards(test, 'settling repairs the stale threshold and grants no free level (it would otherwise jump at 400 EXP)', async (R79) => {
   const uid = await setup([staleKurai()]);
   const i = await issue(uid, { holobotId: 'kurai', opponentName: 'KUMA' }, T0);
   await call(uid, { operation: 'start', matchId: i.matchId }, T0 + 1);
@@ -101,7 +102,7 @@ test('settling repairs the stale threshold and grants no free level (it would ot
   const [row] = s.progression, after = (await user(uid)).holobots[0];
   assert.ok(row.expGained > 0);
   assert.deepEqual([row.levelBefore, row.levelAfter, row.nextLevelExp], [12, 12, next(12)]);
-  assert.deepEqual([after.level, after.nextLevelExp, after.experience], [12, next(12), row.expGained]);
+  assert.deepEqual([after.level, after.nextLevelExp, after.experience], [12, next(12), (R79 ? next(11) : 0) + row.expGained]);
   // A withheld payout (0 EXP) closes the same way: still no level, still repaired.
   await db.doc(`users/${uid}`).update({ holobots: [staleKurai()], holobotVitals: {} });
   await db.doc(`arenaMatches/${uid}/ledger/cpuPayouts`).set({ schemaVersion: A.ARENA_CPU_PAYOUTS_SCHEMA, day: new Date(LATER).toISOString().slice(0, 10), paidSettles: A.ARENA_CPU_DAILY_PAYOUT_CAP });
@@ -115,7 +116,7 @@ test('settling repairs the stale threshold and grants no free level (it would ot
 // (persisted, audited in accountRepairs) and the entry goes ahead; level and EXP are never changed. Real corruption of
 // the stored facts is still refused, now as the non-transient holobot_record_invalid + reason (was 'unavailable').
 const repairEntries = async (uid) => { const q = db.collection(`accountRepairs/${uid}/entries`); return (q.get ? await q.get() : q.run()).size; };
-test('a derived field from no level is healed at issue; real corruption is still refused, as holobot_record_invalid', async () => {
+bothRewards(test, 'a derived field from no level is healed at issue; real corruption is still refused, as holobot_record_invalid', async (R79) => {
   for (const [label, extra, healed] of [
     ['non-numeric nextLevelExp', { nextLevelExp: 'x' }, { nextLevelExp: next(12) }],
     ['fractional nextLevelExp', { nextLevelExp: 400.5 }, { nextLevelExp: next(12) }],
@@ -128,7 +129,7 @@ test('a derived field from no level is healed at issue; real corruption is still
     const i = await issue(uid, { holobotId: 'kurai' });
     assert.equal(i.match.state, 'issued', label);
     assert.deepEqual([i.match.entrant.level, i.match.entrant.nextLevelExp], [12, next(12)], label);
-    assert.deepEqual((await user(uid)).holobots[0], bot('KURAI', 12, healed), label);
+    assert.deepEqual((await user(uid)).holobots[0], bot('KURAI', 12, { ...healed, ...(R79 ? { experience: next(11) } : {}) }), label);
     assert.equal(await repairEntries(uid), 1, label);
   }
   for (const [label, extra, reason] of [

@@ -1,5 +1,6 @@
 // mission-board-1 domain tests (pure module lib/missionBoard.ts): generation, refill, verification, rewards, idempotency.
 import test from 'node:test';
+import { bothRewards } from './lib/both-rewards.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
@@ -29,13 +30,13 @@ const battleExp = B.computeBattleSettlement({ kind: 'beast', tier: 0, didWin: tr
 const S = require('../lib/city/cityWildSpots.js');
 const D = require('../lib/lib/cityDistricts.js');
 
-test('constants: three slots, one 10-minute refill constant, battle postings pay the Guild Court win (100 Holos + table EXP at the rival tier)', () => {
+bothRewards(test, 'constants: three slots, one 10-minute refill constant, battle postings pay the Guild Court win (100 Holos + table EXP at the rival tier)', (R79) => {
   assert.equal(M.MISSION_BOARD_SLOTS, 3);
   assert.equal(M.MISSION_BOARD_REFILL_MS, 10 * 60 * 1000);
   assert.equal(M.MISSION_BOARD_BATTLE_HOLOS, 100);
   assert.equal(battleExp, 95);
-  assert.deepEqual([0, 1, 2, 5].map(M.missionBoardExp), [95, 137, 180, 308]);
-  for (const t of [0, 1, 2, 5]) assert.equal(M.missionBoardExp(t), B.computeBattleSettlement({ kind: 'rival', tier: t, didWin: true }).exp);
+  assert.deepEqual([0, 1, 2, 5].map(M.missionBoardExp), R79 ? [95, 137, 180, 223] : [95, 137, 180, 308]);
+  for (const t of [0, 1, 2, 5]) assert.equal(M.missionBoardExp(t), B.computeBattleSettlement({ kind: 'rival', tier: R79 ? Math.min(t, R79.expTopTier) : t, didWin: true }).exp);
   assert.deepEqual(M.VISIT_TARGETS.map(v => [v.destinationId, v.holos]), [['mission_board', 50], ['marketplace', 50], ['workshop', 75], ['harbor', 75], ['portal_terminal', 75]]);
   assert.deepEqual(M.BEAST_TARGETS.map(b => b.zoneId), ['tide_hollow', 'sky_reach'], 'ruling 8: beast postings point at the HoloZones');
   for (const b of M.BEAST_TARGETS) assert.notEqual(Z.holoZoneTier(b.zoneId), null, 'beast targets are real zones the run host issues');

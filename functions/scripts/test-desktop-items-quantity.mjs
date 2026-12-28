@@ -3,6 +3,7 @@
 // Schemas/desktop-items-2.json field and the frozen fixture. Pure modules only; the Firestore lifecycle and the callable's
 // error details are test-desktop-items-quantity-emulator.mjs.
 import test from 'node:test';
+import { bothRewards } from './lib/both-rewards.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -129,7 +130,7 @@ test('one ledger entry per requestId: the receipt identity includes quantity, so
   assert.ok(vReply({ ...r.reply, alreadyProcessed: true }), 'the replay reply validates');
 });
 
-test('frozen legacy pins: a request without quantity keeps its reply (sha256), writes, receipt identity and refusal details exactly {rejectionCode}', () => {
+bothRewards(test, 'frozen legacy pins: a request without quantity keeps its reply (sha256), writes, receipt identity and refusal details exactly {rejectionCode}', (R79) => {
   const entries = Object.entries(fixture.legacyCases);
   assert.equal(entries.length, 8);
   for (const [name, c] of entries) {
@@ -138,13 +139,15 @@ test('frozen legacy pins: a request without quantity keeps its reply (sha256), w
     try { const cmd = I.validateItemCommand(c.request); const r = I.applyItemCommand(c.profile, null, cmd, fixture.nowMs); got = { reply: digest(r.reply), replySha256: sha256(r.reply), updates: r.updates, receipt: { identity: JSON.stringify(cmd), createdAtMs: fixture.nowMs } }; }
     catch (e) { got = { refusal: { code: 'failed-precondition', message: e.code, details: { ...e.extra, rejectionCode: e.code } } }; }
     const { profile: _p, request: _r, ...want } = c;
+    // The whole reply carries the shop's other rows too, and rewards-79 changes two of them; the rest of the pin holds for both.
+    if (R79) { delete got.replySha256; delete want.replySha256; }
     assert.deepEqual(got, want, name);
     if (c.reply) assert.deepEqual(Object.keys(c.reply.result), ['kind', 'itemId'], `${name}: legacy result shape`);
     else assert.deepEqual(Object.keys(c.refusal.details), ['rejectionCode'], `${name}: legacy details`);
   }
 });
 
-test('frozen fixture: requests, results, replies and refusal details validate; host invariants hold; known-bads are rejected', () => {
+bothRewards(test, 'frozen fixture: requests, results, replies and refusal details validate; host invariants hold; known-bads are rejected', (R79) => {
   assert.equal(fixture.schemaVersion, 'desktop-items-2'); assert.equal(fixture.nowMs, NOW);
   assert.deepEqual(fixture.rules, { quantityMin: 1, quantityMax: 99, stackCap: 999, healingItemIds: HEALING.map(([id]) => id), unitPrices: Object.fromEntries(HEALING), ledgerEntryPath: 'itemInventories/{uid}/receipts/{requestId}' });
   const cases = Object.entries(fixture.cases);
@@ -162,7 +165,7 @@ test('frozen fixture: requests, results, replies and refusal details validate; h
         assert.equal(Object.keys(c.updates).filter(k => k !== 'holosTokens').length, 1, `${name}: one stock field`);
         assert.equal(c.receipt.identity, JSON.stringify(I.validateItemCommand(c.request)), name);
         const r = I.applyItemCommand(c.profile, null, I.validateItemCommand(c.request), NOW);
-        assert.equal(sha256(r.reply), c.replySha256, `${name}: whole reply`);
+        if (R79) assert.deepEqual([r.updates, r.reply.result], [c.updates, c.reply.result], name); else assert.equal(sha256(r.reply), c.replySha256, `${name}: whole reply`);
       } else { assert.equal(c.reply.alreadyProcessed, true, name); assert.deepEqual({ ...c.reply, alreadyProcessed: undefined }, { ...fixture.cases[c.storedReceiptOf].reply, alreadyProcessed: undefined }, name); }
     } else {
       assert.ok(vDetails(c.refusal.details), `${name} details ${JSON.stringify(vDetails.errors)}`);

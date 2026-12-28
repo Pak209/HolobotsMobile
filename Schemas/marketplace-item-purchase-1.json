@@ -9,7 +9,7 @@
   ],
   "definitions": {
     "itemName": {
-      "enum": ["Arena Pass", "Gacha Ticket", "Energy Refill", "EXP Booster", "Rank Skip", "Wildcard Blueprints"]
+      "enum": ["Arena Pass", "Gacha Ticket", "Energy Refill", "EXP Booster", "Rank Skip", "Wildcard Blueprints", "Daily Wildcard Blueprints"]
     },
     "stackableItemName": {
       "description": "The items a quantity above 1 may buy (lib/marketplaceQuantity.ts MARKETPLACE_STACKABLE_ITEM_NAMES).",
@@ -30,7 +30,7 @@
       },
       "allOf": [
         {
-          "if": { "properties": { "itemName": { "const": "Wildcard Blueprints" } } },
+          "if": { "properties": { "itemName": { "enum": ["Wildcard Blueprints", "Daily Wildcard Blueprints"] } } },
           "then": { "properties": { "quantity": { "const": 1 } } }
         }
       ]
@@ -52,7 +52,7 @@
       },
       "allOf": [
         {
-          "if": { "properties": { "itemName": { "const": "Wildcard Blueprints" } } },
+          "if": { "properties": { "itemName": { "enum": ["Wildcard Blueprints", "Daily Wildcard Blueprints"] } } },
           "then": { "properties": { "quantity": { "const": 1 } } },
           "else": { "properties": { "owned": { "maximum": 999 } } }
         }
@@ -70,7 +70,8 @@
         "maxQuantity": { "type": "integer", "minimum": 0, "maximum": 999, "description": "The most this pilot can buy now before the cap: cap - owned, floored at 0." },
         "price": { "type": "integer", "minimum": 0, "description": "Holos the purchase would spend: unitPrice x quantity." },
         "holosTokens": { "$ref": "#/definitions/holos" },
-        "shortfall": { "type": "number", "exclusiveMinimum": 0, "description": "price - holosTokens." }
+        "shortfall": { "type": "number", "exclusiveMinimum": 0, "description": "price - holosTokens." },
+        "availableAtMs": { "type": "integer", "minimum": 0, "description": "on_cooldown while rewards-79 is on: when the item is sold again (server ms). Optional." }
       },
       "allOf": [
         {
@@ -82,8 +83,13 @@
           "then": { "required": ["price", "holosTokens", "shortfall"], "not": { "anyOf": [{ "required": ["cap"] }, { "required": ["owned"] }, { "required": ["maxQuantity"] }] } }
         },
         {
-          "if": { "properties": { "rejectionCode": { "enum": ["invalid_request", "unavailable", "sequence_conflict", "unknown_item", "not_stackable", "on_cooldown"] } } },
+          "if": { "properties": { "rejectionCode": { "enum": ["invalid_request", "unavailable", "sequence_conflict", "unknown_item", "not_stackable"] } } },
           "then": { "maxProperties": 1 }
+        },
+        {
+          "if": { "properties": { "rejectionCode": { "const": "on_cooldown" } } },
+          "then": { "propertyNames": { "enum": ["rejectionCode", "availableAtMs"] } },
+          "else": { "not": { "required": ["availableAtMs"] } }
         }
       ]
     },

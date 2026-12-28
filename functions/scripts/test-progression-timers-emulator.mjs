@@ -3,6 +3,7 @@
 // startTrainingSession write; a client-written rewardSystem record pays only with HOLOCITY_LEGACY_QUEST_TIMERS=1.
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import { bothRewards } from './lib/both-rewards.mjs';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 if (!/^127\.0\.0\.1:\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST || '') || !process.env.GCLOUD_PROJECT?.startsWith('demo-')) throw new Error('Loopback demo emulator required; never run against production');
@@ -42,7 +43,7 @@ test('KNOWN-BAD (S3): a quest started on the host cannot be claimed early by for
   assert.deepEqual(await user(uid), before);
 });
 
-test('a host-started quest pays once at its real end from the recorded power; the record and display entry go, other rewardSystem keys stay', async () => {
+bothRewards(test, 'a host-started quest pays once at its real end from the recorded power; the record and display entry go, other rewardSystem keys stay', async (R79) => {
   const uid = await setup();
   const r = await transactStartQuestRun(db, uid, { questId: 'forest_patrol', holobotName: 'ace', requestId: 'quest_pay_01' }, Date.UTC(2026, 9, 17, 12));
   const replay = await transactStartQuestRun(db, uid, { questId: 'forest_patrol', holobotName: 'ACE', requestId: 'quest_pay_01' }, Date.UTC(2026, 9, 17, 12, 1));
@@ -54,7 +55,7 @@ test('a host-started quest pays once at its real end from the recorded power; th
   const u = await user(uid);
   assert.deepEqual(u.progressionTimers.quests, {}); assert.deepEqual(u.rewardSystem.activeQuests, []);
   assert.deepEqual(u.rewardSystem.availableQuestIds, ['forest_patrol', 'factory_raid']); assert.equal(u.rewardSystem.syncBoostEnabled, true);
-  assert.equal(u.syncPoints, 15); assert.equal(u.holobots[0].experience, 50);
+  assert.equal(u.syncPoints, 15); assert.equal(u.holobots[0].experience, R79 ? 1800 + 50 : 50, 'the quest pays 50; rewards-79 first adds what level 5 starts with');
   // training-reward-replay-proof-1: a second claim replays the stored receipt (was: refused not_started_on_host).
   { const { partsGranted, ...rest } = claim; assert.deepEqual(partsGranted, []); assert.deepEqual(await transactClaimQuestRun(db, uid, { questRunId: r.questRun.id }, r.questRun.endsAtMs + 1, { legacyTimers: false }, 0.99), { ...rest, alreadyProcessed: true }); }
   assert.equal((await user(uid)).syncPoints, 15, 'a second claim pays nothing');

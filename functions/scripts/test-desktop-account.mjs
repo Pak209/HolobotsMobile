@@ -1,6 +1,7 @@
 // DECISIONS #53 amendment 1 + 2 domain tests: desktopAccountSnapshot — desktop-account-3 normalised holobots with
 // battleStats (combat scale) + displayStats (mobile display scale); v1 / v2 exactly the deployed shapes.
 import test from 'node:test';
+import { bothRewards } from './lib/both-rewards.mjs';
 import assert from 'node:assert/strict';
 import { pinFlags, withFlags } from './lib/flag-env.mjs';
 // The pre-existing tests pin the flag-OFF shapes (no syncReadiness, pre-#72.78 stats); production (#72.86) has both ON,
@@ -49,7 +50,7 @@ test('version negotiation: missing / v1 → v1, v2, v3; anything else refused', 
   for (const bad of ['desktop-account-4', 3, null, '']) assert.equal(S.desktopAccountVersionOf({ schemaVersion: bad }), null, String(bad));
 });
 
-test('v1 / v2 retain deployed fields byte for byte after additive storyFlags, pilotRank, tournamentUnlocks, dailyMissionLedger and onboarding fields are removed', () => {
+bothRewards(test, 'v1 / v2 retain deployed fields byte for byte after additive storyFlags, pilotRank, tournamentUnlocks, dailyMissionLedger and onboarding fields are removed', (R79) => {
   let n = 0;
   // Both settings of the HoloZones switch: only the reported holoZonesArcBuilt differs; the deployed fields never do.
   for (const open of [false, true]) withHoloZones(open, () => {
@@ -68,6 +69,7 @@ test('v1 / v2 retain deployed fields byte for byte after additive storyFlags, pi
       // onboarding-host-1: a profile with no stored field reads as returning (skipped, retired).
       assert.deepEqual(a.onboarding, { schemaVersion: 'onboarding-1', step: 7, stepId: 'done', skipped: true, stepAt: null });
       delete a.onboarding;
+      assert.equal(a.rewards?.schemaVersion, R79 ? 'rewards-79' : undefined); delete a.rewards;
       for (const key of ["username", "pilotPortraitId", "pilotColourwayId", "syncPoints", "zones"]) delete a[key];
       const b = deployed(structuredClone(profile), 'uid-1', version, inv);
       assert.equal(JSON.stringify(a), JSON.stringify(b), `${version} ${JSON.stringify(profile)}`);
@@ -82,11 +84,11 @@ test('v1 / v2 retain deployed fields byte for byte after additive storyFlags, pi
   assert.notEqual(JSON.stringify(reordered), JSON.stringify(deployed(p, 'u', 'desktop-account-2', inv)));
 });
 
-test('v3: every holobot normalised (mobile defaults) with battleStats = getPlayerBattleStats and displayStats = getHolobotDisplayStats', () => {
+bothRewards(test, 'v3: every holobot normalised (mobile defaults) with battleStats = getPlayerBattleStats and displayStats = getHolobotDisplayStats', (R79) => {
   const profile = profiles()[3];
   const inv = readBuddyInventory(profile);
   const r = S.buildDesktopAccountReply(structuredClone(profile), 'uid-1', 'desktop-account-3', inv.units);
-  assert.deepEqual(Object.keys(r), ['schemaVersion', 'battlefieldMovement', 'uid', 'username', 'pilotPortraitId', 'pilotColourwayId', 'syncPoints', 'zones', 'storyFlags', 'pilotRank', 'tournamentUnlocks', 'dailyMissionLedger', 'onboarding', 'holobots', 'blueprints', 'travelSquad', 'blueprintTiers', 'buddyUnits']);
+  assert.deepEqual(Object.keys(r), ['schemaVersion', 'battlefieldMovement', 'uid', 'username', 'pilotPortraitId', 'pilotColourwayId', 'syncPoints', 'zones', 'storyFlags', 'pilotRank', 'tournamentUnlocks', 'dailyMissionLedger', 'onboarding', 'holobots', 'blueprints', 'travelSquad', 'blueprintTiers', 'buddyUnits', ...(R79 ? ['rewards'] : [])]);
   assert.equal(r.schemaVersion, 'desktop-account-3'); assert.deepEqual(r.buddyUnits, { light: 4, medium: 0, heavy: 0 }, 'tier map like v2');
   assert.deepEqual(r.travelSquad, profile.travelSquad);
   const [a, k, w] = r.holobots;

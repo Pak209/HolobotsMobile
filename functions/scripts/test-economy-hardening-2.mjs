@@ -1,6 +1,7 @@
 // host-economy-hardening-2 pure unit tests (no emulator). Emulator twins: test-daily-mission-emulator.mjs,
 // test-arena-match-emulator.mjs.
 import test from 'node:test';
+import { bothRewards } from './lib/both-rewards.mjs';
 import assert from 'node:assert/strict';
 import { pinFlags, withFlags } from './lib/flag-env.mjs';
 // Stat-derived assertions pin the pre-#72.78 (flag OFF) tables; the ON counterpart is in the item 4 test below.
@@ -34,16 +35,16 @@ const code = c => e => e instanceof PT.TimerError && e.code === c;
 const startQ = (profile, questId, holobotName, requestId, now = T0) => PT.buildQuestStart(profile, { questId, holobotName, requestId }, now);
 const apply = (profile, updates) => ({ ...profile, ...updates });
 
-test('item 4: startQuestRun records host clock + host power, debits energy, appends the display copy and keeps rewardSystem', () => {
+bothRewards(test, 'item 4: startQuestRun records host clock + host power, debits energy, appends the display copy and keeps rewardSystem', (R79) => {
   const p = pilot();
   const r = startQ(p, 'factory_raid', 'ace', 'req_quest_0001');
   assert.equal(r.alreadyProcessed, false);
   const power = PE.getHolobotPowerScore(p.holobots[0]);
-  assert.deepEqual(r.run, { runId: 'qr_req_quest_0001', questId: 'factory_raid', holobotName: 'ACE', holobotPower: power, energyCost: 20, startedAtMs: T0, endsAtMs: T0 + 60 * MIN });
+  assert.deepEqual(r.run, { runId: 'qr_req_quest_0001', questId: 'factory_raid', holobotName: 'ACE', holobotPower: power, energyCost: 20, startedAtMs: T0, endsAtMs: T0 + 60 * MIN, ...(R79 ? { rewards79: true } : {}) });
   assert.equal(r.updates.dailyEnergy, 80);
   assert.deepEqual(r.updates.progressionTimers, { schemaVersion: 'progression-timers-1', quests: { qr_req_quest_0001: r.run }, training: null });
   const shown = r.updates.rewardSystem.activeQuests;
-  assert.equal(shown.length, 1); assert.equal(shown[0].id, 'qr_req_quest_0001'); assert.equal(shown[0].endsAt, new Date(T0 + 60 * MIN).toISOString());
+  assert.equal(shown.length, 1); assert.equal(shown[0].rewards.exp, R79 ? 120 : 250); assert.equal(shown[0].id, 'qr_req_quest_0001'); assert.equal(shown[0].endsAt, new Date(T0 + 60 * MIN).toISOString());
   for (const k of ['activeTraining', 'availableQuestIds', 'syncBoostEnabled']) assert.deepEqual(r.updates.rewardSystem[k], questKeys[k], k);
   // Replay of the same requestId is read-only; a different quest under it conflicts.
   const after = apply(p, r.updates);
@@ -69,7 +70,7 @@ test('item 4: startQuestRun refusals (unknown quest / holobot, busy, 3 slots, en
   assert.throws(() => startQ(pilot({ progressionTimers: forged }), 'forest_patrol', 'KUMA', 'req_quest_0006'), code('unavailable'), 'endsAt must equal start + table duration');
 });
 
-test('KNOWN-BAD (S3): a forged rewardSystem endsAt / holobotPower is refused or ignored; the claim pays only from the server record after its real duration', () => {
+bothRewards(test, 'KNOWN-BAD (S3): a forged rewardSystem endsAt / holobotPower is refused or ignored; the claim pays only from the server record after its real duration', (R79) => {
   const p = pilot();
   const started = startQ(p, 'abandoned_fortress', 'ACE', 'req_quest_0010');
   // The owner rewrites the client-writable display copy: endsAt in the past, power at the cap.
@@ -80,7 +81,7 @@ test('KNOWN-BAD (S3): a forged rewardSystem endsAt / holobotPower is refused or 
   }
   const ok = PT.resolveQuestClaim(forged, 'qr_req_quest_0010', T0 + 240 * MIN, false);
   assert.equal(ok.source, 'host');
-  assert.deepEqual(ok.record, { id: 'qr_req_quest_0010', questId: 'abandoned_fortress', holobotName: 'ACE', holobotPower: started.run.holobotPower });
+  assert.deepEqual(ok.record, { id: 'qr_req_quest_0010', questId: 'abandoned_fortress', holobotName: 'ACE', holobotPower: started.run.holobotPower, ...(R79 ? { rewards79: true } : {}) });
   assert.deepEqual(ok.timerUpdates.progressionTimers.quests, {}, 'the claimed run is removed');
   // A legacy-shaped client record with no server record: refused unless HOLOCITY_LEGACY_QUEST_TIMERS=1.
   const legacy = pilot({ rewardSystem: { activeQuests: [{ id: 'quest_legacy_1', questId: 'abandoned_fortress', holobotName: 'ACE', holobotPower: 50000, endsAt: '2020-01-01T00:00:00.000Z' }] } });

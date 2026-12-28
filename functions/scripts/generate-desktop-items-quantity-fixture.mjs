@@ -13,6 +13,7 @@
 import { createRequire } from 'node:module';
 import { writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+delete process.env.HOLOCITY_REWARDS_79; // the fixture is a record of the numbers without rewards-79 (read at call time)
 delete process.env.HOLOCITY_ZONE_EXPEDITION_CONFIG; // the vendor-3 catalog lists expedition offers only when configured
 const require = createRequire(import.meta.url);
 const I = require('../lib/lib/desktopItems.js');

@@ -2,6 +2,7 @@
 // verifyFightReplay (the rival live duel's checker), on the in-memory Firestore double. Economy (fee, rewards, daily cap, refund,
 // forfeit, idempotency, expiry) must match the resolver path; only the outcome source changes.
 import test from 'node:test';
+import { bothRewards } from './lib/both-rewards.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fakeDb } from './lib/fake-firestore.mjs';
@@ -85,7 +86,7 @@ test('flag off: duelInputs is ignored (resolver with duelSchema, else legacy), e
   if (!A.arenaFightReplayEnabled()) assert.equal(env.duel.mode, 'resolver');
 });
 
-test('valid win: outcome, HP and rewards come from the verified replay; fightReceipt at the top level; plausibility kept host-side', async () => {
+bothRewards(test, 'valid win: outcome, HP and rewards come from the verified replay; fightReceipt at the top level; plausibility kept host-side', async (R79) => {
   const uid = await setup(), i = await started(uid), m = await record(uid, i.matchId), before = await user(uid);
   const log = winLog(i.duel), expected = verifyFightReplay(i.duel, log, { battleId: i.matchId });
   assert.equal(expected.receipt.winner, 'player', 'pinned seed gives the scripted player a win');
@@ -103,7 +104,7 @@ test('valid win: outcome, HP and rewards come from the verified replay; fightRec
   assert.equal(after.holobotVitals.ace.currentHealth, ledgerHealthAfterFight(pf.currentHealth, pf.maxHealth, m.entrant), 'HP is the replay\'s, on the ledger scale');
   // early-progression-1: a fresh account's first live win of the UTC day pays x2 EXP and x2 Holos.
   assert.equal(after.holosTokens, before.holosTokens + 2 * m.rules.holos);
-  assert.equal(after.blueprints.hare, m.rules.blueprints);
+  assert.deepEqual([m.rules.blueprints, after.blueprints.hare], R79 ? [1, 2] : [5, 5], 'quoted at the entry, paid for the first win of the day');
   assert.equal(after.wins, 1); assert.equal(after.losses, 0);
   assert.equal(s.match.settlementReceipt.settlement.exp, Math.floor(m.rules.exp * W.liveWinMultiplier(perf)) * 2, 'capped receipt bonus, then first win x2');
   assert.equal(s.match.settlementReceipt.settlement.firstWinOfDay, true);
@@ -189,7 +190,7 @@ test('too_fast: a verified win sooner than 20 s after start writes nothing and c
   assert.equal((await settle(uid, i.matchId, log, START + A.ARENA_MIN_WIN_MS_LIVE)).match.state, 'settled');
 });
 
-test('forfeit: cancel after start = no-pay forfeit counted as a loss, HP as issued (no client HP); cancel before start refunds the fee', async () => {
+bothRewards(test, 'forfeit: cancel after start = no-pay forfeit counted as a loss, HP as issued (no client HP); cancel before start refunds the fee', async (R79) => {
   const a = await setup(), i = await issue(a);
   const r = await call(a, { operation: 'cancel', matchId: i.matchId }, T0 + 1);
   assert.equal(r.match.settlementReceipt.outcome, 'cancelled_before_start');
@@ -202,7 +203,7 @@ test('forfeit: cancel after start = no-pay forfeit counted as a loss, HP as issu
   assert.deepEqual([f.match.state, f.match.settlementReceipt.outcome, f.match.settlementReceipt.settlement, f.match.settlementReceipt.countedAsLoss], ['cancelled', 'forfeit', null, true]);
   const u = await user(b);
   assert.deepEqual([u.holobotVitals.ace.currentHealth, u.holosTokens, u.losses, u.wins, u.syncPoints], [hp, 950, 1, 0, 0], 'HP as issued, fee kept, loss recorded, nothing paid');
-  assert.equal(u.holobots[0].experience, 0, 'no loss EXP');
+  assert.equal(u.holobots[0].experience, R79 ? 44_100 : 0, 'no loss EXP (rewards-79: what his level starts with, added at the entry)');
   assert.equal((await payouts(b)).paidSettles, 1, 'one settle counted toward the daily cap');
   // idempotent: a repeated cancel replays the closure and records no second loss
   const again = await call(b, { operation: 'cancel', matchId: j.matchId }, START + 20);
