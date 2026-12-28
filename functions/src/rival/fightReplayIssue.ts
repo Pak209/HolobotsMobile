@@ -16,7 +16,7 @@ import type { FightProfile } from '../sim/fight/contracts';
 import { playerTraining, rivalScalePreset, scaledRivalStats, type FightStatLine } from '../lib/rivalScaling';
 import type { SignatureMoveRow } from '../lib/signatureMoves';
 import { issuedSignatureBlocks, RULES_9_SIM_READY, rules9HpScaleLights } from '../lib/rules9Issue';
-import { rules10Cpu, rules10Profile, rules10Rows, RULES10_ATTRS, RULES10_GLOBALS, RULES10_PACE, RULES10_PHASE, RULES10_RUN_PM, RULES10_TEMPO } from '../lib/rules10Issue';
+import { RULES10_CALM_HP_PM, rules10Cpu, rules10Profile, rules10Rows, RULES10_ATTRS, RULES10_GLOBALS, RULES10_PACE, RULES10_PHASE, RULES10_RUN_PM, RULES10_TEMPO } from '../lib/rules10Issue';
 
 /**
  * fight-host-1 issue side of rival-battle mode `input-log` (fight-flow brief C0, lane H1): turn the battle the ladder just
@@ -158,6 +158,8 @@ export function buildFightReplayIssue(input: {
   lessonBits?: number;
   /** duel-rules-10: the opponent is another player's Holobot: no lesson columns and no teaching beat, style only. */
   playerOpponent?: boolean;
+  /** duel-rules-10: the calm partner of a first duel (rules10Issue.CALM_FIRST_DUEL_ASK). Without the ko block it changes nothing. */
+  calm?: boolean;
   encounter?: {kind:'expedition';runId:string;sectorId:string;ambush:'none'};
   readinessStart?: readonly {holobotId: string; readiness: number; cap: number; startSync: number}[];
 }): FightReplayIssueWire | null {
@@ -259,6 +261,8 @@ export function buildFightReplayIssue(input: {
     rules9 = { pace: { ...defaultPaceRules(), ...(issueKo ? RULES10_PACE : {}) }, phase: { ...defaultPhaseRules(), ...(issueKo ? RULES10_PHASE : {}) }, jump: defaultJumpRules(), ...(sig ? { sig } : {}),
       ...(issueKo ? { ko: defaultKoRules(rules10Rows([...player, ...opponent].map((c, i) => ({ side: rules.fighters[i].side, holobotId: c.holobotId })), rank, input.playerOpponent !== true)) } : {}) };
   }
+  const issueCalm = issueKo && input.calm === true;
+  if (issueCalm) rules.fighters.forEach((f, i) => { if (f.side === 1) rules9!.ko!.rows[i].hpPm = RULES10_CALM_HP_PM; });
   const tempo: FightTempoRules | null = issueTempo ? { ...defaultTempoRules(), ...(issueKo ? RULES10_TEMPO : {}), ...(issueGuard ? { guard: liveGuardRules() } : {}), ...(issueStamina ? { stamina: defaultStaminaRules() } : {}), ...(rules9 ?? {}) } : null;
   const hash = rulesHash(rules, chase, attrs, tempo);
   const lead = opponent[0].holobotId;
@@ -272,6 +276,7 @@ export function buildFightReplayIssue(input: {
       side: 1, rank: issuedSkill(rank), profile: issueKo ? rules10Profile(cpuIssueProfile(profileOf(lead)), rank) : input.staminaWind === true ? cpuIssueProfile(profileOf(lead)) : issuedProfile(brainProfile(profileOf(lead))),
       roster: opponent.map(c => ({ fighterId: 'cpu-' + c.holobotId, holobotId: c.holobotId, profile: profileOf(c.holobotId) })),
       ...(issueKo ? rules10Cpu(rank, input.lessonBits ?? 0, input.playerOpponent !== true) : {}),
+      ...(issueCalm ? { calm: 1 as const } : {}),
     },
     profilesVersion: PROFILES_VERSION,
     ...(issueKo ? { lessonBits: input.lessonBits ?? 0 } : {}),

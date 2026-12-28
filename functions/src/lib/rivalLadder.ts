@@ -726,6 +726,8 @@ export function closeRivalBattleNoPay(profile: Profile, battle: RivalBattleRecor
  * and found today's unspent) doubles that EXP and the win Holos; the settlement records the day so the store writes the ledger.
  */
 export type RivalLiveSettle = { performance: LivePerformance; firstWin: boolean;
+  /** The first duel against the calm partner: paid and answered as the warm-up it stands for (no win bonus). */
+  asWarmUp?: true;
   /** The shortest win this fight's rules allow (lib/rules10Issue.liveWinFloorMs); absent = RIVAL_MIN_WIN_MS. */
   minWinMs?: number };
 export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | undefined, battleId: string, didWin: boolean, nowMs: number, fielded?: readonly string[], currentSquadIds: readonly string[] = [], live?: RivalLiveSettle, payoutWithheld?: PayoutWithheld,
@@ -795,14 +797,14 @@ export function settleRivalBattle(profile: Profile, battle: RivalBattleRecord | 
     const allowed = new Set([...(Array.isArray(battle.playerSquadIds) ? battle.playerSquadIds : []), ...currentSquadIds]);
     if (fielded.some((id) => !allowed.has(id))) throw new RivalError("invalid_request");
     const withheld = !!payoutWithheld || (!didWin && (!Number.isFinite(battle.issuedAtMs) || nowMs - battle.issuedAtMs < RIVAL_MIN_XP_MS));
-    const perf = live && didWin ? live.performance : undefined;
+    const perf = live && !live.asWarmUp && didWin ? live.performance : undefined;
     const award = awardBattleExperienceRaw(profile, fielded, { kind: "rival", tier: battle.tier, didWin, ...(perf ?? {}) }, nowMs,
       { withheld, ...(perf ? { bonusCap: LIVE_WIN_BONUS_CAP } : {}), expMultiplier: firstWinMultiplier, pointsGained: true });
     if (!award) throw new RivalError("unavailable");
     progression = award.progression;
     if (award.expPerHolobot > 0) userUpdates.holobots = award.holobots;
   }
-  const winBonus = live && didWin && !holosOnly ? liveWinBonusWire(live.performance) : undefined;
+  const winBonus = live && !live.asWarmUp && didWin && !holosOnly ? liveWinBonusWire(live.performance) : undefined;
   const day = firstWin ? utcDayOf(nowMs) : undefined;
   const settlement: RivalSettlement = { didWin, buddyUnitsGranted: granted, buddyUnitTierGranted: tierGranted, tierBefore, tierAfter: tierForWins(l.wins), settledAtMs: nowMs, fielded: holosOnly ? [] : [...(fielded ?? [])], progression, holosGranted,
     ...(winBonus ? { winBonus } : {}), ...(day ? { firstWinOfDay: day } : {}), ...(payoutWithheld ? { payoutWithheld } : {}), ...(tierPrize ? { tierPrize } : {}) };

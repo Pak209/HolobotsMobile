@@ -24,6 +24,13 @@ export function rules10Granted(ask: unknown, env: Record<string, string | undefi
   return ask === RULES_SCHEMA_10 && rules10Enabled(env);
 }
 
+/** The ask for a pilot's first duel as a live one (the rival host's issue only): duel-rules-10 against the calm partner
+ * (sim/fight/calmPartner.ts) while that duel is still before him, else the ordinary duel-rules-10 issue. An unknown ask to every other host, and
+ * to this one while the switch is off. */
+export const CALM_FIRST_DUEL_ASK = "duel-rules-10-calm";
+/** The calm partner lasts three times as long as a first-rank rival: a player who only strikes still sees his slow strike first. */
+export const RULES10_CALM_HP_PM = 3000;
+
 /** The duel-rules-3 globals a duel-rules-10 issue sets; every other number is the duel-rules-9 live issue's. */
 export const RULES10_GLOBALS: Readonly<Partial<FightRulesValues>> = Object.freeze({
   // a parried strike leaves its fighter open 16 ticks longer: long enough for a person's counter

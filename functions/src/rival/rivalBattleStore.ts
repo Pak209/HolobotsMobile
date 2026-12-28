@@ -30,7 +30,8 @@ import { applyPartBoosts, equippedPartBoosts, ledgerHealthAfterFight } from '../
 import { closeRivalBattleNoPay, RIVAL_SCHEMA_V3, RivalLiveSettle } from '../lib/rivalLadder';
 import { FIRST_WIN_COLLECTION, firstWinAvailable, firstWinRecord, livePerformanceFromReceipt } from '../lib/liveWinRewards';
 import { isLiveFightRulesAsk, rulesAskFlags } from '../lib/rules9Issue';
-import { duelLessonUpdates, liveWinFloorMs, rules10Granted, rules10Input } from '../lib/rules10Issue';
+import { CALM_FIRST_DUEL_ASK, duelLessonUpdates, liveWinFloorMs, rules10Enabled, rules10Granted, rules10Input } from '../lib/rules10Issue';
+import { RULES_SCHEMA_10 } from '../sim/fight/rules';
 import { equippedSignatureFor, type SignatureMoveRow } from '../lib/signatureMoves';
 import { FIGHT_STARTED_OPERATION, fightMarkReply, freeLeavesPath, keepsLeftFights, LEFT_BEFORE_FIGHT_CLOSED_BY, readLeftBeforeFight, ruleLeave, takeKeptFight, takesFightMark, type LeaveRuling } from '../lib/leftBeforeFight';
 import { FightPlausibility } from '../sim/fight/plausibility';
@@ -171,7 +172,10 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
   if (capability !== undefined && capability !== FIGHT_INPUTS_SCHEMA) throw new RivalError('invalid_request');
   // server-rulings-1 ruling 2: a client that runs the duel-rules-6 core asks for it at issue (`fightRules`); without the ask the
   // input-log issue is exactly today's (duel-rules-3/-4/-5 by the flags). It only opts INTO duel-rules-6, and only on top of -5.
-  const rulesAsked = (raw as Record<string, unknown> | null)?.[FIGHT_RULES_CAPABILITY_FIELD];
+  const rulesSent = (raw as Record<string, unknown> | null)?.[FIGHT_RULES_CAPABILITY_FIELD];
+  // the first duel as a live one: everything a duel-rules-10 ask is, and live or not at all (never for a daily PvP opponent)
+  const calmAsked = rulesSent === CALM_FIRST_DUEL_ASK && rules10Enabled() && !options.pvp && capability !== undefined;
+  const rulesAsked = calmAsked ? RULES_SCHEMA_10 : rulesSent;
   // guard-hold-1: 'duel-rules-7' = the duel-rules-6 ask + the guard block (a rules-7 client runs the rules-6 core too)
   // stamina-wind-1: 'duel-rules-8' = the duel-rules-7 ask + the stamina block
   // duel-rules-9 (lib/rules9Issue): 'duel-rules-9' = the duel-rules-8 ask + the pace and move blocks (issued as rules-8 until the
@@ -195,7 +199,7 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
   // treats any non-live reply as a failure, so an issue this host cannot make input-log is refused before anything is written: no
   // battle, no open-ledger slot, no vitals snapshot (otherwise the orphan blocks the retry with too_many_open for up to the 2 h TTL).
   // Requests that send duelSchema, or duelInputs alone (Unity's FightFlow, the pvp-daily request), keep today's fallback unchanged.
-  const liveOnly = command.operation === 'issue' && capability === FIGHT_INPUTS_SCHEMA && rules6Asked && resolverAsked === undefined;
+  const liveOnly = command.operation === 'issue' && capability === FIGHT_INPUTS_SCHEMA && rules6Asked && (resolverAsked === undefined || calmAsked);
   if (liveOnly && !inputLogIssue) throw new RivalError('live_unavailable', undefined, { reason: 'replay_off' });
   const healthEnabled=!legacyMode || inputLogIssue || (raw as {healthSchema?:unknown})?.healthSchema===RIVAL_HEALTH_SCHEMA;
   const userRef = db.doc(`users/${uid}`);
@@ -293,13 +297,14 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
         opponent:pvpGhostMoves ? r.reply.encounter.opponentSquad.map(c => withSignatureMove(c, pvpGhostMoves[c.holobotId])) : r.reply.encounter.opponentSquad,
         ...(pvpGhostMoves ? { ghostSignatures: true } : {}),
         chase:fightChase, attrs:fightAttrs, tempo:issueTempo, live:true, guardHold:rules7Asked, staminaWind:rules8Asked, paceRules:rules9Asked,
-        ...(rules10Granted(rulesAsked) ? { ...rules10Input(profile), playerOpponent: r.battle.source === PVP_ASYNC_SOURCE } : {}),
+        ...(rules10Granted(rulesAsked) ? { ...rules10Input(profile), playerOpponent: r.battle.source === PVP_ASYNC_SOURCE, ...(calmAsked && mentor ? { calm: true } : {}) } : {}),
         // rival-scaling-1: CPU rivals scale to the player (flag); a PvP challenger is a real player's Holobot and is never scaled
         ...(rivalScalingEnabled() && !options.pvp && r.battle.source !== PVP_ASYNC_SOURCE ? { rivalScale: {} } : {}),
         ...(starts ? { playerStartSync: Object.fromEntries(starts.map(row => [row.holobotId, row.startSync])),
           cpuStartSync: cpuStartSync(fightRankForTier(r.battle.tier)), readinessStart: starts } : {})}) : null;
       // rival-live-only: a lineup the fight core cannot express would drop to resolver/legacy; a live-only client gets the refusal
       // instead (thrown inside the transaction, so every buffered write above is discarded).
+      if (calmAsked && fightIssue && !isRules10Id(fightIssue.rulesId)) throw new RivalError('live_unavailable', undefined, { reason: 'replay_off' });
       if (liveOnly && !fightIssue) throw new RivalError('live_unavailable', undefined, { reason: 'lineup_unsupported' });
       if (fightIssue) { r.battle.duel = fightIssue; if (pvpReplay === 'dry_run' && r.battle.source === PVP_ASYNC_SOURCE) r.battle.replayGate = 'dry_run'; }
       else if (legacyMode) r.battle.duel = {mode:'legacy'};
@@ -405,7 +410,9 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       // early-progression-1: the verified receipt's win counts (capped multiplier) and, for a win, today's first-live-win ledger.
       const firstWin = fightReceipt.winner === 'player' && record.source !== PVP_ASYNC_SOURCE
         && firstWinAvailable((await read(db.doc(`${FIRST_WIN_COLLECTION}/${uid}`))).data(), nowMs);
-      liveSettle = { performance: livePerformanceFromReceipt(fightReceipt), firstWin, minWinMs: liveWinFloorMs(fightReceipt.rulesId, RIVAL_MIN_WIN_MS) };
+      // A first duel against the calm partner pays what the warm-up it stands for pays: no live bonus, and the day's first live win is still to come.
+      if (record.duel.cpu.calm === 1) liveSettle = { asWarmUp: true, performance: { perfectDefenses: 0, combosCompleted: 0 }, firstWin: false, minWinMs: liveWinFloorMs(fightReceipt.rulesId, RIVAL_MIN_WIN_MS) };
+      else liveSettle = { performance: livePerformanceFromReceipt(fightReceipt), firstWin, minWinMs: liveWinFloorMs(fightReceipt.rulesId, RIVAL_MIN_WIN_MS) };
     } else if (record.duel?.mode === 'resolver') {
       let intents;
       try { intents = validateDuelIntents(request.playerIntents); } catch { throw new RivalError('invalid_request'); }

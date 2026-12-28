@@ -9,6 +9,7 @@ export * from './core';
 export * from './profiles';
 export * from './brain';
 export * from './paceBrain';
+export * from './calmPartner';
 export * from './koBrain';
 export * from './runner';
 export * from './inputLog';

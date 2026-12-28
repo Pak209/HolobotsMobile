@@ -87,7 +87,9 @@ export type FightReplayIssueWire = {
    */
   cpu: { side: 1; rank: FightSkillWire; profile: FightProfileWire; roster: FightCpuRosterSlotWire[];
     /** duel-rules-10 only (both always present there): the CPU's rates; lesson 1 = the CPU runs the teaching beat. */
-    ko?: FightKoCpuWire; lesson?: 0 | 1 };
+    ko?: FightKoCpuWire; lesson?: 0 | 1;
+    /** The first duel only: the calm partner fights in the CPU's place. */
+    calm?: 1 };
   profilesVersion: number;
   /** duel-rules-10 only: the lessons this account has shown (1 guarded late, 2 countered, 4 got its breath back), set by the host from
    * replayed fights. A client shows a lesson's word while its bit is clear. */

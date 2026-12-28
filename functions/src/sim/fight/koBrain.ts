@@ -16,6 +16,7 @@
  * "Perceives" is the issued reaction lag. The rates are issued data (the issue's cpu.ko: basis points, the breath in ticks), so a server may change them
  * without a new brain. Integer only (dist / div), like every brain here.
  */
+import { CalmPartner } from './calmPartner';
 import { axis, FightBrain, FightBrainDriver, FightCoreBrain, FightView } from './brain';
 import { Action, FightFighterView, FightInput, FightProfile, FightRng, FightSkill, Guard, Loco, Press } from './contracts';
 import { dist, div } from './math';
@@ -27,13 +28,14 @@ import { PaceCoreBrain } from './paceBrain';
 export const KO_LAYER_KEYS = ['finishBps', 'guardBps', 'slipBps', 'pressBps', 'breathTicks', 'closeBps', 'habitBps'] as const;
 export type FightKoLayer = { [K in typeof KO_LAYER_KEYS[number]]: number };
 /** What a duel-rules-10 issue says about its CPU besides profile and rank. */
-export type FightKoCpu = { ko: FightKoLayer; lesson: number };
-export function koCpuFromIssue(cpu: { ko?: unknown; lesson?: unknown }): FightKoCpu {
+/** `calm` = the calm partner fights in the CPU's place (calmPartner.ts): named 1, or not there at all. */
+export type FightKoCpu = { ko: FightKoLayer; lesson: number; calm?: 1 };
+export function koCpuFromIssue(cpu: { ko?: unknown; lesson?: unknown; calm?: unknown }): FightKoCpu {
   const layer = cpu.ko as FightKoLayer;
   const ok = !!layer && typeof layer === 'object' && Object.keys(layer).length === KO_LAYER_KEYS.length
     && KO_LAYER_KEYS.every(k => Number.isSafeInteger(layer[k]) && layer[k] >= 0 && layer[k] <= 10000);
-  if (!ok || (cpu.lesson !== 0 && cpu.lesson !== 1)) throw new RangeError('invalid_ko_cpu');
-  return { ko: { ...layer }, lesson: cpu.lesson };
+  if (!ok || (cpu.lesson !== 0 && cpu.lesson !== 1) || ('calm' in cpu && cpu.calm !== 1)) throw new RangeError('invalid_ko_cpu');
+  return { ko: { ...layer }, lesson: cpu.lesson, ...(cpu.calm === 1 ? { calm: 1 as const } : {}) };
 }
 
 export const KO_LESSON_FROM = 75, KO_LESSON_GAP = 120;
@@ -245,8 +247,12 @@ export class KoCoreBrain implements FightBrainDriver {
   }
 }
 
-/** The CPU driver for an issued fight: the rules-10 layer when the core runs the ko block, the rules-9 brain on the pace block, else the
+/** The CPU driver for an issued fight: the rules-10 layer when the core runs the ko block (or the calm partner, when the issue names him), the rules-9 brain on the pace block, else the
  * rules-8 brain. */
-export function cpuBrainForIssue(tempo: { pace?: unknown; ko?: unknown } | null, cpu: { ko?: unknown; lesson?: unknown }): FightBrainDriver & { brain: FightBrain | null } {
-  return tempo?.ko ? new KoCoreBrain(koCpuFromIssue(cpu)) : tempo?.pace ? new PaceCoreBrain() : new FightCoreBrain();
+export function cpuBrainForIssue(tempo: { pace?: unknown; ko?: unknown } | null, cpu: { ko?: unknown; lesson?: unknown; calm?: unknown }): FightBrainDriver & { brain: FightBrain | null } {
+  if (tempo?.ko) {
+    const ko = koCpuFromIssue(cpu);
+    return ko.calm ? new CalmPartner() : new KoCoreBrain(ko);
+  }
+  return tempo?.pace ? new PaceCoreBrain() : new FightCoreBrain();
 }
