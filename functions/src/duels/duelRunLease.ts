@@ -1,6 +1,5 @@
 import { Firestore } from 'firebase-admin/firestore';
 import { commitVitals, effectiveVitals, VitalsRow } from '../lib/autoHeal';
-import { RIVAL_LAST_SETTLED_FIELD } from '../lib/rivalLadder';
 import { FIGHT_REPLAY_MODE } from '../shared/fightReplayContract';
 /**
  * duel-run-lease-1 (owner ruling 1, 2026-12-02): a duel-healing-1 run (duelHealingRuns/{uid}) no longer holds the account's activity
@@ -189,10 +188,12 @@ export function cappedReceiptHeals<V extends Row>(run: unknown, settled: Record<
 export const FIGHT_JUST_CLOSED_MS = 10_000;
 /**
  * Whether the server itself writes the HP of the fight this run stands beside, so that the run's own settle must not (it closes with
- * the paid heals only): the run is bound to an input-log rival battle; or it is bound to none, and a wild duel is open, or a wild duel,
- * an Arena match or a rival battle closed after the run's issue or just before it. False for every other run: the presented HP lands.
+ * the paid heals only): the run is bound to an input-log rival battle; or it is bound to none, and a wild duel was still open in its
+ * time when the run was issued, or a wild duel or a live Arena match closed after the run's issue or just before it. False for every other
+ * run: the presented HP lands. (A live rival battle, daily PvP too, binds the run while it is open; with an Arena match or a cup open there
+ * is no run.)
  * Read before the settle's transaction, without locks: those fights' settles hold these docs while they wait for users/{uid}, the mode of
- * a battle never changes, and a wild duel is either still open here or has left its closing time.
+ * a battle never changes, and a wild duel is either still open here or has left its closing time (at most its expiry).
  */
 export async function besideVerifiedFight(db: Firestore, uid: string): Promise<{ runId: string; beside: boolean } | null> {
   const run = (await db.doc(`duelHealingRuns/${uid}`).get()).data();
@@ -202,9 +203,15 @@ export async function besideVerifiedFight(db: Firestore, uid: string): Promise<{
     const { duel } = await read(`rivalBattles/${uid}/battles/${run.rivalBattleId}`);
     return { runId: run.runId, beside: plainObject(duel) && duel.mode === FIGHT_REPLAY_MODE };
   }
-  const [wild, arena, rival] = await Promise.all([read(`wildDuels/${uid}`), read(`arenaMatches/${uid}`), read(`rivalBattles/${uid}`)]);
-  const settled = rival[RIVAL_LAST_SETTLED_FIELD], closed = [wild.closedAtMs, arena.closedAtMs, ...(plainObject(settled) ? Object.values(settled) : [])];
-  return { runId: run.runId, beside: typeof wild.open === 'string' || closed.some(at => finite(at) && at >= run.issuedAtMs - FIGHT_JUST_CLOSED_MS) };
+  const [wild, arena] = await Promise.all([read(`wildDuels/${uid}`), read(`arenaMatches/${uid}`)]);
+  const near = (at: unknown) => finite(at) && at >= run.issuedAtMs - FIGHT_JUST_CLOSED_MS;
+  let beside = near(wild.closedAtMs);
+  if (!beside && typeof wild.open === 'string') beside = near((await read(`wildDuels/${uid}/duels/${wild.open}`)).expiresAtMs);
+  if (!beside && near(arena.closedAtMs) && typeof arena.matchId === 'string') {
+    const m = await read(`arenaMatches/${uid}/matches/${arena.matchId}`);
+    beside = plainObject(m.duel) && m.duel.mode === FIGHT_REPLAY_MODE && near(m.expiresAtMs);
+  }
+  return { runId: run.runId, beside };
 }
 /** R2 / R3: why the sweep closes this record now, or null (not well-formed, not lapsed, and not a supersedable unbound run). */
 export function sweepReason(raw: unknown, nowMs: number, supersedeUnbound: boolean): DuelRunClosedBy | null {

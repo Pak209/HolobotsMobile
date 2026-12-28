@@ -46,6 +46,24 @@ for (const [how, close] of [['settled', (w, i) => w.wild({ operation: 'settle', 
   const before = w.stored(), r = await w.duel({ operation: 'issue', fielded: ['ace'] }, T0 + 91_000);
   await w.duel({ operation: 'settle', runId: r.runId, health: rows(20) }, T0 + 92_000); assert.deepEqual(w.stored(), before);
 });
+test('a wild duel nobody came back to counts only until its time is up', async () => {
+  for (const hours of [1, 3, 26]) for (const touched of [false, true]) {
+    const w = await world(); await w.issueWild(); const at = T0 + hours * 3_600_000;
+    if (touched) try { await w.wild({ operation: 'forfeit', battleId: `wd_${'1'.repeat(32)}` }, at - 1_000); } catch {}
+    const r = await w.duel({ operation: 'issue', fielded: ['ace'] }, at); await w.duel({ operation: 'settle', runId: r.runId, health: rows(59.136, r.vitals.hare.currentHealth, r.vitals.tora.currentHealth) }, at + 60_000);
+    assert.equal(w.stored().ace.currentHealth, 59.136, `${hours} h`);
+  }
+});
+test('a fight of the older kind that has just closed does not count: the server did not replay it', async () => {
+  for (const prepare of [(w) => w.db.put(`rivalBattles/${UID}`, { openBattles: {}, rivalLastSettledAtMs: { kaz: T0 } }), (w) => { const matchId = `am_${'a'.repeat(32)}`; w.db.put(`arenaMatches/${UID}`, { schemaVersion: 'arena-healing-1', matchId, open: false, closedAtMs: T0 }); w.db.put(`arenaMatches/${UID}/matches/${matchId}`, { tournament: {} }); }]) {
+    const w = await world(); prepare(w); const r = await w.duel({ operation: 'issue', fielded: ['ace'] }, T0 + 2_000);
+    await w.duel({ operation: 'settle', runId: r.runId, health: rows(59.136) }, T0 + 3_000); assert.equal(w.stored().ace.currentHealth, 59.136);
+  }
+});
+test('a live Arena fight that has just closed counts', async () => {
+  const w = await world(), matchId = `am_${'a'.repeat(32)}`; w.db.put(`arenaMatches/${UID}`, { schemaVersion: 'arena-healing-1', matchId, open: false, closedAtMs: T0 }); w.db.put(`arenaMatches/${UID}/matches/${matchId}`, { duel: { mode: 'input-log' }, expiresAtMs: T0 + 1_800_000 });
+  const before = w.stored(), r = await w.duel({ operation: 'issue', fielded: ['ace'] }, T0 + 2_000); await w.duel({ operation: 'settle', runId: r.runId, health: rows(59.136) }, T0 + 3_000); assert.deepEqual(w.stored(), before);
+});
 test('a value above the HP does not leave the run open beside a wild duel; a value that cannot be HP is refused', async () => {
   const w = await world(); await w.issueWild(); const r = await w.duel({ operation: 'issue', fielded: ['ace'] }, T0 + 60), before = w.stored();
   for (const bad of [-1, NaN, Infinity, '85', null]) await assert.rejects(w.duel({ operation: 'settle', runId: r.runId, health: rows(bad) }, T0 + 100)); assert.equal(w.run().open, true);
