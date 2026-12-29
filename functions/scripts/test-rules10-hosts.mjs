@@ -173,7 +173,12 @@ test('the tempo: faster feet, breath and recoveries, the wind-ups of the slow st
 test('the drive: the CPU\'s own style, pushed by rank; an older issue carries the style as it is', () => {
   const p = (tier, knockout) => { const { aggressionPmPerSec: a, chainMeanMilli: c, heavyRatioPm: h, engageMinStaminaPm: e, breakAtStaminaPm: b, burstInPm: i, guardRatePm: g } = built({ tier, ...(knockout ? { knockout } : {}) }).cpu.profile; return [a, c, h, e, b, i, g]; };
   assert.deepEqual(p(0), [700, 3500, 250, 650, 300, 600, 450]); assert.deepEqual(p(9), p(0));
-  assert.deepEqual([0, 4, 7, 9].map((t) => p(t, true)), [[770, 3500, 250, 390, 250, 900, 382], [1000, 3850, 375, 390, 250, 900, 382], [1000, 4550, 175, 390, 250, 900, 382], [1000, 4550, 87, 390, 250, 900, 382]]);
+  assert.deepEqual([0, 4, 7, 9].map((t) => p(t, true)), [[770, 3500, 250, 390, 250, 900, 382], [1000, 3850, 375, 390, 250, 900, 382], [1000, 4550, 175, 390, 250, 900, 382], [812, 4550, 87, 390, 250, 900, 382]]);
+});
+
+test('nobody fights in place: he goes round the player as fast as he can and both side-step faster; an older issue walks as before', () => {
+  const of = (i) => [i.rules.pace.strafeFloorPm, i.rules.pace.backFloorPm, i.cpu.profile.circleBiasPm], style = F.issuedProfile(F.brainProfile('wolf')).circleBiasPm;
+  assert.ok(style < 1000); for (const tier of [0, 4, 7, 9]) { assert.deepEqual(of(built({ tier, knockout: true, opponent: [combatant('wolf')] })), [800, 450, 1000]); assert.deepEqual(of(built({ tier, opponent: [combatant('wolf')] })), [550, 450, style]); }
 });
 
 test('FIELD and DUEL change with the strikes that land, about three times in a fight and never by the clock', () => {

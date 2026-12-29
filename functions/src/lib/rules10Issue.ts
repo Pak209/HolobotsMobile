@@ -54,8 +54,9 @@ export const RULES10_GLOBALS: Readonly<Partial<FightRulesValues>> = Object.freez
 });
 /** The tempo switch a duel-rules-10 issue sets: a held GUARD does not end the fighter's own recovery after a hit. */
 export const RULES10_TEMPO: Readonly<Pick<FightTempoKeys, "cancelGuard">> = Object.freeze({ cancelGuard: 0 });
-/** The dash a duel-rules-10 issue sets: a LIGHT comes out of a ground dash from tick 8; a launched fighter is back on its feet sooner. */
-export const RULES10_PACE: Readonly<Partial<FightPaceRules>> = Object.freeze({ dashCancelTick: 8, launchTicks: 16, launchMm: 1400, knockdownTicks: 12, getupTicks: 8 });
+/** The dash a duel-rules-10 issue sets: a LIGHT comes out of a ground dash from tick 8; a launched fighter is back on its feet sooner.
+ * Sideways both go at 800 of the run (550 in duel-rules-9): a fight that moves round the ring, not on one spot. Back stays at 450: that is all the backpedal clips carry. */
+export const RULES10_PACE: Readonly<Partial<FightPaceRules>> = Object.freeze({ strafeFloorPm: 800, dashCancelTick: 8, launchTicks: 16, launchMm: 1400, knockdownTicks: 12, getupTicks: 8 });
 /** The FIELD / DUEL shifts of a duel-rules-10 issue: about three in a fight, each from strikes that land (a launch or a SPECIAL alone, a HEAVY and
  * one more hit, four LIGHTs), never from the clock. */
 export const RULES10_PHASE: Readonly<Partial<FightPhaseRules>> = Object.freeze({ meterTarget: 4, meterHoming: 2, fieldStallTicks: 100000 });
@@ -103,22 +104,22 @@ export const RULES10_CPU_RATES: readonly Readonly<FightKoLayer>[] = Object.freez
 
 /** How the CPU's own style (its issued profile) is driven by rank, per mille of the style's number: it goes in more often, strings more, looks for a
  * slow strike more in the middle ranks and hides it at the top. All ranks: it dashes in more, guards a little less, needs less breath to
- * go in and breaks off only when spent. */
+ * go in and breaks off only when spent. Between two exchanges he goes round the player as fast as he can, whatever his style. */
 export const RULES10_DRIVE: readonly Readonly<{ aggressionPmPerSec: number; chainMeanMilli: number; heavyRatioPm: number }>[] = Object.freeze([
   { aggressionPmPerSec: 1100, chainMeanMilli: 1000, heavyRatioPm: 1000 },
   { aggressionPmPerSec: 1400, chainMeanMilli: 1000, heavyRatioPm: 1300 },
   { aggressionPmPerSec: 1500, chainMeanMilli: 1100, heavyRatioPm: 1500 },
   { aggressionPmPerSec: 1600, chainMeanMilli: 1200, heavyRatioPm: 1500 },
   { aggressionPmPerSec: 1750, chainMeanMilli: 1300, heavyRatioPm: 700 },
-  { aggressionPmPerSec: 1450, chainMeanMilli: 1300, heavyRatioPm: 350 },
+  { aggressionPmPerSec: 1160, chainMeanMilli: 1300, heavyRatioPm: 350 },   // 1450 before he circled: the faster feet made him harder
 ]);
-const DRIVE_BURST_PM = 1500, DRIVE_ENGAGE_PM = 600, DRIVE_BREAK_AT_PM = 250, DRIVE_GUARD_PM = 850;
+const DRIVE_BURST_PM = 1500, DRIVE_ENGAGE_PM = 600, DRIVE_BREAK_AT_PM = 250, DRIVE_GUARD_PM = 850, DRIVE_CIRCLE_PM = 1000;
 export function rules10Profile(profile: FightProfile, rank: string): FightProfile {
   const d = RULES10_DRIVE[rankIndex(rank)], of = (v: number, pm: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.floor((v * pm) / 1000)));
   return { ...profile, aggressionPmPerSec: of(profile.aggressionPmPerSec, d.aggressionPmPerSec, 0, 1000), chainMeanMilli: of(profile.chainMeanMilli, d.chainMeanMilli, 1000, 6000),
     heavyRatioPm: of(profile.heavyRatioPm, d.heavyRatioPm, 0, 1000), burstInPm: of(profile.burstInPm, DRIVE_BURST_PM, 0, 1000),
     engageMinStaminaPm: of(profile.engageMinStaminaPm, DRIVE_ENGAGE_PM, 300, 1000), breakAtStaminaPm: DRIVE_BREAK_AT_PM,
-    guardRatePm: of(profile.guardRatePm, DRIVE_GUARD_PM, 0, 1000) };
+    guardRatePm: of(profile.guardRatePm, DRIVE_GUARD_PM, 0, 1000), circleBiasPm: DRIVE_CIRCLE_PM };
 }
 
 /** The rank's column; an unknown rank reads as the first. */
