@@ -1,4 +1,5 @@
 import { logUnreadableFight, unreadableFight } from '../lib/unreadableFight';
+import { pvpGiveBack } from '../lib/pvpDaily';
 import { dailyWinsDoc, dailyWinsPath, rewards79Enabled, winsToday } from '../lib/rewards79';
 import { battlefieldIssueMovement } from '../lib/battlefieldMovement';
 import { battleIqEnabled, cpuStartSync, fightLearningAfterSettle, manualReadinessStart, momentumAfterForfeit, readinessStartEnabled } from '../lib/readinessFight';
@@ -41,9 +42,10 @@ import { rivalScalingEnabled } from '../lib/rivalScaling';
 import { liveWinWaitMs } from '../lib/liveWinClock';
 import { RIVAL_MIN_WIN_MS, issueRivalBattle, rivalLineupScaleFor, rivalReplyForVersion, openBattlesAfterIssue, openBattlesAfterSettle, readOpenBattles, RIVAL_BATTLE_CLEANUP_FIELD, RIVAL_OPEN_BATTLES_FIELD, RIVAL_BATTLE_ID, rivalBattleCleanupAtMs, RivalBattleRecord, readRivalLastSettled, requireRivalOffCooldown, rivalLastSettledAfterSettle, RIVAL_LAST_SETTLED_FIELD, RivalError, rivalStatus, settleRivalBattle, validateRivalCommand, PVP_ASYNC_SOURCE, IssueReply } from '../lib/rivalLadder';
 
-/** pvp-daily-1: binds an issue to another player's frozen squad inside the issue transaction (reads first, then writes). */
+/** pvp-daily-1: binds an issue to another player's frozen squad inside the issue transaction (reads first, then writes). Answers the seed of the fight this
+ * opponent still has (pvpDaily.pvpGiveBack), if any. */
 export type RivalIssueBinding = {
-  bind: (tx: Transaction, r: { battle: RivalBattleRecord; reply: IssueReply; userUpdates: Record<string, unknown> }) => Promise<void>;
+  bind: (tx: Transaction, r: { battle: RivalBattleRecord; reply: IssueReply; userUpdates: Record<string, unknown> }) => Promise<string | undefined>;
   /** Replay groundwork (item 8, HOLOCITY_PVP_REPLAY): 'dry_run' or 'gate' issues input-log to a duelInputs-capable client even
    * with the global replay flag off; only 'dry_run' marks the battle so its settle logs instead of refusing. */
   replay?: PvpReplayMode;
@@ -264,7 +266,8 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       const ledgerData = (await read(ledgerRef)).data();
       const open = readOpenBattles(ledgerData, nowMs);
       const lastSettled = readRivalLastSettled(ledgerData);
-      const again = leavesRef ? takeKeptFight((await read(leavesRef)).data(), 'rival') : {};
+      // a daily PvP opponent keeps his own fight (pvpDaily.pvpGiveBack); the street's is not for him
+      const again = leavesRef && !(options.pvp && rules10Granted(rulesAsked)) ? takeKeptFight((await read(leavesRef)).data(), 'rival') : {};
       const draws = again.kept?.draws ?? newDraws;
       let i = 0;
       // #53 amendment 1: rival-battle-3 opponents = WOLF at level 1 + 4t; v1 / v2 keep the #43 baseline (byte-identical replies).
@@ -274,7 +277,7 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       // DECISIONS #72.3 (onboarding D1): Kaz's ordinary issue at host onboarding step <= 3 fields one tier-0 WOLF.
       // pvp-daily-1: an async PvP issue binds the frozen opponent squad (and spends the day's attempt) in THIS transaction.
       const mentor = !options.pvp && citizenId === undefined && !story.issueZell && onboardingMentorActive(profile);
-      if (options.pvp) await options.pvp.bind(tx, r);
+      const pvpKept = options.pvp ? await options.pvp.bind(tx, r) : undefined;
       if (mentor) applyOnboardingMentor(r, rivalLineupScaleFor(command.schemaVersion));
       // A lost issue reply leaves a battle the client has no id for: name it, so the client can close it (`forfeit`) instead of waiting out the TTL.
       if (healthEnabled && Object.keys(open).length) throw new RivalError('too_many_open', undefined, { openBattleIds: Object.keys(open) });
@@ -295,7 +298,7 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       const issueTempo = rules6Asked && fightChase && fightAttrs;
       const ghostMap = options.pvp && r.battle.source === PVP_ASYNC_SOURCE ? options.pvp.ghostSignatures?.() : undefined;
       const pvpGhostMoves = ghostMap && Object.keys(ghostMap).length > 0 ? ghostMap : undefined;
-      const fightIssue = inputLogIssue ? buildFightReplayIssue({battleId, seed:again.kept?.seed ?? fightSeed, tier:r.battle.tier, mentor,
+      const fightIssue = inputLogIssue ? buildFightReplayIssue({battleId, seed:(keepsLeftFights() ? pvpKept : undefined) ?? again.kept?.seed ?? fightSeed, tier:r.battle.tier, mentor,
         player:r.reply.playerCombatants.map(c => inputLogCombatant(c, equippedPartBoosts(profile, c.holobotId), issueTempo, liveMoveRanksFor(profile, c.holobotId), equippedSignatureFor(profile, c.holobotId))),
         // Signature Specials: a CPU opponent never carries a move; a real player's PvP ghost carries its owner's (pvp bind)
         opponent:pvpGhostMoves ? r.reply.encounter.opponentSquad.map(c => withSignatureMove(c, pvpGhostMoves[c.holobotId])) : r.reply.encounter.opponentSquad,
@@ -323,7 +326,7 @@ export async function transactRivalBattle(db: Firestore, uid: string, raw: unkno
       const nextOpen = openBattlesAfterIssue(open, r.battle);
       if (fightIssue && leavesRef) {
         r.battle.fightDraws = draws;
-        if (again.rest) tx.set(leavesRef, again.rest);
+        if (again.rest && pvpKept === undefined) tx.set(leavesRef, again.rest);
       }
       if (Object.keys(r.userUpdates).length) tx.update(userRef, withRankHealingReward(profile,r.userUpdates));
       tx.set(ledgerRef, { [RIVAL_OPEN_BATTLES_FIELD]: nextOpen, [RIVAL_LAST_SETTLED_FIELD]: lastSettled });
@@ -620,12 +623,14 @@ async function transactRivalForfeit(db: Firestore, uid: string, raw: unknown, no
     // duel-rules-10 (ruleLeave): only until FIGHT! appeared.
     const leave: LeaveRuling = leftBeforeFight ? await ruleLeave(async path => (await tx.get(db.doc(path))).data(), uid, 'rival',
       { rulesId: (record.duel as FightReplayIssueWire).rulesId, sinceMs: record.issuedAtMs, fightStartedAtMs: record.fightStartedAtMs,
-        draw: { seed: (record.duel as FightReplayIssueWire).seed, ...(record.fightDraws ? { draws: record.fightDraws } : {}) } }, nowMs) : { free: false };
+        ...(givesAttemptBack(record) ? {} : { draw: { seed: (record.duel as FightReplayIssueWire).seed, ...(record.fightDraws ? { draws: record.fightDraws } : {}) } }) }, nowMs) : { free: false };
+    const pvpBack = leave.free && givesAttemptBack(record) ? pvpGiveBack((await tx.get(db.doc(`pvpDaily/${uid}`))).data(), attemptOf(record)) : null;
     // no-loss-before-fight (Pak 2026-11-11): left during the countdown, claimed within the window of its issue: the battle closes
     // with nothing paid and NO loss (closedBy 'left_before_fight'): the slot is freed, no per-rival cooldown, no streak reset, HP as
     // issued. Later than the window the same request is the ordinary forfeit loss below. (An expired battle never reaches here.)
     if (leave.free) {
       if (leave.record) tx.set(db.doc(leave.record.path), leave.record.data);
+      if (pvpBack) tx.set(db.doc(`pvpDaily/${uid}`), pvpBack);
       const cancelled = closeRivalBattleNoPay(profile, record, battleId, nowMs, LEFT_BEFORE_FIGHT_CLOSED_BY);
       const cancelUser = { ...cancelled.userUpdates, ...runHpWrite };
       if (Object.keys(cancelUser).length) tx.update(userRef, cancelUser);
@@ -695,6 +700,17 @@ export function liveLeadHolobotId(issue: FightReplayIssueWire): string | undefin
   return first ? issue.player.roster.find(slot => slot.fighterId === first.id)?.holobotId : undefined;
 }
 
+/** Does this fight's free end give a daily PvP attempt back? Only under duel-rules-10; the older rules spend it at the issue. */
+function givesAttemptBack(record: RivalBattleRecord): boolean {
+  return record.source === PVP_ASYNC_SOURCE && record.duel?.mode === 'input-log' && isRules10Id((record.duel as FightReplayIssueWire).rulesId);
+}
+const attemptOf = (record: RivalBattleRecord) => ({ battleId: record.battleId, opponentId: record.pvp?.opponentId, day: record.pvp?.day, seed: (record.duel as FightReplayIssueWire).seed });
+/** For the daily list: an open duel-rules-10 fight that ran out or cannot be read any more. The sweep below closes it. */
+export function holdsNoAttempt(record: RivalBattleRecord | undefined, nowMs: number): boolean {
+  return !!record && !record.settlement && givesAttemptBack(record) && (nowMs > record.expiresAtMs || unreadableFight(record.duel));
+}
+export const closeFightsNobodyCanFinish = (db: Firestore, uid: string, nowMs: number): Promise<void> => sweepExpiredLiveBattles(db, uid, nowMs, battleIqEnabled());
+
 /** Open-ledger entries already past their expiry (raw, tolerant: a malformed ledger is ruled by the caller's own transaction). */
 function expiredLedgerIds(ledgerData: Record<string, unknown> | undefined, nowMs: number): string[] {
   const raw = ledgerData?.[RIVAL_OPEN_BATTLES_FIELD];
@@ -737,10 +753,25 @@ async function sweepExpiredLiveBattles(db: Firestore, uid: string, nowMs: number
     }
     if (!stale.length) return [];
     const dead = stale.filter(r => unreadableFight(r.duel)), duelRun = dead.length ? (await tx.get(runRef)).data() : undefined;
+    // A daily PvP fight of duel-rules-10 that ran out although FIGHT! never appeared is a late free leave (ruleLeave), as a cup bout is; that one and one
+    // that cannot be read any more give the attempt back.
+    const pvpRef = db.doc(`pvpDaily/${uid}`), free = new Set(dead), ours = stale.filter(givesAttemptBack);
+    let leaves: LeaveRuling['record'], daily = ours.length ? (await tx.get(pvpRef)).data() : undefined, dailyBack = false;
+    for (const r of ours) {
+      if (!free.has(r)) {
+        const ruling = await ruleLeave(async path => leaves?.data ?? (await tx.get(db.doc(path))).data(), uid, 'rival', { rulesId: (r.duel as FightReplayIssueWire).rulesId, sinceMs: r.issuedAtMs, fightStartedAtMs: r.fightStartedAtMs }, nowMs);
+        if (!ruling.free) continue;
+        free.add(r); leaves = ruling.record;
+      }
+      const back = pvpGiveBack(daily, attemptOf(r));
+      if (back) { daily = back; dailyBack = true; }
+    }
+    if (leaves) tx.set(db.doc(leaves.path), leaves.data);
+    if (dailyBack) tx.set(pvpRef, daily!);
     let profile = user.data()!, ledger = ledgerData;
     const userUpdates: Record<string, unknown> = {};
     for (const record of stale) {
-      if (dead.includes(record)) {
+      if (free.has(record)) {
         // As left before FIGHT!: the slot is free, no loss, no cooldown, HP as issued; its healing run closes with the paid heals.
         const closed = closeRivalBattleNoPay(profile, record, record.battleId, Math.min(nowMs, record.expiresAtMs), LEFT_BEFORE_FIGHT_CLOSED_BY);
         const run = rivalSettleHp(duelRun, record.battleId) === 'r1' ? closeRunWrites(duelRun as DuelRunRecord, profile, nowMs, 'battle_closed') : undefined;

@@ -7,7 +7,7 @@ import {
   PvpCandidate, PvpError, pvpDailyNeedsRefresh, pvpDailyView, pvpIssue, readPvpDaily, validatePvpCommand, winsRangeForBand,
 } from '../lib/pvpDaily';
 import type { SignatureMoveRow } from '../lib/signatureMoves';
-import { FIGHT_RULES_CAPABILITY_FIELD, pvpReplayMode, PvpReplayMode, transactRivalBattle } from '../rival/rivalBattleStore';
+import { closeFightsNobodyCanFinish, FIGHT_RULES_CAPABILITY_FIELD, holdsNoAttempt, pvpReplayMode, PvpReplayMode, transactRivalBattle } from '../rival/rivalBattleStore';
 
 /**
  * pvp-daily-1 host (ship-readiness item 7). pvpDaily/{uid} is the day's list (server-only path). `list` rebuilds it once
@@ -64,10 +64,18 @@ export async function transactPvpDaily(db: Firestore, uid: string, raw: unknown,
         return fresh;
       });
     }
+    const battleOf = async (o: { battleId: string | null }) => (o.battleId ? (await db.doc(`rivalBattles/${uid}/battles/${o.battleId}`).get()).data() as RivalBattleRecord | undefined : undefined);
+    let battles = await Promise.all(doc!.opponents.map(battleOf));
+    // A duel-rules-10 fight that ran out or cannot be read any more is closed first, as before every rival request: its attempt may be back.
+    if (battles.some(b => holdsNoAttempt(b, nowMs))) {
+      await closeFightsNobodyCanFinish(db, uid, nowMs);
+      doc = readPvpDaily((await pvpRef.get()).data()) ?? doc;
+      battles = await Promise.all(doc!.opponents.map(battleOf));
+    }
     const results: Record<string, boolean> = {};
-    for (const o of doc!.opponents) {
+    for (const [k, o] of doc!.opponents.entries()) {
       if (!o.battleId) continue;
-      const b = (await db.doc(`rivalBattles/${uid}/battles/${o.battleId}`).get()).data() as RivalBattleRecord | undefined;
+      const b = battles[k];
       // no-loss-before-fight (Pak 2026-11-11): a battle left during its countdown was cancelled, not lost: no result is listed.
       if (b?.settlement && b.settlement.closedBy !== 'left_before_fight') results[o.battleId] = b.settlement.didWin;
     }
@@ -99,6 +107,7 @@ export async function transactPvpDaily(db: Firestore, uid: string, raw: unknown,
           opponentSquad: ghost.squad.map(c => ({ ...c, commandRules: desktopPracticeCommands(c.holobotId), ...(fromPlayer ? { statSource: 'progression' as const } : {}) })),
         };
         tx.set(pvpRef, ruling.doc);
+        return ruling.kept;
       },
     },
   });

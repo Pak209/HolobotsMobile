@@ -89,3 +89,24 @@ for (const name of Object.keys(HOSTS)) test(`${name}: a fight left for free come
   try { assert.equal((await w.again(w.from + 5_000)).duel.seed, w.duel.seed); } finally { next.seed = SEED; }
   assert.equal((await path.get()).data().kept, undefined);
 }));
+
+test('daily PvP: two phones at once take one attempt, give it back once and get the same fight; a leave beside a result, a list or a new day ends one way', () => withFlagsAsync({ HOLOCITY_RULES_10: '1', HOLOCITY_FIGHT_REPLAY: '1', HOLOCITY_FIGHT_CHASE: '1', HOLOCITY_FIGHT_ATTRS: '1', HOLOCITY_RIVAL_SCALING: undefined }, async () => {
+  const { transactPvpDaily } = require('../lib/pvp/pvpDailyStore.js'), DAY = 86_400_000;
+  // a transaction the emulator broke off (a gRPC code, a number) is sent again, as the app does; a refusal of the host never is
+  const sent = (f) => { const go = (left) => f().catch((e) => { if (typeof e.code !== 'number' || !left) throw e; return go(left - 1); }); return go(3); };
+  for (let n = 0; n < 4; n++) {
+    const uid = `pvpleave_${process.pid}_${n}`, at = n % 2 ? T0 : T0 + DAY / 2 - 6_000; // every other time across midnight
+    await db.doc(`users/${uid}`).set({ holobots: [{ name: 'ACE', level: 21, experience: 0, nextLevelExp: 48_400, attributePoints: 0, boostedAttributes: {} }], holosTokens: 0, rivalWins: 0, buddyUnits: { light: 0, medium: 0, heavy: 0 }, travelSquad: { schemaVersion: 'travel-squad-1', revision: 1, holobotIds: ['ace'] } });
+    const list = (t) => transactPvpDaily(db, uid, { operation: 'list' }, t), opponentId = (await list(at)).opponents[0].opponentId, doc = async () => (await db.doc(`pvpDaily/${uid}`).get()).data();
+    const issue = (t) => sent(() => transactPvpDaily(db, uid, { operation: 'issue', opponentId, duelInputs: 'duel-inputs-2', fightRules: 'duel-rules-10' }, t)), rival = (c, t) => sent(() => transactRivalBattle(db, uid, { schemaVersion: 'rival-battle-3', ...c }, t, () => 0.4));
+    const leave = (i, t) => rival({ operation: 'forfeit', battleId: i.battleId, leftBeforeFight: true }, t), used = async () => (await doc()).opponents[0].attemptsUsed;
+    const one = async (t) => { const r = await Promise.allSettled([issue(t), issue(t)]), won = r.filter((x) => x.status === 'fulfilled'); assert.equal(won.length, 1); assert.ok(['no_attempts_left', 'too_many_open'].includes(r.find((x) => x.status === 'rejected').reason.code)); return won[0].value; };
+    const a = await one(at); assert.equal(await used(), 1); await Promise.all([leave(a, at + 1_000), leave(a, at + 1_000)]); assert.equal(await used(), 0);
+    const b = await one(at + 2_000); assert.equal(b.duel.seed, a.duel.seed); await Promise.all([leave(a, at + 3_000), leave(a, at + 3_000)]); assert.equal(await used(), 1);
+    const log = recordFightLog(b.duel, { read: () => F.idleInput() }).wire, t = at + 8_000; // past midnight for the even ones
+    await Promise.allSettled([leave(b, t), rival({ operation: 'settle', battleId: b.battleId, inputLog: log }, t), list(t)]);
+    const end = (await db.doc(`rivalBattles/${uid}/battles/${b.battleId}`).get()).data().settlement, row = (await list(t + 1)).opponents[0], late = (await db.doc(`rivalBattles/${uid}/ledger/freeLeaves`).get()).data();
+    if (n % 2) assert.deepEqual([row.attemptsLeft, row.result], end.closedBy === 'left_before_fight' ? [1, null] : [0, 'lost']); else assert.deepEqual([row.attemptsLeft, row.result, (await doc()).day], [1, null, '2026-12-27']);
+    assert.equal(Object.values(late.days).reduce((s, d) => s + d.rival, 0), end.closedBy === 'left_before_fight' ? 2 : 1);
+  }
+}));
